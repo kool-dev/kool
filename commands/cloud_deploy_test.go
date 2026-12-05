@@ -221,7 +221,7 @@ func fakeDeployStatuses(statuses ...string) (fetch func() (*api.DeployStatusResp
 }
 
 func TestPollDeployStatusFinalStates(t *testing.T) {
-	for _, final := range []string{"success", "failed", "timedout"} {
+	for _, final := range []string{"success", "failed", "timedout", "cancelled"} {
 		fake := fakeKoolDeploy("")
 		fetch, calls := fakeDeployStatuses("building", "deploying", "deploying", final)
 		var waits []time.Duration
@@ -380,6 +380,7 @@ func TestDeployFailedError(t *testing.T) {
 		{api.DeployStatusResponse{Status: "failed"}, "https://kool.dev/deploys/1", "deploy failed\nLogs available at: https://kool.dev/deploys/1"},
 		{api.DeployStatusResponse{Status: "failed", Error: " pods not ready \n"}, "https://kool.dev/deploys/1", "deploy failed: pods not ready\nLogs available at: https://kool.dev/deploys/1"},
 		{api.DeployStatusResponse{Status: "timedout", Error: "build took too long"}, "", "deploy timed out: build took too long"},
+		{api.DeployStatusResponse{Status: "cancelled", Error: "stopped"}, "", "deploy cancelled: stopped"},
 		{
 			api.DeployStatusResponse{Status: "failed", Error: "migrate hook failed", Hint: "check your migrations", Detail: "SQLSTATE[42S01]"},
 			"https://kool.dev/deploys/1",

@@ -285,7 +285,7 @@ type deployWaitResult struct {
 
 // isFinalDeployStatus tells whether the deploy is done, either successfully or not
 func isFinalDeployStatus(status string) bool {
-	return status == "success" || status == "failed" || status == "timedout"
+	return status == "success" || status == "failed" || status == "timedout" || status == "cancelled"
 }
 
 // pollDeployStatus checks the deploy status until it reaches a final state,

@@ -39,7 +39,7 @@ type DeployStatusResponse struct {
 
 // IsCancelled tells whether the deploy was cancelled rather than failed
 func (r *DeployStatusResponse) IsCancelled() bool {
-	return r.Category == "cancelled"
+	return r.Status == "cancelled" || r.Category == "cancelled"
 }
 
 // NewDeployCreate creates a new DeployCreate instance
