@@ -35,7 +35,7 @@ RUN npm ci
 COPY . .
 RUN npx prisma generate && npm run build
 
-# runner: the cluster's arch (amd64). npm ci here installs native modules
+# runner: the cluster's arch (amd64 on the shared cloud). npm ci here installs native modules
 # (better-sqlite3, sharp) for that arch.
 FROM node:24-bookworm-slim AS runner
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ openssl ca-certificates \
