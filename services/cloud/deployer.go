@@ -21,8 +21,11 @@ func NewDeployer() *Deployer {
 	}
 }
 
-// SendFile integrates with the API to send the tarball
-func (d *Deployer) CreateDeploy(tarballPath string) (resp *api.DeployCreateResponse, err error) {
+// CreateDeploy integrates with the API to send the tarball. platform
+// (linux/arm64) is the one the images will be built for, which Kool.dev Cloud
+// checks against the cluster before anything builds; empty means the build
+// follows the platform Kool.dev Cloud returns for the cluster.
+func (d *Deployer) CreateDeploy(tarballPath string, platform string) (resp *api.DeployCreateResponse, err error) {
 	var create = api.NewDeployCreate()
 
 	if err = create.PostFile("deploy", tarballPath, "deploy.tgz"); err != nil {
@@ -33,6 +36,10 @@ func (d *Deployer) CreateDeploy(tarballPath string) (resp *api.DeployCreateRespo
 	_ = create.PostField("domain", d.env.Get("KOOL_DEPLOY_DOMAIN"))
 	_ = create.PostField("domain_extras", d.env.Get("KOOL_DEPLOY_DOMAIN_EXTRAS"))
 	_ = create.PostField("www_redirect", d.env.Get("KOOL_DEPLOY_WWW_REDIRECT"))
+
+	if platform != "" {
+		_ = create.PostField("platform", platform)
+	}
 
 	resp, err = create.Run()
 

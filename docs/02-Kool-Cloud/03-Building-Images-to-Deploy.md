@@ -37,6 +37,56 @@ services:
 
 Your image will be built locally when running the `kool` CLI for a deploy and then pushed securely to the Kool.dev Cloud registry to a repository dedicated to your app environment.
 
+### CPU architecture (`--platform`)
+
+An image only runs on the CPU architecture it was built for. `kool cloud deploy` builds for the architecture of the cluster you deploy to, as Kool.dev Cloud reports it, and prints which one:
+
+- The shared Kool.dev Cloud runs **linux/amd64**.
+- Your own cluster (BYOC) runs whatever its nodes are: linux/amd64, or linux/arm64 (AWS Graviton, Ampere, Raspberry Pi). A cluster mixing both builds for linux/amd64 by default.
+- When Kool.dev Cloud does not report the architecture (an older version, or a cluster it has not inspected yet), the CLI builds for linux/amd64 and says so.
+
+To build for another platform, pass it explicitly:
+
+```bash
+kool cloud deploy --platform linux/arm64
+```
+
+Kool.dev Cloud checks that platform against the cluster's nodes **before anything is built**, and refuses a platform the cluster cannot run, rather than letting the deploy fail minutes later.
+
+On a cluster that mixes architectures, an image built for one of them only runs on those nodes. Keep the service's pods there with a node selector in `kool.cloud.yml`:
+
+```yaml
+services:
+  app:
+    # ...
+    nodeSelector:
+      kubernetes.io/arch: arm64
+```
+
+#### Building on a machine of another architecture
+
+When your machine's architecture differs from the cluster's (an Apple Silicon Mac deploying to amd64, for example), Docker builds under emulation (QEMU). That is slow, and some tools crash under it: Next.js Turbopack, esbuild and Rolldown have been seen to segfault (`qemu: uncaught target signal 11`).
+
+The fix is to run the architecture-independent part of the build (JavaScript bundles, compiled assets) natively, in a stage pinned to the machine's own platform with `$BUILDPLATFORM`, and only install native dependencies in the final stage, which is built for the cluster:
+
+```dockerfile
+# runs natively on the machine building the image
+FROM --platform=$BUILDPLATFORM node:24-slim AS build
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+# built for the cluster's platform: native modules are installed for it
+FROM node:24-slim
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --omit=dev
+COPY --from=build /app/dist ./dist
+CMD ["node", "dist/server.js"]
+```
+
 ### Build arguments (`args`) variables
 
 As stated above the args provided to Docker when building the image will come from the `services.<service>.build.args` configuration entry.
