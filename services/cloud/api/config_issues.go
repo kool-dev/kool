@@ -17,6 +17,10 @@ type ConfigIssue struct {
 	Line     int    `json:"line"`
 	Column   int    `json:"column"`
 	Code     string `json:"code"`
+
+	// WouldFail tells a warning that the panel only reports, for now,
+	// although the deploy will fail on it
+	WouldFail bool `json:"would_fail"`
 }
 
 // IsError tells whether the finding refuses the deploy

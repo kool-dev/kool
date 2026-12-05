@@ -106,11 +106,21 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 	if deployCreated, err = deployer.CreateDeploy(filename); err != nil {
 		s.FinalMSG = ""
 		s.Stop()
+
+		// a panel that validates the config lists everything itself
+		if apiErr, isAPIErr := err.(*api.ErrAPI); !isAPIErr || apiErr.Issues == nil {
+			d.printLocalWarnings()
+		}
 		return
 	}
 	s.Stop()
 
-	d.printConfigWarnings(deployCreated.Warnings)
+	if deployCreated.Warnings == nil {
+		// a panel that does not validate the config yet
+		d.printLocalWarnings()
+	} else {
+		d.printConfigWarnings(deployCreated.Warnings)
+	}
 
 	if deployCreated.LogsUrl != "" {
 		d.Shell().Info(strings.Repeat("-", 40))
@@ -471,10 +481,6 @@ func (d *KoolDeploy) loadAndValidateConfig() (err error) {
 		return
 	}
 
-	for _, warning := range d.cloudConfig.Warnings {
-		d.Shell().Warning("Warning: ", warning)
-	}
-
 	// share the www-redirection flag via environment variable
 	if d.flags.WwwRedirect {
 		d.env.Set("KOOL_DEPLOY_WWW_REDIRECT", "true")
@@ -500,7 +506,28 @@ func (d *KoolDeploy) printConfigWarnings(warnings []api.ConfigIssue) {
 		return
 	}
 
-	d.Shell().Warning(fmt.Sprintf("kool.cloud.yml has %d warning(s); the deploy goes on:\n%s", len(warnings), api.RenderConfigIssues(warnings, "!")))
+	file := "kool.cloud.yml"
+	if d.cloudConfig != nil && d.cloudConfig.Meta.Filename != "" {
+		file = d.cloudConfig.Meta.Filename
+	}
+	if warnings[0].File != "" {
+		file = warnings[0].File
+	}
+
+	d.Shell().Warning(fmt.Sprintf("%s has %d warning(s); the deploy goes on:\n%s", file, len(warnings), api.RenderConfigIssues(warnings, "!")))
+}
+
+// printLocalWarnings prints what the CLI found reading kool.cloud.yml
+// itself, for a panel that does not validate it yet: one that does reports
+// the same findings, with the environment's variables at hand
+func (d *KoolDeploy) printLocalWarnings() {
+	if d.cloudConfig == nil {
+		return
+	}
+
+	for _, warning := range d.cloudConfig.Warnings {
+		d.Shell().Warning("Warning: ", warning)
+	}
 }
 
 func (d *KoolDeploy) cleanupReleaseFile(filename string) {

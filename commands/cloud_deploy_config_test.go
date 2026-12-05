@@ -42,6 +42,12 @@ func TestLoadAndValidateConfigPrintsLocalWarnings(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
+	if fake.shell.(*shell.FakeShell).CalledWarning {
+		t.Error("local warnings wait for the panel's answer, which may report them itself")
+	}
+
+	fake.printLocalWarnings()
+
 	out := fmt.Sprint(fake.shell.(*shell.FakeShell).WarningOutput...)
 
 	if !strings.Contains(out, "kool.cloud.yml:4:1: `service` is not a kool.cloud.yml key and is ignored") {
