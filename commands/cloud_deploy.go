@@ -101,6 +101,7 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 
 	s := utils.MakeFastLoading("Creating deploy...", "Deploy created.", d.Shell().OutStream())
 	if deployCreated, err = deployer.CreateDeploy(filename); err != nil {
+		err = apiErrorWithFields(err)
 		return
 	}
 	s.Stop()
@@ -389,7 +390,18 @@ func deployFailedError(status *api.DeployStatusResponse, logsURL string) error {
 
 	msg += errorCodeLine(status.Code, status.DocsURL)
 
-	return withDeployLogs(errors.New(msg), logsURL)
+	return withFailureFields(withDeployLogs(errors.New(msg), logsURL), status.Code, status.Hint, status.DocsURL, logsURL)
+}
+
+// withFailureFields adds the failure's code, hint, docs page and logs URL as
+// their own fields of the --output json error object; empty ones are left out
+func withFailureFields(err error, code, hint, docsURL, logsURL string) error {
+	return shell.FieldsError{Err: err, Fields: map[string]string{
+		"code":     strings.TrimSpace(code),
+		"hint":     redact.Text(strings.TrimSpace(hint)),
+		"docs_url": strings.TrimSpace(docsURL),
+		"logs_url": strings.TrimSpace(logsURL),
+	}}
 }
 
 // errorCodeLine names the failure's code and the page on how to fix it, for
@@ -412,20 +424,34 @@ func errorCodeLine(code, docsURL string) string {
 // failure: nothing was deployed, and the exit code tells the signal (130 or
 // 143) as a shell does.
 func buildFailedError(err error, reported *api.DeployErrorResponse, logsURL string) error {
+	var code, docsURL string
+	if reported != nil {
+		code, docsURL = reported.Code, reported.DocsURL
+	}
+
 	var stepErr *cloud.BuildStepError
 	if errors.As(err, &stepErr) && stepErr.Cancelled {
 		return shell.ErrExitable{
-			Err:  fmt.Errorf("deploy cancelled: %w; nothing was deployed", err),
+			Err:  withFailureFields(fmt.Errorf("deploy cancelled: %w; nothing was deployed", err), code, "", docsURL, logsURL),
 			Code: stepErr.CancelExitCode(),
 		}
 	}
 
-	msg := "building images failed: " + redact.Text(err.Error())
-	if reported != nil {
-		msg += errorCodeLine(reported.Code, reported.DocsURL)
+	msg := "building images failed: " + redact.Text(err.Error()) + errorCodeLine(code, docsURL)
+
+	return withFailureFields(withDeployLogs(errors.New(msg), logsURL), code, "", docsURL, logsURL)
+}
+
+// apiErrorWithFields gives an error the API classified (deploy/create
+// answering a cluster it cannot reach) its code, hint and docs page as their
+// own fields of the --output json error object
+func apiErrorWithFields(err error) error {
+	var apiErr *api.ErrAPI
+	if errors.As(err, &apiErr) && apiErr.Code != "" {
+		return withFailureFields(err, apiErr.Code, apiErr.Hint, apiErr.DocsURL, "")
 	}
 
-	return withDeployLogs(errors.New(msg), logsURL)
+	return err
 }
 
 // withDeployLogs appends where to find the deploy logs to the given error
