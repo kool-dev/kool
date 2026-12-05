@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
+	"github.com/agnivade/levenshtein"
 	yaml "gopkg.in/yaml.v2"
+	yaml3 "gopkg.in/yaml.v3"
 )
 
 // KoolDeployFile holds the config (meta + cloud) for a deploy
@@ -17,6 +20,10 @@ type DeployConfig struct {
 	}
 
 	Cloud *CloudConfig
+
+	// Warnings found reading the file locally, before any network call; the
+	// file still deploys, Kool.dev Cloud validates it fully
+	Warnings []string
 }
 
 func (c *DeployConfig) GetEnvFiles() []string {
@@ -101,7 +108,84 @@ func ParseCloudConfig(workingDir string, koolDeployFile string) (deployConfig *D
 	deployConfig.Meta.WorkingDir = workingDir
 	deployConfig.Meta.Filename = koolDeployFile
 
-	err = yaml.Unmarshal(content, deployConfig.Cloud)
+	if err = yaml.Unmarshal(content, deployConfig.Cloud); err != nil {
+		err = fmt.Errorf("%s: %v", filepath.Base(path), err)
+		return
+	}
+
+	deployConfig.Warnings = PrecheckCloudConfig(filepath.Base(path), content)
+	return
+}
+
+// cloudConfigTopLevelKeys are the top-level keys of kool.cloud.yml
+var cloudConfigTopLevelKeys = []string{"services", "version"}
+
+// PrecheckCloudConfig finds, without any network call, top-level keys of
+// kool.cloud.yml that nothing reads, such as a misspelled `services`. They
+// are warnings only: the file is fully validated by Kool.dev Cloud before
+// anything is built, with the environment's variables at hand.
+func PrecheckCloudConfig(filename string, content []byte) (warnings []string) {
+	var doc yaml3.Node
+
+	if err := yaml3.Unmarshal(content, &doc); err != nil || len(doc.Content) == 0 || doc.Content[0].Kind != yaml3.MappingNode {
+		return
+	}
+
+	root := doc.Content[0]
+	hasServices := false
+
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		key := root.Content[i]
+
+		if key.Value == "services" {
+			hasServices = true
+			continue
+		}
+
+		if key.Value == "version" || strings.HasPrefix(key.Value, "x-") {
+			continue
+		}
+
+		warning := fmt.Sprintf("%s:%d:%d: `%s` is not a %s key and is ignored", filename, key.Line, key.Column, key.Value, filename)
+
+		if suggestion := closestKey(key.Value, cloudConfigTopLevelKeys); suggestion != "" {
+			warning += fmt.Sprintf("; did you mean `%s`?", suggestion)
+		}
+
+		warnings = append(warnings, warning)
+	}
+
+	if !hasServices {
+		warnings = append(warnings, fmt.Sprintf("%s has no top-level `services` key", filename))
+	}
+
+	return
+}
+
+// closestKey is the known key a typo most likely meant, or empty
+func closestKey(given string, known []string) (closest string) {
+	best := -1
+	needle := strings.ToLower(given)
+
+	for _, key := range known {
+		distance := levenshtein.ComputeDistance(needle, strings.ToLower(key))
+
+		if best == -1 || distance < best {
+			best, closest = distance, key
+		}
+	}
+
+	threshold := 3
+	if len(needle) <= 4 {
+		threshold = 1
+	} else if len(needle) <= 8 {
+		threshold = 2
+	}
+
+	if best > threshold {
+		closest = ""
+	}
+
 	return
 }
 

@@ -99,11 +99,18 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 	}
 	defer d.cleanupReleaseFile(filename)
 
+	// Kool.dev Cloud validates kool.cloud.yml here, before anything is built:
+	// a config that would fail later is refused now, with every error and the
+	// line it is on (see api.ErrAPI)
 	s := utils.MakeFastLoading("Creating deploy...", "Deploy created.", d.Shell().OutStream())
 	if deployCreated, err = deployer.CreateDeploy(filename); err != nil {
+		s.FinalMSG = ""
+		s.Stop()
 		return
 	}
 	s.Stop()
+
+	d.printConfigWarnings(deployCreated.Warnings)
 
 	if deployCreated.LogsUrl != "" {
 		d.Shell().Info(strings.Repeat("-", 40))
@@ -464,6 +471,10 @@ func (d *KoolDeploy) loadAndValidateConfig() (err error) {
 		return
 	}
 
+	for _, warning := range d.cloudConfig.Warnings {
+		d.Shell().Warning("Warning: ", warning)
+	}
+
 	// share the www-redirection flag via environment variable
 	if d.flags.WwwRedirect {
 		d.env.Set("KOOL_DEPLOY_WWW_REDIRECT", "true")
@@ -480,6 +491,16 @@ func (d *KoolDeploy) loadAndValidateConfig() (err error) {
 	// - validate the domain extras are valid / the token gives access to them
 
 	return
+}
+
+// printConfigWarnings prints what Kool.dev Cloud found in kool.cloud.yml
+// that deploys, but most likely not as meant
+func (d *KoolDeploy) printConfigWarnings(warnings []api.ConfigIssue) {
+	if len(warnings) == 0 {
+		return
+	}
+
+	d.Shell().Warning(fmt.Sprintf("kool.cloud.yml has %d warning(s); the deploy goes on:\n%s", len(warnings), api.RenderConfigIssues(warnings, "!")))
 }
 
 func (d *KoolDeploy) cleanupReleaseFile(filename string) {
