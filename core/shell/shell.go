@@ -294,7 +294,13 @@ func (s *DefaultShell) Error(err error) {
 		return
 	}
 	if s.IsJSONOutput() {
-		_ = json.NewEncoder(s.ErrStream()).Encode(map[string]interface{}{"error": err.Error(), "suggestions": []string{}})
+		out := map[string]interface{}{"error": err.Error(), "suggestions": []string{}}
+		for k, v := range errorFields(err) {
+			if _, taken := out[k]; !taken {
+				out[k] = v
+			}
+		}
+		_ = json.NewEncoder(s.ErrStream()).Encode(out)
 		return
 	}
 	msg := fmt.Sprintf("error: %v", err)

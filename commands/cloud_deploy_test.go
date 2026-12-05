@@ -428,6 +428,27 @@ func TestDeployFailedErrorWithCode(t *testing.T) {
 			t.Errorf("expected error %q; got %q", tt.expected, err.Error())
 		}
 	}
+
+	// --output json gets the code, hint and pages as fields of their own
+	var fielded shell.FieldsError
+	err := deployFailedError(&tests[0].status, "https://kool.dev/deploys/1")
+	if !errors.As(err, &fielded) || fielded.Fields["code"] != "out-of-memory" || fielded.Fields["hint"] != "give service web a bigger size" ||
+		fielded.Fields["docs_url"] != "https://kool.dev/errors/out-of-memory" || fielded.Fields["logs_url"] != "https://kool.dev/deploys/1" {
+		t.Errorf("unexpected error fields: %#v", fielded.Fields)
+	}
+
+	// an error the API classified on deploy/create
+	apiErr := apiErrorWithFields(&api.ErrAPI{Status: 500, Message: "Unable to connect to the server", Code: "cluster-unreachable",
+		Hint: "check your cluster", DocsURL: "https://kool.dev/errors/cluster-unreachable"})
+	if !errors.As(apiErr, &fielded) || fielded.Fields["code"] != "cluster-unreachable" || fielded.Fields["hint"] != "check your cluster" {
+		t.Errorf("unexpected API error fields: %#v", fielded.Fields)
+	}
+
+	// one it did not classify is left as it was
+	plain := &api.ErrAPI{Status: 500, Message: "boom"}
+	if apiErrorWithFields(plain) != error(plain) {
+		t.Error("expected an unclassified API error to be returned as is")
+	}
 }
 
 func TestBuildFailedError(t *testing.T) {
