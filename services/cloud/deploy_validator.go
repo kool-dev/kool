@@ -142,6 +142,16 @@ func PrecheckCloudConfig(filename string, content []byte) (warnings []string) {
 			continue
 		}
 
+		// a YAML merge key: the merged mappings' keys count as written here
+		if key.Tag == "!!merge" || key.Value == "<<" {
+			for _, merged := range mergedKeys(root.Content[i+1]) {
+				if merged == "services" {
+					hasServices = true
+				}
+			}
+			continue
+		}
+
 		if key.Value == "version" || strings.HasPrefix(key.Value, "x-") {
 			continue
 		}
@@ -157,6 +167,29 @@ func PrecheckCloudConfig(filename string, content []byte) (warnings []string) {
 
 	if !hasServices {
 		warnings = append(warnings, fmt.Sprintf("%s has no top-level `services` key", filename))
+	}
+
+	return
+}
+
+// mergedKeys are the keys a YAML merge (`<<: *anchor` or `<<: [*a, *b]`)
+// brings into a mapping
+func mergedKeys(value *yaml3.Node) (keys []string) {
+	if value == nil {
+		return
+	}
+
+	switch value.Kind {
+	case yaml3.AliasNode:
+		return mergedKeys(value.Alias)
+	case yaml3.SequenceNode:
+		for _, item := range value.Content {
+			keys = append(keys, mergedKeys(item)...)
+		}
+	case yaml3.MappingNode:
+		for i := 0; i+1 < len(value.Content); i += 2 {
+			keys = append(keys, value.Content[i].Value)
+		}
 	}
 
 	return

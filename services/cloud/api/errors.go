@@ -83,7 +83,7 @@ func (e *ErrAPI) Error() string {
 
 		s := []string{}
 		for _, k := range keys {
-			s = append(s, fmt.Sprintf("\t%s > %s", k, firstMessage(e.Errors[k])))
+			s = append(s, fmt.Sprintf("\t%s > %v", k, firstMessage(e.Errors[k])))
 		}
 		return fmt.Sprintf("\n%d - %s\n\n%s\n", e.Status, e.Message, strings.Join(s, "\n"))
 	}

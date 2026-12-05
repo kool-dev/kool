@@ -43,9 +43,11 @@ func TestApiErrSortsKeysAndToleratesNonListMessages(t *testing.T) {
 		"b":     "plain",
 		"a":     []interface{}{"first", "second"},
 		"empty": []interface{}{},
+		"num":   []interface{}{float64(42)},
+		"bool":  true,
 	}}
 
-	expected := "\n422 - invalid\n\n\ta > first\n\tb > plain\n\tempty > \n"
+	expected := "\n422 - invalid\n\n\ta > first\n\tb > plain\n\tbool > true\n\tempty > \n\tnum > 42\n"
 
 	if err.Error() != expected {
 		t.Errorf("unexpected error message: %q", err.Error())

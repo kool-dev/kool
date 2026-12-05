@@ -38,6 +38,19 @@ func TestPrecheckCloudConfigLeavesValidConfigsAlone(t *testing.T) {
 	}
 }
 
+func TestPrecheckCloudConfigResolvesMergeKeys(t *testing.T) {
+	configs := []string{
+		"x-base: &base\n  services:\n    app:\n      image: nginx\n<<: *base\n",
+		"x-a: &a\n  version: \"1.0\"\nx-b: &b\n  services: {}\n<<: [*a, *b]\n",
+	}
+
+	for _, config := range configs {
+		if warnings := PrecheckCloudConfig("kool.cloud.yml", []byte(config)); len(warnings) > 0 {
+			t.Errorf("unexpected warnings for %q: %v", config, warnings)
+		}
+	}
+}
+
 func TestParseCloudConfigNamesTheFileOnYamlErrors(t *testing.T) {
 	dir := t.TempDir()
 
