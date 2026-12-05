@@ -70,17 +70,23 @@ func BuildPushImageForDeploy(service string, config *DeployConfigService, deploy
 
 	// login & push...
 	dockerLogin := builder.NewCommand("docker", "login", "-u", deploy.Docker.Login, "--password-stdin", deploy.Config.ImagePrefix)
-	if err = watchBuildStep(BuildStepLogin, service, func() (loginErr error) {
+	loggedIn := false
+	err = watchBuildStep(BuildStepLogin, service, func() (loginErr error) {
 		if output, loginErr = sh.Exec(dockerLogin); loginErr != nil {
 			loginErr = dockerLoginError(deploy.Config.ImagePrefix, output, loginErr)
 		}
+		loggedIn = loginErr == nil
 		return
-	}); err != nil {
-		return
+	})
+
+	// a login that succeeded is undone even when the step was then
+	// cancelled, so the deploy's registry credentials are not left behind
+	if loggedIn && deploy.Config.ImagePrefix != "" {
+		defer dockerLogout(sh, dockerLogoutCommand(deploy.Config.ImagePrefix))
 	}
 
-	if deploy.Config.ImagePrefix != "" {
-		defer dockerLogout(sh, dockerLogoutCommand(deploy.Config.ImagePrefix))
+	if err != nil {
+		return
 	}
 
 	dockerPush := builder.NewCommand("docker", "push", image)
