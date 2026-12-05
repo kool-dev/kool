@@ -27,6 +27,10 @@ type DeployCreateResponse struct {
 	} `json:"docker"`
 
 	LogsUrl string `json:"logs_url"`
+
+	// Warnings of the kool.cloud.yml validation: it deploys, but most
+	// likely not as meant
+	Warnings []ConfigIssue `json:"warnings"`
 }
 
 // DeployCreate consumes the API endpoint to create a new deployment
