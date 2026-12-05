@@ -21,10 +21,11 @@ func NewDeployer() *Deployer {
 	}
 }
 
-// CreateDeploy integrates with the API to send the tarball. platform
-// (linux/arm64) is the one the images will be built for, which Kool.dev Cloud
-// checks against the cluster before anything builds; empty means the build
-// follows the platform Kool.dev Cloud returns for the cluster.
+// CreateDeploy integrates with the API to send the tarball. platform is the
+// one the images will be built for (linux/arm64), or "auto" when the build
+// follows the platform Kool.dev Cloud returns for the cluster; Kool.dev Cloud
+// checks it against the cluster before anything builds. Older versions of
+// Kool.dev Cloud ignore it.
 func (d *Deployer) CreateDeploy(tarballPath string, platform string) (resp *api.DeployCreateResponse, err error) {
 	var create = api.NewDeployCreate()
 

@@ -56,8 +56,8 @@ Images are built on this machine for the CPU architecture of the cluster
 being deployed to, which Kool.dev Cloud reports: linux/amd64 on the shared
 cloud, and linux/amd64 or linux/arm64 on your own cluster. When it does not
 report one, images are built for linux/amd64. --platform builds for another
-platform, and Kool.dev Cloud refuses it before the build when the cluster
-cannot run it.
+platform (linux/arm64, or just arm64), and Kool.dev Cloud refuses it before
+the build when the cluster cannot run it. A deploy builds one platform.
 
 Building for an architecture other than this machine's runs under emulation
 (QEMU), which is slow, and some JavaScript bundlers (Next.js Turbopack,
@@ -118,7 +118,9 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 		return
 	}
 
-	if err = validatePlatformFlag(d.flags.Platform); err != nil {
+	// the platform asked for, as linux/<arch>; "" when none was
+	var requestedPlatform string
+	if requestedPlatform, err = normalizePlatformFlag(d.flags.Platform); err != nil {
 		return
 	}
 
@@ -128,8 +130,11 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 	}
 	defer d.cleanupReleaseFile(filename)
 
+	// Kool.dev Cloud checks the platform against the cluster before anything
+	// builds, and refuses one the cluster cannot run; "auto" tells it the
+	// build follows the platform it returns
 	s := utils.MakeFastLoading("Creating deploy...", "Deploy created.", d.Shell().OutStream())
-	if deployCreated, err = deployer.CreateDeploy(filename, strings.TrimSpace(d.flags.Platform)); err != nil {
+	if deployCreated, err = deployer.CreateDeploy(filename, platformField(requestedPlatform)); err != nil {
 		return
 	}
 	s.Stop()
@@ -146,15 +151,12 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 	if d.buildsImages() {
 		var notice string
 
-		if platform, notice, err = resolveBuildPlatform(d.flags.Platform, deployCreated.Deploy.Cluster.Architectures, deployCreated.Deploy.Cluster.Platform); err != nil {
-			if reportErr := deployer.BuildError(deployCreated, err); reportErr != nil {
-				d.Shell().Error(fmt.Errorf("error reporting build error: %v", reportErr))
-			}
-
-			return
-		}
-
+		platform, notice = resolveBuildPlatform(requestedPlatform, deployCreated.Deploy.Cluster.Architectures, deployCreated.Deploy.Cluster.Platform)
 		d.Shell().Info(notice)
+
+		if tip := mixedClusterTip(deployCreated.Deploy.Cluster.Architectures, platform, d.unpinnedServices(platformArch(platform))); tip != "" {
+			d.Shell().Warning(tip)
+		}
 	}
 
 	var chPingDone = make(chan bool)
@@ -177,21 +179,10 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 		}
 	}()
 
-	d.Shell().Info("Building images...")
-	for svcName, svc := range d.cloudConfig.Cloud.Services {
-		if svc.Build != nil {
-			d.Shell().Info("  > Build deploy image for service '", svcName, "'")
-
-			if err = cloud.BuildPushImageForDeploy(svcName, svc, deployCreated, platform); err != nil {
-				if reportErr := deployer.BuildError(deployCreated, err); reportErr != nil {
-					d.Shell().Error(fmt.Errorf("error reporting build error: %v", reportErr))
-				}
-
-				return
-			}
-
-			d.Shell().Info("  > Image for service '", svcName, "' built & pushed successfully.")
-		}
+	if err = d.buildImages(deployCreated, platform, func(buildErr error) error {
+		return deployer.BuildError(deployCreated, buildErr)
+	}); err != nil {
+		return
 	}
 
 	// ends ping

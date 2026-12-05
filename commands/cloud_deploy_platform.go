@@ -2,8 +2,10 @@ package commands
 
 import (
 	"fmt"
+	"kool-dev/kool/services/cloud"
+	"kool-dev/kool/services/cloud/api"
 	"regexp"
-	"slices"
+	"sort"
 	"strings"
 )
 
@@ -11,15 +13,27 @@ import (
 // user nor Kool.dev Cloud names a platform: what the shared cloud runs.
 const defaultBuildPlatform = "linux/amd64"
 
+// platformAuto is sent to Kool.dev Cloud when no --platform is given: the
+// build follows the platform it returns for the cluster
+const platformAuto = "auto"
+
 // platformArchAliases maps the common spellings of a CPU architecture to the
-// name Docker and Kubernetes use for it
+// name Docker and Kubernetes use for it (the same list Kool.dev Cloud reads)
 var platformArchAliases = map[string]string{
-	"amd64":   "amd64",
 	"x86_64":  "amd64",
 	"x86-64":  "amd64",
-	"arm64":   "arm64",
+	"x64":     "amd64",
+	"amd64":   "amd64",
 	"aarch64": "arm64",
+	"arm64":   "arm64",
+	"armv8":   "arm64",
+	"armv8l":  "arm",
+	"armv7l":  "arm",
+	"armv7":   "arm",
+	"armv6l":  "arm",
 	"arm":     "arm",
+	"i386":    "386",
+	"i686":    "386",
 	"386":     "386",
 	"ppc64le": "ppc64le",
 	"s390x":   "s390x",
@@ -29,71 +43,75 @@ var platformArchAliases = map[string]string{
 // platformVariant matches a CPU variant of an image platform (v6, v7, v8)
 var platformVariant = regexp.MustCompile(`^v[0-9]+$`)
 
+// buildPushImage builds and pushes one service image; a variable so tests
+// can see what it is called with
+var buildPushImage = cloud.BuildPushImageForDeploy
+
 // platformArch returns the CPU architecture of an image platform written
-// linux/<arch>[/<variant>] (linux/arm64, linux/arm64/v8), or "" when it is
+// linux/<arch>[/<variant>] (linux/arm64, linux/arm64/v8) or as a bare known
+// architecture (arm64, which docker reads as linux/arm64), or "" when it is
 // not one this knows
 func platformArch(platform string) string {
 	parts := strings.Split(strings.ToLower(strings.TrimSpace(platform)), "/")
 
-	if len(parts) < 2 || len(parts) > 3 || parts[0] != "linux" {
+	switch {
+	case len(parts) == 1:
+		return platformArchAliases[parts[0]]
+	case len(parts) > 3 || parts[0] != "linux":
 		return ""
-	}
-
-	if len(parts) == 3 && !platformVariant.MatchString(parts[2]) {
+	case len(parts) == 3 && !platformVariant.MatchString(parts[2]):
 		return ""
+	default:
+		return platformArchAliases[parts[1]]
 	}
-
-	return platformArchAliases[parts[1]]
 }
 
-// buildsImages tells whether any service of the deploy has an image to build
-func (d *KoolDeploy) buildsImages() bool {
-	if d.cloudConfig == nil || d.cloudConfig.Cloud == nil {
-		return false
+// normalizePlatformFlag checks a --platform value before anything is created
+// and writes it linux/<arch>[/<variant>] (arm64 becomes linux/arm64); "" when
+// no platform was asked for
+func normalizePlatformFlag(platform string) (normalized string, err error) {
+	if platform = strings.TrimSpace(platform); platform == "" {
+		return
 	}
 
-	for _, svc := range d.cloudConfig.Cloud.Services {
-		if svc != nil && svc.Build != nil {
-			return true
-		}
+	if strings.Contains(platform, ",") {
+		err = fmt.Errorf("--platform %q lists several platforms, but a deploy builds its images for one: pass a single one, such as linux/amd64, or leave --platform out to build for the cluster", platform)
+		return
 	}
 
-	return false
+	arch := platformArch(platform)
+	if arch == "" {
+		err = fmt.Errorf("--platform %q is not an image platform Kool.dev Cloud can run; use linux/<arch>, such as linux/amd64 or linux/arm64", platform)
+		return
+	}
+
+	normalized = "linux/" + arch
+	if parts := strings.Split(strings.ToLower(platform), "/"); len(parts) == 3 {
+		normalized += "/" + parts[2]
+	}
+
+	return
 }
 
-// validatePlatformFlag checks a --platform value before anything is created
-func validatePlatformFlag(platform string) error {
-	if platform = strings.TrimSpace(platform); platform != "" && platformArch(platform) == "" {
-		return fmt.Errorf("--platform %q is not an image platform Kool.dev Cloud can run; use linux/<arch>, such as linux/amd64 or linux/arm64", platform)
+// platformField is what deploy/create is told about the build platform: the
+// one asked for, or "auto" when the build follows the cluster's
+func platformField(requested string) string {
+	if requested == "" {
+		return platformAuto
 	}
 
-	return nil
+	return requested
 }
 
 // resolveBuildPlatform decides the platform deploy images are built for:
-//   - the one asked for with --platform, unless the cluster is known not to
-//     run it;
+//   - the one asked for with --platform (Kool.dev Cloud has already refused
+//     it if the cluster cannot run it, unless its checks are off);
 //   - otherwise the one Kool.dev Cloud returns for the cluster;
 //   - otherwise (an older Kool.dev Cloud, or a cluster whose architecture is
 //     not known yet) linux/amd64, saying so.
-//
-// The notice tells the user which one it is, and on a cluster mixing
-// architectures, how to keep the pods on nodes that can run the image.
-func resolveBuildPlatform(requested string, architectures []string, clusterPlatform string) (platform string, notice string, err error) {
-	requested = strings.TrimSpace(requested)
-
+func resolveBuildPlatform(requested string, architectures []string, clusterPlatform string) (platform string, notice string) {
 	switch {
 	case requested != "":
-		if arch := platformArch(requested); len(architectures) > 0 && !slices.Contains(architectures, arch) {
-			suggested := clusterPlatform
-			if suggested == "" {
-				suggested = "linux/" + architectures[0]
-			}
-
-			err = fmt.Errorf("cannot deploy an image built for %s: this cluster's nodes run %s. Build for %s instead (drop --platform to use the cluster's default)", requested, strings.Join(architectures, ", "), suggested)
-			return
-		}
-
 		platform = requested
 		notice = fmt.Sprintf("Building images for %s (--platform).", platform)
 
@@ -106,9 +124,94 @@ func resolveBuildPlatform(requested string, architectures []string, clusterPlatf
 		notice = fmt.Sprintf("Kool.dev Cloud did not say which CPU architecture this cluster runs; building images for %s. Use --platform to pick another.", platform)
 	}
 
-	if len(architectures) > 1 {
-		arch := platformArch(platform)
-		notice += fmt.Sprintf(" This cluster mixes %s nodes: an image built for %s runs only on its %s nodes, so pin its services there with `nodeSelector: {kubernetes.io/arch: %s}` in kool.cloud.yml.", strings.Join(architectures, " and "), platform, arch, arch)
+	return
+}
+
+// mixedClusterTip tells, on a cluster mixing architectures, which services
+// running the built image are not pinned to the nodes that can run it; ""
+// when the cluster is not mixed or every one is pinned
+func mixedClusterTip(architectures []string, platform string, unpinned []string) string {
+	if len(architectures) < 2 || len(unpinned) == 0 {
+		return ""
+	}
+
+	arch := platformArch(platform)
+
+	return fmt.Sprintf("This cluster mixes %s nodes, and images built for %s run only on its %s nodes. Pin %s there with `nodeSelector: {kubernetes.io/arch: %s}` in kool.cloud.yml, or their pods may land on nodes that cannot run them.", strings.Join(architectures, " and "), platform, arch, strings.Join(unpinned, ", "), arch)
+}
+
+// buildsImages tells whether any service of the deploy has an image to build
+func (d *KoolDeploy) buildsImages() bool {
+	return len(d.buildingServices()) > 0
+}
+
+// buildingServices lists the services with an image to build, sorted
+func (d *KoolDeploy) buildingServices() (names []string) {
+	if d.cloudConfig == nil || d.cloudConfig.Cloud == nil {
+		return
+	}
+
+	for name, svc := range d.cloudConfig.Cloud.Services {
+		if svc != nil && svc.Build != nil {
+			names = append(names, name)
+		}
+	}
+
+	sort.Strings(names)
+	return
+}
+
+// unpinnedServices lists the services running a built image (the building
+// ones and those taking their image from one with imageFrom) whose own
+// nodeSelector does not pin kubernetes.io/arch to arch. A selector set on the
+// cluster is not visible from here; Kool.dev Cloud warns with it in mind.
+func (d *KoolDeploy) unpinnedServices(arch string) (names []string) {
+	building := d.buildingServices()
+	if len(building) == 0 {
+		return
+	}
+
+	isBuilding := make(map[string]bool, len(building))
+	for _, name := range building {
+		isBuilding[name] = true
+	}
+
+	for name, svc := range d.cloudConfig.Cloud.Services {
+		if svc == nil {
+			continue
+		}
+
+		runsBuilt := isBuilding[name] || (svc.ImageFrom != nil && isBuilding[*svc.ImageFrom])
+
+		if runsBuilt && fmt.Sprint(svc.NodeSelector["kubernetes.io/arch"]) != arch {
+			names = append(names, name)
+		}
+	}
+
+	sort.Strings(names)
+	return
+}
+
+// buildImages builds and pushes the image of every service that has one to
+// build, for platform. A failure is reported to the deploy with reportError
+// and returned.
+func (d *KoolDeploy) buildImages(deployCreated *api.DeployCreateResponse, platform string, reportError func(error) error) (err error) {
+	d.Shell().Info("Building images...")
+
+	for _, svcName := range d.buildingServices() {
+		svc := d.cloudConfig.Cloud.Services[svcName]
+
+		d.Shell().Info("  > Build deploy image for service '", svcName, "'")
+
+		if err = buildPushImage(svcName, svc, deployCreated, platform); err != nil {
+			if reportErr := reportError(err); reportErr != nil {
+				d.Shell().Error(fmt.Errorf("error reporting build error: %v", reportErr))
+			}
+
+			return
+		}
+
+		d.Shell().Info("  > Image for service '", svcName, "' built & pushed successfully.")
 	}
 
 	return

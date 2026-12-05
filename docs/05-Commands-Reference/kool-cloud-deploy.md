@@ -10,8 +10,8 @@ Images are built on this machine for the CPU architecture of the cluster
 being deployed to, which Kool.dev Cloud reports: linux/amd64 on the shared
 cloud, and linux/amd64 or linux/arm64 on your own cluster. When it does not
 report one, images are built for linux/amd64. --platform builds for another
-platform, and Kool.dev Cloud refuses it before the build when the cluster
-cannot run it.
+platform (linux/arm64, or just arm64), and Kool.dev Cloud refuses it before
+the build when the cluster cannot run it. A deploy builds one platform.
 
 Building for an architecture other than this machine's runs under emulation
 (QEMU), which is slow, and some JavaScript bundlers (Next.js Turbopack,

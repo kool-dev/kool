@@ -62,6 +62,11 @@ type DeployConfigService struct {
 	Build  *interface{} `yaml:"build,omitempty"`
 	Expose *int         `yaml:"expose,omitempty"`
 
+	// ImageFrom runs the image another service builds or names
+	ImageFrom *string `yaml:"imageFrom,omitempty"`
+	// NodeSelector pins the service's pods to nodes with these labels
+	NodeSelector map[string]interface{} `yaml:"nodeSelector,omitempty"`
+
 	Public      interface{} `yaml:"public,omitempty"`
 	Environment interface{} `yaml:"environment"`
 	Env         interface{} `yaml:"env"`
