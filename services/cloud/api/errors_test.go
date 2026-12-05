@@ -47,4 +47,12 @@ func TestApiErr(t *testing.T) {
 	if err.Error() != "\n100 - message\n\n\tfoo > bar\n" {
 		t.Errorf("unexpected error message: %s", err.Error())
 	}
+
+	// a classified failure keeps its hint and code next to the field errors
+	classified.Errors = map[string]interface{}{}
+	if classified.Error() != "\n500 - Unable to connect to the server: dial tcp 203.0.113.9:6443: i/o timeout\n\n\n"+
+		"Hint: Kool could not reach your cluster.\n"+
+		"Error code: cluster-unreachable (how to fix it: https://kool.dev/errors/cluster-unreachable)\n" {
+		t.Errorf("unexpected classified error message with errors: %q", classified.Error())
+	}
 }

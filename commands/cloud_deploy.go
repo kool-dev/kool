@@ -414,14 +414,9 @@ func errorCodeLine(code, docsURL string) string {
 func buildFailedError(err error, reported *api.DeployErrorResponse, logsURL string) error {
 	var stepErr *cloud.BuildStepError
 	if errors.As(err, &stepErr) && stepErr.Cancelled {
-		code := 130
-		if cloud.IsCancelExitCode(stepErr.ExitCode) {
-			code = stepErr.ExitCode
-		}
-
 		return shell.ErrExitable{
 			Err:  fmt.Errorf("deploy cancelled: %w; nothing was deployed", err),
-			Code: code,
+			Code: stepErr.CancelExitCode(),
 		}
 	}
 

@@ -48,9 +48,15 @@ func (e *ErrAPI) Error() string {
 		for k, e := range e.Errors {
 			s = append(s, fmt.Sprintf("\t%s > %v", k, e.([]interface{})[0]))
 		}
-		return fmt.Sprintf("\n%d - %s\n\n%s\n", e.Status, e.Message, strings.Join(s, "\n"))
+		return fmt.Sprintf("\n%d - %s\n\n%s\n", e.Status, e.Message, strings.Join(s, "\n")) + e.classification()
 	}
 
+	return fmt.Sprintf("\n%d - %s\n", e.Status, e.Message) + e.classification()
+}
+
+// classification is the hint, error code and docs page of a classified
+// failure, one per line; empty for an error the API did not classify
+func (e *ErrAPI) classification() string {
 	var extra strings.Builder
 
 	if hint := strings.TrimSpace(e.Hint); hint != "" {
@@ -65,7 +71,7 @@ func (e *ErrAPI) Error() string {
 		extra.WriteString("\n")
 	}
 
-	return fmt.Sprintf("\n%d - %s\n%s", e.Status, e.Message, extra.String())
+	return extra.String()
 }
 
 func init() {

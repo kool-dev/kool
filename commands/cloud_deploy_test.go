@@ -469,6 +469,12 @@ func TestBuildFailedError(t *testing.T) {
 		t.Errorf("expected exit code 130 for an interrupted push; got %#v", exitable)
 	}
 
+	// SIGTERM received while docker exited 1: the CLI exits as the signal
+	cancelled.Signal = syscall.SIGTERM
+	if !errors.As(buildFailedError(cancelled, nil, ""), &exitable) || exitable.Code != 143 {
+		t.Errorf("expected exit code 143 for a terminated push; got %#v", exitable)
+	}
+
 	// any other error is reported as it was
 	if err = buildFailedError(errors.New("service app has no build configuration"), nil, ""); err.Error() != "building images failed: service app has no build configuration" {
 		t.Errorf("unexpected error: %q", err.Error())

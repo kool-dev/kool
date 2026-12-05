@@ -70,13 +70,12 @@ func BuildPushImageForDeploy(service string, config *DeployConfigService, deploy
 
 	// login & push...
 	dockerLogin := builder.NewCommand("docker", "login", "-u", deploy.Docker.Login, "--password-stdin", deploy.Config.ImagePrefix)
-	if output, err = sh.Exec(dockerLogin); err != nil {
-		err = &BuildStepError{
-			Step:     BuildStepLogin,
-			Service:  service,
-			ExitCode: exitCode(err),
-			Err:      dockerLoginError(deploy.Config.ImagePrefix, output, err),
+	if err = watchBuildStep(BuildStepLogin, service, func() (loginErr error) {
+		if output, loginErr = sh.Exec(dockerLogin); loginErr != nil {
+			loginErr = dockerLoginError(deploy.Config.ImagePrefix, output, loginErr)
 		}
+		return
+	}); err != nil {
 		return
 	}
 

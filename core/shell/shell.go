@@ -167,8 +167,9 @@ func (s *DefaultShell) Exec(command builder.Command, extraArgs ...string) (outSt
 	outStr = strings.TrimSpace(string(out))
 	if err != nil && len(out) != 0 {
 		// let's use the actual output for error, appending practical exec error
-		// (most probably the later will be an non-zero exit status error)
-		err = fmt.Errorf("%s (%s)", outStr, err.Error())
+		// (most probably the later will be an non-zero exit status error),
+		// wrapped so callers can still read its exit code
+		err = fmt.Errorf("%s (%w)", outStr, err)
 	}
 	return
 }
