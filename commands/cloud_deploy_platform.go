@@ -2,6 +2,7 @@ package commands
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -25,20 +26,24 @@ var platformArchAliases = map[string]string{
 	"riscv64": "riscv64",
 }
 
-// platformArch returns the CPU architecture of an image platform
-// (linux/arm64, linux/arm64/v8, or a bare arm64), or "" when it is not a
-// Linux platform this knows
+// platformVariant matches a CPU variant of an image platform (v6, v7, v8)
+var platformVariant = regexp.MustCompile(`^v[0-9]+$`)
+
+// platformArch returns the CPU architecture of an image platform written
+// linux/<arch>[/<variant>] (linux/arm64, linux/arm64/v8), or "" when it is
+// not one this knows
 func platformArch(platform string) string {
 	parts := strings.Split(strings.ToLower(strings.TrimSpace(platform)), "/")
 
-	switch {
-	case len(parts) == 1:
-		return platformArchAliases[parts[0]]
-	case parts[0] != "linux" || len(parts) > 3:
+	if len(parts) < 2 || len(parts) > 3 || parts[0] != "linux" {
 		return ""
-	default:
-		return platformArchAliases[parts[1]]
 	}
+
+	if len(parts) == 3 && !platformVariant.MatchString(parts[2]) {
+		return ""
+	}
+
+	return platformArchAliases[parts[1]]
 }
 
 // buildsImages tells whether any service of the deploy has an image to build
