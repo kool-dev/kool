@@ -60,7 +60,7 @@ func BuildPushImageForDeploy(service string, config *DeployConfigService, deploy
 		}
 	}
 
-	if err = sh.Interactive(dockerBuild); err != nil {
+	if err = runBuildStep(sh, BuildStepBuild, service, dockerBuild); err != nil {
 		return
 	}
 
@@ -71,7 +71,12 @@ func BuildPushImageForDeploy(service string, config *DeployConfigService, deploy
 	// login & push...
 	dockerLogin := builder.NewCommand("docker", "login", "-u", deploy.Docker.Login, "--password-stdin", deploy.Config.ImagePrefix)
 	if output, err = sh.Exec(dockerLogin); err != nil {
-		err = dockerLoginError(deploy.Config.ImagePrefix, output, err)
+		err = &BuildStepError{
+			Step:     BuildStepLogin,
+			Service:  service,
+			ExitCode: exitCode(err),
+			Err:      dockerLoginError(deploy.Config.ImagePrefix, output, err),
+		}
 		return
 	}
 
@@ -80,7 +85,7 @@ func BuildPushImageForDeploy(service string, config *DeployConfigService, deploy
 	}
 
 	dockerPush := builder.NewCommand("docker", "push", image)
-	err = sh.Interactive(dockerPush)
+	err = runBuildStep(sh, BuildStepPush, service, dockerPush)
 
 	return
 }

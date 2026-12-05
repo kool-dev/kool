@@ -5,6 +5,7 @@ import (
 	"errors"
 	"kool-dev/kool/core/environment"
 	"kool-dev/kool/core/shell"
+	"kool-dev/kool/services/cloud"
 	"kool-dev/kool/services/cloud/api"
 	"kool-dev/kool/services/cloud/setup"
 	"os"
@@ -396,6 +397,81 @@ func TestDeployFailedError(t *testing.T) {
 		if err := deployFailedError(&tt.status, tt.logsURL); err.Error() != tt.expected {
 			t.Errorf("expected error %q; got %q", tt.expected, err.Error())
 		}
+	}
+}
+
+func TestDeployFailedErrorWithCode(t *testing.T) {
+	tests := []struct {
+		status   api.DeployStatusResponse
+		expected string
+	}{
+		{
+			// a panel that classifies failures: the code and the page on how to fix it
+			api.DeployStatusResponse{Status: "failed", Error: "UPGRADE FAILED: context deadline exceeded", Hint: "give service web a bigger size",
+				Detail: "web: OOMKilled (limit 512Mi)", Code: "out-of-memory", Category: "oom", DocsURL: "https://kool.dev/errors/out-of-memory"},
+			"deploy failed: UPGRADE FAILED: context deadline exceeded\nHint: give service web a bigger size\nDetail: web: OOMKilled (limit 512Mi)\n" +
+				"Error code: out-of-memory (how to fix it: https://kool.dev/errors/out-of-memory)\nLogs available at: https://kool.dev/deploys/1",
+		},
+		{
+			api.DeployStatusResponse{Status: "failed", Error: "boom", Code: "unknown-failure"},
+			"deploy failed: boom\nError code: unknown-failure\nLogs available at: https://kool.dev/deploys/1",
+		},
+		{
+			// cancelled is not a failure
+			api.DeployStatusResponse{Status: "failed", Error: "The deploy was cancelled while building images.", Code: "deploy-cancelled", Category: "cancelled"},
+			"deploy cancelled: The deploy was cancelled while building images.\nError code: deploy-cancelled\nLogs available at: https://kool.dev/deploys/1",
+		},
+	}
+
+	for _, tt := range tests {
+		if err := deployFailedError(&tt.status, "https://kool.dev/deploys/1"); err.Error() != tt.expected {
+			t.Errorf("expected error %q; got %q", tt.expected, err.Error())
+		}
+	}
+}
+
+func TestBuildFailedError(t *testing.T) {
+	failed := &cloud.BuildStepError{Step: "build", Service: "app", ExitCode: 2, Err: errors.New("exit status 2")}
+	reported := &api.DeployErrorResponse{Code: "build-failed", DocsURL: "https://kool.dev/errors/build-failed"}
+
+	err := buildFailedError(failed, reported, "https://kool.dev/deploys/1")
+	expected := "building images failed: docker build of service 'app' failed with exit code 2: exit status 2\n" +
+		"Error code: build-failed (how to fix it: https://kool.dev/errors/build-failed)\nLogs available at: https://kool.dev/deploys/1"
+	if err.Error() != expected {
+		t.Errorf("expected error %q; got %q", expected, err.Error())
+	}
+
+	// an older panel, or a report that did not go through: no code
+	err = buildFailedError(failed, nil, "")
+	if err.Error() != "building images failed: docker build of service 'app' failed with exit code 2: exit status 2" {
+		t.Errorf("unexpected error without a reported code: %q", err.Error())
+	}
+
+	// Ctrl-C is a cancelled deploy that exits as the signal did
+	for _, code := range []int{130, 143} {
+		cancelled := &cloud.BuildStepError{Step: "build", Service: "app", ExitCode: code, Cancelled: true, Err: errors.New("signal")}
+		err = buildFailedError(cancelled, reported, "https://kool.dev/deploys/1")
+
+		var exitable shell.ErrExitable
+		if !errors.As(err, &exitable) || exitable.Code != code {
+			t.Fatalf("expected an exitable error with code %d; got %#v", code, err)
+		}
+
+		if err.Error() != "deploy cancelled: interrupted during docker build of service 'app'; nothing was deployed" {
+			t.Errorf("unexpected cancelled error: %q", err.Error())
+		}
+	}
+
+	// interrupted, though docker exited with a code of its own
+	cancelled := &cloud.BuildStepError{Step: "push", Service: "app", ExitCode: 1, Cancelled: true, Err: errors.New("exit status 1")}
+	var exitable shell.ErrExitable
+	if !errors.As(buildFailedError(cancelled, nil, ""), &exitable) || exitable.Code != 130 {
+		t.Errorf("expected exit code 130 for an interrupted push; got %#v", exitable)
+	}
+
+	// any other error is reported as it was
+	if err = buildFailedError(errors.New("service app has no build configuration"), nil, ""); err.Error() != "building images failed: service app has no build configuration" {
+		t.Errorf("unexpected error: %q", err.Error())
 	}
 }
 

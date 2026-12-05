@@ -33,6 +33,12 @@ type ErrAPI struct {
 
 	Message string                 `json:"message"`
 	Errors  map[string]interface{} `json:"errors"`
+
+	// Hint, Code and DocsURL explain a failure the API classified: what to
+	// do, a stable error code and the page on how to fix it. Optional.
+	Hint    string `json:"hint"`
+	Code    string `json:"code"`
+	DocsURL string `json:"docs_url"`
 }
 
 // Error returns the string representation for the error
@@ -44,7 +50,22 @@ func (e *ErrAPI) Error() string {
 		}
 		return fmt.Sprintf("\n%d - %s\n\n%s\n", e.Status, e.Message, strings.Join(s, "\n"))
 	}
-	return fmt.Sprintf("\n%d - %s\n", e.Status, e.Message)
+
+	var extra strings.Builder
+
+	if hint := strings.TrimSpace(e.Hint); hint != "" {
+		fmt.Fprintf(&extra, "Hint: %s\n", hint)
+	}
+
+	if code := strings.TrimSpace(e.Code); code != "" {
+		fmt.Fprintf(&extra, "Error code: %s", code)
+		if docs := strings.TrimSpace(e.DocsURL); docs != "" {
+			fmt.Fprintf(&extra, " (how to fix it: %s)", docs)
+		}
+		extra.WriteString("\n")
+	}
+
+	return fmt.Sprintf("\n%d - %s\n%s", e.Status, e.Message, extra.String())
 }
 
 func init() {
