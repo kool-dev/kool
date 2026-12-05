@@ -137,10 +137,12 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 			d.Shell().Info("  > Build deploy image for service '", svcName, "'")
 
 			if err = cloud.BuildPushImageForDeploy(svcName, svc, deployCreated, d.flags.Platform); err != nil {
-				if reportErr := deployer.BuildError(deployCreated, err); reportErr != nil {
+				reported, reportErr := deployer.BuildError(deployCreated, err)
+				if reportErr != nil {
 					d.Shell().Error(fmt.Errorf("error reporting build error: %v", reportErr))
 				}
 
+				err = buildFailedError(err, reported, deployCreated.LogsUrl)
 				return
 			}
 
@@ -361,12 +363,16 @@ func sleepContext(ctx context.Context, wait time.Duration) {
 }
 
 // deployFailedError explains why a deploy did not succeed, with the reason
-// reported by Kool.dev Cloud and where to find the full logs. The reason,
-// hint and detail are redacted, as they may quote the app's own output.
+// reported by Kool.dev Cloud, its error code and the page on how to fix it,
+// and where to find the full logs. The reason, hint and detail are redacted,
+// as they may quote the app's own output.
 func deployFailedError(status *api.DeployStatusResponse, logsURL string) error {
 	msg := "deploy failed"
 	if status.Status == "timedout" {
 		msg = "deploy timed out"
+	}
+	if status.IsCancelled() {
+		msg = "deploy cancelled"
 	}
 
 	if reason := strings.TrimSpace(status.Error); reason != "" {
@@ -379,6 +385,44 @@ func deployFailedError(status *api.DeployStatusResponse, logsURL string) error {
 
 	if detail := strings.TrimSpace(status.Detail); detail != "" {
 		msg += "\nDetail: " + redact.Text(detail)
+	}
+
+	msg += errorCodeLine(status.Code, status.DocsURL)
+
+	return withDeployLogs(errors.New(msg), logsURL)
+}
+
+// errorCodeLine names the failure's code and the page on how to fix it, for
+// a panel that classifies failures; empty otherwise
+func errorCodeLine(code, docsURL string) string {
+	if code = strings.TrimSpace(code); code == "" {
+		return ""
+	}
+
+	if docsURL = strings.TrimSpace(docsURL); docsURL != "" {
+		return fmt.Sprintf("\nError code: %s (how to fix it: %s)", code, docsURL)
+	}
+
+	return "\nError code: " + code
+}
+
+// buildFailedError explains a build that failed on this machine: the failing
+// step, service and exit code, and the code Kool.dev Cloud classified it
+// under. An interrupted build (Ctrl-C, SIGTERM) is a cancelled deploy, not a
+// failure: nothing was deployed, and the exit code tells the signal (130 or
+// 143) as a shell does.
+func buildFailedError(err error, reported *api.DeployErrorResponse, logsURL string) error {
+	var stepErr *cloud.BuildStepError
+	if errors.As(err, &stepErr) && stepErr.Cancelled {
+		return shell.ErrExitable{
+			Err:  fmt.Errorf("deploy cancelled: %w; nothing was deployed", err),
+			Code: stepErr.CancelExitCode(),
+		}
+	}
+
+	msg := "building images failed: " + redact.Text(err.Error())
+	if reported != nil {
+		msg += errorCodeLine(reported.Code, reported.DocsURL)
 	}
 
 	return withDeployLogs(errors.New(msg), logsURL)

@@ -17,6 +17,9 @@ type DeployStatusService struct {
 // DeployStatusResponse holds data returned from the deploy status endpoint.
 // Error is only set once a deploy has failed or timed out; Hint and Detail
 // are optional extras explaining the failure, printed when present.
+// Code, Category, Stage and DocsURL classify the failure: a stable code, its
+// category, where the deploy stopped and the page saying how to fix it.
+// Panels that do not classify failures leave them all empty.
 type DeployStatusResponse struct {
 	ID          int                   `json:"id"`
 	Status      string                `json:"status"`
@@ -25,9 +28,18 @@ type DeployStatusResponse struct {
 	Error       string                `json:"error"`
 	Hint        string                `json:"hint"`
 	Detail      string                `json:"detail"`
+	Code        string                `json:"code"`
+	Category    string                `json:"category"`
+	Stage       string                `json:"stage"`
+	DocsURL     string                `json:"docs_url"`
 	StartedAt   string                `json:"started_at"`
 	CompletedAt string                `json:"completed_at"`
 	Services    []DeployStatusService `json:"services"`
+}
+
+// IsCancelled tells whether the deploy was cancelled rather than failed
+func (r *DeployStatusResponse) IsCancelled() bool {
+	return r.Category == "cancelled"
 }
 
 // NewDeployCreate creates a new DeployCreate instance

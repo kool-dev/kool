@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"errors"
 	"kool-dev/kool/core/environment"
 	"kool-dev/kool/core/shell"
 	"kool-dev/kool/services/cloud/api"
@@ -53,9 +54,16 @@ func (d *Deployer) PingDeploy(created *api.DeployCreateResponse) (pinged *api.De
 	return
 }
 
-func (d *Deployer) BuildError(created *api.DeployCreateResponse, gotErr error) (err error) {
+// BuildError reports a build that failed or was cancelled, with the failing
+// step, service and exit code when gotErr is a BuildStepError
+func (d *Deployer) BuildError(created *api.DeployCreateResponse, gotErr error) (resp *api.DeployErrorResponse, err error) {
 	var buildErr = api.NewDeployError(created, gotErr)
 
-	err = buildErr.Run()
+	var stepErr *BuildStepError
+	if errors.As(gotErr, &stepErr) {
+		buildErr.SetBuildStep(stepErr.Step, stepErr.Service, stepErr.ExitCode, stepErr.Cancelled)
+	}
+
+	resp, err = buildErr.Run()
 	return
 }
