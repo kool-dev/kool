@@ -108,19 +108,14 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 		s.Stop()
 
 		// a panel that validates the config lists everything itself
-		if apiErr, isAPIErr := err.(*api.ErrAPI); !isAPIErr || apiErr.Issues == nil {
+		if !listsConfigIssues(err) {
 			d.printLocalWarnings()
 		}
 		return
 	}
 	s.Stop()
 
-	if deployCreated.Warnings == nil {
-		// a panel that does not validate the config yet
-		d.printLocalWarnings()
-	} else {
-		d.printConfigWarnings(deployCreated.Warnings)
-	}
+	d.printDeployWarnings(deployCreated)
 
 	if deployCreated.LogsUrl != "" {
 		d.Shell().Info(strings.Repeat("-", 40))
@@ -499,22 +494,74 @@ func (d *KoolDeploy) loadAndValidateConfig() (err error) {
 	return
 }
 
+// printDeployWarnings prints the kool.cloud.yml warnings of a deploy just
+// created: Kool.dev Cloud's, or the CLI's own when it is a version that does
+// not validate the config yet, which sends no warnings at all (an empty list
+// means it validated and found nothing)
+func (d *KoolDeploy) printDeployWarnings(deployCreated *api.DeployCreateResponse) {
+	if deployCreated.Warnings == nil {
+		d.printLocalWarnings()
+		return
+	}
+
+	d.printConfigWarnings(deployCreated.Warnings)
+}
+
 // printConfigWarnings prints what Kool.dev Cloud found in kool.cloud.yml
-// that deploys, but most likely not as meant
+// that deploys, but most likely not as meant. Some may be errors it only
+// warns about for now (WouldFail): then the deploy goes on, but will most
+// likely fail, and the header says so.
 func (d *KoolDeploy) printConfigWarnings(warnings []api.ConfigIssue) {
 	if len(warnings) == 0 {
 		return
 	}
 
-	file := "kool.cloud.yml"
-	if d.cloudConfig != nil && d.cloudConfig.Meta.Filename != "" {
-		file = d.cloudConfig.Meta.Filename
-	}
-	if warnings[0].File != "" {
-		file = warnings[0].File
+	outcome := "the deploy goes on"
+	for _, warning := range warnings {
+		if warning.WouldFail {
+			outcome = "the deploy goes on, but will most likely fail"
+			break
+		}
 	}
 
-	d.Shell().Warning(fmt.Sprintf("%s has %d warning(s); the deploy goes on:\n%s", file, len(warnings), api.RenderConfigIssues(warnings, "!")))
+	d.Shell().Warning(fmt.Sprintf("%s %d warning(s); %s:\n%s", d.warningsSubject(warnings), len(warnings), outcome, api.RenderConfigIssues(warnings, "!")))
+}
+
+// warningsSubject names who has the warnings: the one file they are all
+// in, or the files they span ("kool.cloud.yml and kool.cloud.prod.yml
+// have"); each warning names its own file and line anyway
+func (d *KoolDeploy) warningsSubject(warnings []api.ConfigIssue) string {
+	var files []string
+	seen := map[string]bool{}
+
+	for _, warning := range warnings {
+		if warning.File != "" && !seen[warning.File] {
+			seen[warning.File] = true
+			files = append(files, warning.File)
+		}
+	}
+
+	switch {
+	case len(files) == 1:
+		return files[0] + " has"
+	case len(files) > 1:
+		return strings.Join(files[:len(files)-1], ", ") + " and " + files[len(files)-1] + " have"
+	}
+
+	if d.cloudConfig != nil && d.cloudConfig.Meta.Filename != "" {
+		return d.cloudConfig.Meta.Filename + " has"
+	}
+
+	return "kool.cloud.yml has"
+}
+
+// listsConfigIssues tells whether a deploy/create error comes from a panel
+// that validates kool.cloud.yml, listing its findings (even none); the API
+// error may come wrapped with more about it
+func listsConfigIssues(err error) bool {
+	var apiErr *api.ErrAPI
+
+	return errors.As(err, &apiErr) && apiErr.Issues != nil
 }
 
 // printLocalWarnings prints what the CLI found reading kool.cloud.yml
