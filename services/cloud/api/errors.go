@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -33,18 +34,100 @@ type ErrAPI struct {
 
 	Message string                 `json:"message"`
 	Errors  map[string]interface{} `json:"errors"`
+
+	// Hint, Code and DocsURL explain a failure the API classified: what to
+	// do, a stable error code and the page on how to fix it. Optional.
+	Hint    string `json:"hint"`
+	Code    string `json:"code"`
+	DocsURL string `json:"docs_url"`
+
+	// Issues are the findings of the kool.cloud.yml validation, with file,
+	// line and hint apart; only sent when the config was refused
+	Issues []ConfigIssue `json:"issues"`
+}
+
+// ConfigErrors returns the kool.cloud.yml findings that refused the deploy
+func (e *ErrAPI) ConfigErrors() (errs []ConfigIssue) {
+	for _, issue := range e.Issues {
+		if issue.IsError() {
+			errs = append(errs, issue)
+		}
+	}
+
+	return
+}
+
+// ConfigWarnings returns the kool.cloud.yml findings that are only warnings
+func (e *ErrAPI) ConfigWarnings() (warnings []ConfigIssue) {
+	for _, issue := range e.Issues {
+		if !issue.IsError() {
+			warnings = append(warnings, issue)
+		}
+	}
+
+	return
 }
 
 // Error returns the string representation for the error
 func (e *ErrAPI) Error() string {
-	if e.Errors != nil {
-		s := []string{}
-		for k, e := range e.Errors {
-			s = append(s, fmt.Sprintf("\t%s > %v", k, e.([]interface{})[0]))
+	if configErrors := e.ConfigErrors(); len(configErrors) > 0 {
+		msg := fmt.Sprintf("\n%d - %s\n\n%s\n", e.Status, e.Message, RenderConfigIssues(configErrors, "✗"))
+
+		if warnings := e.ConfigWarnings(); len(warnings) > 0 {
+			msg += fmt.Sprintf("\nWarnings:\n%s\n", RenderConfigIssues(warnings, "!"))
 		}
-		return fmt.Sprintf("\n%d - %s\n\n%s\n", e.Status, e.Message, strings.Join(s, "\n"))
+
+		return msg
 	}
-	return fmt.Sprintf("\n%d - %s\n", e.Status, e.Message)
+
+	if len(e.Errors) > 0 {
+		keys := make([]string, 0, len(e.Errors))
+		for k := range e.Errors {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+
+		s := []string{}
+		for _, k := range keys {
+			s = append(s, fmt.Sprintf("\t%s > %v", k, firstMessage(e.Errors[k])))
+		}
+		return fmt.Sprintf("\n%d - %s\n\n%s\n", e.Status, e.Message, strings.Join(s, "\n")) + e.classification()
+	}
+
+	return fmt.Sprintf("\n%d - %s\n", e.Status, e.Message) + e.classification()
+}
+
+// classification is the hint, error code and docs page of a classified
+// failure, one per line; empty for an error the API did not classify
+func (e *ErrAPI) classification() string {
+	var extra strings.Builder
+
+	if hint := strings.TrimSpace(e.Hint); hint != "" {
+		fmt.Fprintf(&extra, "Hint: %s\n", hint)
+	}
+
+	if code := strings.TrimSpace(e.Code); code != "" {
+		fmt.Fprintf(&extra, "Error code: %s", code)
+		if docs := strings.TrimSpace(e.DocsURL); docs != "" {
+			fmt.Fprintf(&extra, " (how to fix it: %s)", docs)
+		}
+		extra.WriteString("\n")
+	}
+
+	return extra.String()
+}
+
+// firstMessage is the first message of a validation error entry, which is
+// a list of messages in Laravel's shape but may be anything
+func firstMessage(v interface{}) interface{} {
+	if list, isList := v.([]interface{}); isList {
+		if len(list) == 0 {
+			return ""
+		}
+		return list[0]
+	}
+
+	return v
 }
 
 func init() {

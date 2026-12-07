@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -134,15 +135,27 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 	}
 	defer d.cleanupReleaseFile(filename)
 
-	// Kool.dev Cloud checks the platform against the cluster before anything
-	// builds, and refuses one the cluster cannot run; "auto" tells it the
-	// build follows the platform it returns, and a multi-platform build is
-	// not sent (see platformField)
+	// Kool.dev Cloud checks the platform against the cluster and validates
+	// kool.cloud.yml here, before anything builds: "auto" tells it the build
+	// follows the platform it returns (a multi-platform build is not sent,
+	// see platformField), and a config that would fail later is refused now,
+	// with every error and the line it is on (see api.ErrAPI)
 	s := utils.MakeFastLoading("Creating deploy...", "Deploy created.", d.Shell().OutStream())
 	if deployCreated, err = deployer.CreateDeploy(filename, platformField(requestedPlatform)); err != nil {
+		s.FinalMSG = ""
+		s.Stop()
+
+		// a panel that validates the config lists everything itself
+		if !listsConfigIssues(err) {
+			d.printLocalWarnings()
+		}
+
+		err = apiErrorWithFields(err)
 		return
 	}
 	s.Stop()
+
+	d.printDeployWarnings(deployCreated)
 
 	if deployCreated.LogsUrl != "" {
 		d.Shell().Info(strings.Repeat("-", 40))
@@ -154,34 +167,25 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 	// architecture as Kool.dev Cloud reports it, else linux/amd64
 	platform := d.buildPlatform(requestedPlatform, deployCreated)
 
-	var chPingDone = make(chan bool)
-	go func() {
-		for {
-			select {
-			case <-chPingDone:
-				if isVerbose {
-					fmt.Println(" - ending deploy ping routine")
-				}
-				return
-			case <-time.After(30 * time.Second):
-				if isVerbose {
-					fmt.Println(" - going to ping API while local build runs")
-				}
-				if _, err = deployer.PingDeploy(deployCreated); err != nil {
-					d.Shell().Error(err)
-				}
-			}
-		}
-	}()
+	// pings the deploy while the images build; stopped once they are built,
+	// and on every way out of here
+	stopPing := d.pingWhileBuilding(deployPingInterval, func() error {
+		_, pingErr := deployer.PingDeploy(deployCreated)
+		return pingErr
+	}, isVerbose)
+	defer stopPing()
 
-	if err = d.buildImages(deployCreated, platform, func(buildErr error) error {
-		return deployer.BuildError(deployCreated, buildErr)
+	var reported *api.DeployErrorResponse
+	if err = d.buildImages(deployCreated, platform, func(buildErr error) (reportErr error) {
+		reported, reportErr = deployer.BuildError(deployCreated, buildErr)
+		return
 	}); err != nil {
+		err = buildFailedError(err, reported, deployCreated.LogsUrl)
 		return
 	}
 
 	// ends ping
-	chPingDone <- true
+	stopPing()
 
 	s = utils.MakeFastLoading("Start deploying...", "Deploy started.", d.Shell().OutStream())
 	if _, err = deployer.StartDeploy(deployCreated); err != nil {
@@ -235,6 +239,62 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 	})
 
 	return
+}
+
+// deployPingInterval is how often the deploy is pinged while images build
+const deployPingInterval = 30 * time.Second
+
+// pingWhileBuilding pings the deploy every interval, telling Kool.dev Cloud
+// the CLI is still building its images, until the returned stop is called.
+// stop waits for a ping under way to end, so nothing is printed after it,
+// and may be called more than once. A failed ping is only printed: it never
+// becomes the outcome of the deploy.
+func (d *KoolDeploy) pingWhileBuilding(interval time.Duration, ping func() error, isVerbose bool) (stop func()) {
+	var (
+		done     = make(chan struct{})
+		ended    = make(chan struct{})
+		stopOnce sync.Once
+	)
+
+	go func() {
+		defer close(ended)
+
+		timer := time.NewTimer(interval)
+		defer timer.Stop()
+
+		for {
+			select {
+			case <-done:
+				if isVerbose {
+					d.Shell().Println(" - ending deploy ping routine")
+				}
+				return
+			case <-timer.C:
+			}
+
+			select {
+			case <-done:
+				// stopped as the wait ended
+				continue
+			default:
+			}
+
+			if isVerbose {
+				d.Shell().Println(" - going to ping API while local build runs")
+			}
+
+			if pingErr := ping(); pingErr != nil {
+				d.Shell().Error(pingErr)
+			}
+
+			timer.Reset(interval)
+		}
+	}()
+
+	return func() {
+		stopOnce.Do(func() { close(done) })
+		<-ended
+	}
 }
 
 // waitDeploy waits for whichever comes first: the deploy to finish, the
@@ -315,7 +375,7 @@ type deployWaitResult struct {
 
 // isFinalDeployStatus tells whether the deploy is done, either successfully or not
 func isFinalDeployStatus(status string) bool {
-	return status == "success" || status == "failed" || status == "timedout"
+	return status == "success" || status == "failed" || status == "timedout" || status == "cancelled"
 }
 
 // pollDeployStatus checks the deploy status until it reaches a final state,
@@ -393,12 +453,16 @@ func sleepContext(ctx context.Context, wait time.Duration) {
 }
 
 // deployFailedError explains why a deploy did not succeed, with the reason
-// reported by Kool.dev Cloud and where to find the full logs. The reason,
-// hint and detail are redacted, as they may quote the app's own output.
+// reported by Kool.dev Cloud, its error code and the page on how to fix it,
+// and where to find the full logs. The reason, hint and detail are redacted,
+// as they may quote the app's own output.
 func deployFailedError(status *api.DeployStatusResponse, logsURL string) error {
 	msg := "deploy failed"
 	if status.Status == "timedout" {
 		msg = "deploy timed out"
+	}
+	if status.IsCancelled() {
+		msg = "deploy cancelled"
 	}
 
 	if reason := strings.TrimSpace(status.Error); reason != "" {
@@ -413,7 +477,75 @@ func deployFailedError(status *api.DeployStatusResponse, logsURL string) error {
 		msg += "\nDetail: " + redact.Text(detail)
 	}
 
-	return withDeployLogs(errors.New(msg), logsURL)
+	msg += errorCodeLine(status.Code, status.DocsURL)
+
+	return withFailureFields(withDeployLogs(errors.New(msg), logsURL), status.Code, status.Hint, status.DocsURL, logsURL)
+}
+
+// withFailureFields adds the failure's code, hint, docs page and logs URL as
+// their own fields of the --output json error object; empty ones are left out
+func withFailureFields(err error, code, hint, docsURL, logsURL string) error {
+	return shell.FieldsError{Err: err, Fields: map[string]string{
+		"code":     strings.TrimSpace(code),
+		"hint":     redact.Text(strings.TrimSpace(hint)),
+		"docs_url": strings.TrimSpace(docsURL),
+		"logs_url": strings.TrimSpace(logsURL),
+	}}
+}
+
+// errorCodeLine names the failure's code and the page on how to fix it, for
+// a panel that classifies failures; empty otherwise
+func errorCodeLine(code, docsURL string) string {
+	if code = strings.TrimSpace(code); code == "" {
+		return ""
+	}
+
+	if docsURL = strings.TrimSpace(docsURL); docsURL != "" {
+		return fmt.Sprintf("\nError code: %s (how to fix it: %s)", code, docsURL)
+	}
+
+	return "\nError code: " + code
+}
+
+// buildFailedError explains a build that failed on this machine: the failing
+// step, service and exit code, and the code Kool.dev Cloud classified it
+// under. An interrupted build (Ctrl-C, SIGTERM) is a cancelled deploy, not a
+// failure: nothing was deployed, and the exit code tells the signal (130 or
+// 143) as a shell does.
+func buildFailedError(err error, reported *api.DeployErrorResponse, logsURL string) error {
+	if err == nil {
+		// never expected, but a failure must not end up looking like a success
+		err = errors.New("unknown error")
+	}
+
+	var code, docsURL string
+	if reported != nil {
+		code, docsURL = reported.Code, reported.DocsURL
+	}
+
+	var stepErr *cloud.BuildStepError
+	if errors.As(err, &stepErr) && stepErr.Cancelled {
+		return shell.ErrExitable{
+			Err:  withFailureFields(fmt.Errorf("deploy cancelled: %w; nothing was deployed", err), code, "", docsURL, logsURL),
+			Code: stepErr.CancelExitCode(),
+		}
+	}
+
+	msg := "building images failed: " + redact.Text(err.Error()) + errorCodeLine(code, docsURL)
+
+	return withFailureFields(withDeployLogs(errors.New(msg), logsURL), code, "", docsURL, logsURL)
+}
+
+// apiErrorWithFields gives an error the API classified (deploy/create
+// answering a cluster it cannot reach) its code, hint and docs page as their
+// own fields of the --output json error object
+func apiErrorWithFields(err error) error {
+	var apiErr *api.ErrAPI
+	if errors.As(err, &apiErr) && apiErr.Code != "" {
+		return withFailureFields(err, apiErr.Code, apiErr.Hint, apiErr.DocsURL, "")
+	}
+
+	return err
 }
 
 // withDeployLogs appends where to find the deploy logs to the given error
@@ -512,6 +644,89 @@ func (d *KoolDeploy) loadAndValidateConfig() (err error) {
 	// - validate the domain extras are valid / the token gives access to them
 
 	return
+}
+
+// printDeployWarnings prints the kool.cloud.yml warnings of a deploy just
+// created: Kool.dev Cloud's, or the CLI's own when it is a version that does
+// not validate the config yet, which sends no warnings at all (an empty list
+// means it validated and found nothing)
+func (d *KoolDeploy) printDeployWarnings(deployCreated *api.DeployCreateResponse) {
+	if deployCreated.Warnings == nil {
+		d.printLocalWarnings()
+		return
+	}
+
+	d.printConfigWarnings(deployCreated.Warnings)
+}
+
+// printConfigWarnings prints what Kool.dev Cloud found in kool.cloud.yml
+// that deploys, but most likely not as meant. Some may be errors it only
+// warns about for now (WouldFail): then the deploy goes on, but will most
+// likely fail, and the header says so.
+func (d *KoolDeploy) printConfigWarnings(warnings []api.ConfigIssue) {
+	if len(warnings) == 0 {
+		return
+	}
+
+	outcome := "the deploy goes on"
+	for _, warning := range warnings {
+		if warning.WouldFail {
+			outcome = "the deploy goes on, but will most likely fail"
+			break
+		}
+	}
+
+	d.Shell().Warning(fmt.Sprintf("%s %d warning(s); %s:\n%s", d.warningsSubject(warnings), len(warnings), outcome, api.RenderConfigIssues(warnings, "!")))
+}
+
+// warningsSubject names who has the warnings: the one file they are all
+// in, or the files they span ("kool.cloud.yml and kool.cloud.prod.yml
+// have"); each warning names its own file and line anyway
+func (d *KoolDeploy) warningsSubject(warnings []api.ConfigIssue) string {
+	var files []string
+	seen := map[string]bool{}
+
+	for _, warning := range warnings {
+		if warning.File != "" && !seen[warning.File] {
+			seen[warning.File] = true
+			files = append(files, warning.File)
+		}
+	}
+
+	switch {
+	case len(files) == 1:
+		return files[0] + " has"
+	case len(files) > 1:
+		return strings.Join(files[:len(files)-1], ", ") + " and " + files[len(files)-1] + " have"
+	}
+
+	if d.cloudConfig != nil && d.cloudConfig.Meta.Filename != "" {
+		return d.cloudConfig.Meta.Filename + " has"
+	}
+
+	return "kool.cloud.yml has"
+}
+
+// listsConfigIssues tells whether a deploy/create error comes from a panel
+// that validates kool.cloud.yml, listing its findings (even none); the API
+// error may come wrapped with more about it
+func listsConfigIssues(err error) bool {
+	var apiErr *api.ErrAPI
+
+	return errors.As(err, &apiErr) && apiErr.Issues != nil
+}
+
+// printLocalWarnings prints what the CLI found reading kool.cloud.yml
+// itself, for a panel that does not validate it yet: one that does reports
+// the same findings, with the environment's variables at hand
+func (d *KoolDeploy) printLocalWarnings() {
+	if d.cloudConfig == nil {
+		return
+	}
+
+	for _, warning := range d.cloudConfig.Warnings {
+		d.Shell().Warning("Warning: ", warning)
+	}
 }
 
 func (d *KoolDeploy) cleanupReleaseFile(filename string) {

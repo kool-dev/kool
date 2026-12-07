@@ -5,12 +5,14 @@ import (
 	"errors"
 	"kool-dev/kool/core/environment"
 	"kool-dev/kool/core/shell"
+	"kool-dev/kool/services/cloud"
 	"kool-dev/kool/services/cloud/api"
 	"kool-dev/kool/services/cloud/setup"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -220,7 +222,7 @@ func fakeDeployStatuses(statuses ...string) (fetch func() (*api.DeployStatusResp
 }
 
 func TestPollDeployStatusFinalStates(t *testing.T) {
-	for _, final := range []string{"success", "failed", "timedout"} {
+	for _, final := range []string{"success", "failed", "timedout", "cancelled"} {
 		fake := fakeKoolDeploy("")
 		fetch, calls := fakeDeployStatuses("building", "deploying", "deploying", final)
 		var waits []time.Duration
@@ -379,6 +381,7 @@ func TestDeployFailedError(t *testing.T) {
 		{api.DeployStatusResponse{Status: "failed"}, "https://kool.dev/deploys/1", "deploy failed\nLogs available at: https://kool.dev/deploys/1"},
 		{api.DeployStatusResponse{Status: "failed", Error: " pods not ready \n"}, "https://kool.dev/deploys/1", "deploy failed: pods not ready\nLogs available at: https://kool.dev/deploys/1"},
 		{api.DeployStatusResponse{Status: "timedout", Error: "build took too long"}, "", "deploy timed out: build took too long"},
+		{api.DeployStatusResponse{Status: "cancelled", Error: "stopped"}, "", "deploy cancelled: stopped"},
 		{
 			api.DeployStatusResponse{Status: "failed", Error: "migrate hook failed", Hint: "check your migrations", Detail: "SQLSTATE[42S01]"},
 			"https://kool.dev/deploys/1",
@@ -396,6 +399,108 @@ func TestDeployFailedError(t *testing.T) {
 		if err := deployFailedError(&tt.status, tt.logsURL); err.Error() != tt.expected {
 			t.Errorf("expected error %q; got %q", tt.expected, err.Error())
 		}
+	}
+}
+
+func TestDeployFailedErrorWithCode(t *testing.T) {
+	tests := []struct {
+		status   api.DeployStatusResponse
+		expected string
+	}{
+		{
+			// a panel that classifies failures: the code and the page on how to fix it
+			api.DeployStatusResponse{Status: "failed", Error: "UPGRADE FAILED: context deadline exceeded", Hint: "give service web a bigger size",
+				Detail: "web: OOMKilled (limit 512Mi)", Code: "out-of-memory", Category: "oom", DocsURL: "https://kool.dev/errors/out-of-memory"},
+			"deploy failed: UPGRADE FAILED: context deadline exceeded\nHint: give service web a bigger size\nDetail: web: OOMKilled (limit 512Mi)\n" +
+				"Error code: out-of-memory (how to fix it: https://kool.dev/errors/out-of-memory)\nLogs available at: https://kool.dev/deploys/1",
+		},
+		{
+			api.DeployStatusResponse{Status: "failed", Error: "boom", Code: "unknown-failure"},
+			"deploy failed: boom\nError code: unknown-failure\nLogs available at: https://kool.dev/deploys/1",
+		},
+		{
+			// cancelled is not a failure
+			api.DeployStatusResponse{Status: "failed", Error: "The deploy was cancelled while building images.", Code: "deploy-cancelled", Category: "cancelled"},
+			"deploy cancelled: The deploy was cancelled while building images.\nError code: deploy-cancelled\nLogs available at: https://kool.dev/deploys/1",
+		},
+	}
+
+	for _, tt := range tests {
+		if err := deployFailedError(&tt.status, "https://kool.dev/deploys/1"); err.Error() != tt.expected {
+			t.Errorf("expected error %q; got %q", tt.expected, err.Error())
+		}
+	}
+
+	// --output json gets the code, hint and pages as fields of their own
+	var fielded shell.FieldsError
+	err := deployFailedError(&tests[0].status, "https://kool.dev/deploys/1")
+	if !errors.As(err, &fielded) || fielded.Fields["code"] != "out-of-memory" || fielded.Fields["hint"] != "give service web a bigger size" ||
+		fielded.Fields["docs_url"] != "https://kool.dev/errors/out-of-memory" || fielded.Fields["logs_url"] != "https://kool.dev/deploys/1" {
+		t.Errorf("unexpected error fields: %#v", fielded.Fields)
+	}
+
+	// an error the API classified on deploy/create
+	apiErr := apiErrorWithFields(&api.ErrAPI{Status: 500, Message: "Unable to connect to the server", Code: "cluster-unreachable",
+		Hint: "check your cluster", DocsURL: "https://kool.dev/errors/cluster-unreachable"})
+	if !errors.As(apiErr, &fielded) || fielded.Fields["code"] != "cluster-unreachable" || fielded.Fields["hint"] != "check your cluster" {
+		t.Errorf("unexpected API error fields: %#v", fielded.Fields)
+	}
+
+	// one it did not classify is left as it was
+	plain := &api.ErrAPI{Status: 500, Message: "boom"}
+	if apiErrorWithFields(plain) != error(plain) {
+		t.Error("expected an unclassified API error to be returned as is")
+	}
+}
+
+func TestBuildFailedError(t *testing.T) {
+	failed := &cloud.BuildStepError{Step: "build", Service: "app", ExitCode: 2, Err: errors.New("exit status 2")}
+	reported := &api.DeployErrorResponse{Code: "build-failed", DocsURL: "https://kool.dev/errors/build-failed"}
+
+	err := buildFailedError(failed, reported, "https://kool.dev/deploys/1")
+	expected := "building images failed: docker build of service 'app' failed with exit code 2: exit status 2\n" +
+		"Error code: build-failed (how to fix it: https://kool.dev/errors/build-failed)\nLogs available at: https://kool.dev/deploys/1"
+	if err.Error() != expected {
+		t.Errorf("expected error %q; got %q", expected, err.Error())
+	}
+
+	// an older panel, or a report that did not go through: no code
+	err = buildFailedError(failed, nil, "")
+	if err.Error() != "building images failed: docker build of service 'app' failed with exit code 2: exit status 2" {
+		t.Errorf("unexpected error without a reported code: %q", err.Error())
+	}
+
+	// Ctrl-C is a cancelled deploy that exits as the signal did
+	for _, code := range []int{130, 143} {
+		cancelled := &cloud.BuildStepError{Step: "build", Service: "app", ExitCode: code, Cancelled: true, Err: errors.New("signal")}
+		err = buildFailedError(cancelled, reported, "https://kool.dev/deploys/1")
+
+		var exitable shell.ErrExitable
+		if !errors.As(err, &exitable) || exitable.Code != code {
+			t.Fatalf("expected an exitable error with code %d; got %#v", code, err)
+		}
+
+		if err.Error() != "deploy cancelled: interrupted during docker build of service 'app'; nothing was deployed" {
+			t.Errorf("unexpected cancelled error: %q", err.Error())
+		}
+	}
+
+	// interrupted, though docker exited with a code of its own
+	cancelled := &cloud.BuildStepError{Step: "push", Service: "app", ExitCode: 1, Cancelled: true, Err: errors.New("exit status 1")}
+	var exitable shell.ErrExitable
+	if !errors.As(buildFailedError(cancelled, nil, ""), &exitable) || exitable.Code != 130 {
+		t.Errorf("expected exit code 130 for an interrupted push; got %#v", exitable)
+	}
+
+	// SIGTERM received while docker exited 1: the CLI exits as the signal
+	cancelled.Signal = syscall.SIGTERM
+	if !errors.As(buildFailedError(cancelled, nil, ""), &exitable) || exitable.Code != 143 {
+		t.Errorf("expected exit code 143 for a terminated push; got %#v", exitable)
+	}
+
+	// any other error is reported as it was
+	if err = buildFailedError(errors.New("service app has no build configuration"), nil, ""); err.Error() != "building images failed: service app has no build configuration" {
+		t.Errorf("unexpected error: %q", err.Error())
 	}
 }
 
@@ -498,5 +603,74 @@ func TestWaitDeployOutcomes(t *testing.T) {
 	}
 	if succeeded {
 		t.Error("expected the loading indicator stopped as not succeeded on timeout")
+	}
+}
+
+func TestPingWhileBuilding(t *testing.T) {
+	fake := fakeKoolDeploy("")
+
+	var pings atomic.Int32
+	stop := fake.pingWhileBuilding(time.Millisecond, func() error {
+		// the first ping fails, the next ones succeed: neither may change
+		// how the deploy ends
+		if pings.Add(1) == 1 {
+			return errors.New("ping failed")
+		}
+		return nil
+	}, true)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for pings.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+
+	stop()
+	after := pings.Load()
+
+	if after < 3 {
+		t.Fatalf("expected the deploy pinged while building; got %d pings", after)
+	}
+
+	// stopped: no more pings, and stopping again (as the deferred stop does
+	// after the build) is harmless
+	time.Sleep(20 * time.Millisecond)
+	stop()
+
+	if pings.Load() != after {
+		t.Errorf("expected no ping after stop; got %d more", pings.Load()-after)
+	}
+
+	fakeShell := fake.shell.(*shell.FakeShell)
+	if !fakeShell.CalledError || fakeShell.Err == nil || fakeShell.Err.Error() != "ping failed" {
+		t.Errorf("expected the failed ping printed; got %v", fakeShell.Err)
+	}
+
+	if len(fakeShell.OutLines) == 0 || fakeShell.OutLines[len(fakeShell.OutLines)-1] != "- ending deploy ping routine" {
+		t.Errorf("expected the ping routine to end; got %v", fakeShell.OutLines)
+	}
+}
+
+func TestPingWhileBuildingStopsBeforeFirstPing(t *testing.T) {
+	fake := fakeKoolDeploy("")
+
+	var pings atomic.Int32
+	stop := fake.pingWhileBuilding(time.Hour, func() error {
+		pings.Add(1)
+		return nil
+	}, false)
+
+	stop()
+
+	if pings.Load() != 0 || fake.shell.(*shell.FakeShell).CalledError {
+		t.Error("expected no ping when the build ends before the first one")
+	}
+}
+
+func TestBuildFailedErrorWithoutError(t *testing.T) {
+	// a build failure is never turned into a success, nor a panic
+	err := buildFailedError(nil, &api.DeployErrorResponse{Code: "build-failed"}, "https://kool.dev/deploys/1")
+
+	if err == nil || !strings.HasPrefix(err.Error(), "building images failed: unknown error\nError code: build-failed") {
+		t.Errorf("unexpected error: %v", err)
 	}
 }

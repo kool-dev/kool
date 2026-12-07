@@ -1,7 +1,5 @@
 package api
 
-import "encoding/json"
-
 // DeployCreateResponse holds data returned from the deploy endpoint
 type DeployCreateResponse struct {
 	Deploy struct {
@@ -37,10 +35,11 @@ type DeployCreateResponse struct {
 
 	LogsUrl string `json:"logs_url"`
 
-	// Warnings of the kool.cloud.yml validation: nil from a Kool.dev Cloud
-	// that does not validate it (it sends none at all), an empty list from
-	// one that does and found nothing
-	Warnings []json.RawMessage `json:"warnings"`
+	// Warnings of the kool.cloud.yml validation: it deploys, but most
+	// likely not as meant. nil from a Kool.dev Cloud that does not validate
+	// it (it sends none at all), an empty list from one that does and found
+	// nothing
+	Warnings []ConfigIssue `json:"warnings"`
 }
 
 // DeployCreate consumes the API endpoint to create a new deployment

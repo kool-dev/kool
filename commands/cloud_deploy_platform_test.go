@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"kool-dev/kool/core/shell"
@@ -264,7 +263,7 @@ func TestUnpinnedServicesWithAnyNodeSelectorShape(t *testing.T) {
 func TestBuildPlatformTipsOnlyForOlderPanels(t *testing.T) {
 	var build interface{} = "."
 
-	mixed := func(warnings []json.RawMessage) *api.DeployCreateResponse {
+	mixed := func(warnings []api.ConfigIssue) *api.DeployCreateResponse {
 		created := &api.DeployCreateResponse{Warnings: warnings}
 		created.Deploy.Cluster.Architectures = []string{"amd64", "arm64"}
 		created.Deploy.Cluster.Platform = "linux/amd64"
@@ -274,15 +273,15 @@ func TestBuildPlatformTipsOnlyForOlderPanels(t *testing.T) {
 	cases := []struct {
 		name      string
 		requested string
-		warnings  []json.RawMessage
+		warnings  []api.ConfigIssue
 		tip       bool
 	}{
 		// an older Kool.dev Cloud sends no warnings: the CLI tips
 		{"older panel", "", nil, true},
 		// one that validates kool.cloud.yml warns itself, minding the
 		// cluster's own nodeSelector: no tip, even when it found nothing
-		{"panel found nothing", "", []json.RawMessage{}, false},
-		{"panel warned", "", []json.RawMessage{json.RawMessage(`{"code":"platform_not_pinned"}`)}, false},
+		{"panel found nothing", "", []api.ConfigIssue{}, false},
+		{"panel warned", "", []api.ConfigIssue{{Severity: "warning", Path: "services.app", Code: "platform_not_pinned"}}, false},
 		// a multi-platform image runs on every node
 		{"multi-platform", "linux/amd64,linux/arm64", nil, false},
 	}
