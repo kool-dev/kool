@@ -66,16 +66,23 @@ func platformArch(platform string) string {
 	}
 }
 
+// isMultiPlatform tells whether a --platform value lists several platforms
+// (linux/amd64,linux/arm64), from which docker builds one multi-platform image
+func isMultiPlatform(platform string) bool {
+	return strings.Contains(platform, ",")
+}
+
 // normalizePlatformFlag checks a --platform value before anything is created
 // and writes it linux/<arch>[/<variant>] (arm64 becomes linux/arm64); "" when
-// no platform was asked for
+// no platform was asked for. A list of platforms is left as it is, for
+// docker to build a multi-platform image of, as it always was.
 func normalizePlatformFlag(platform string) (normalized string, err error) {
 	if platform = strings.TrimSpace(platform); platform == "" {
 		return
 	}
 
-	if strings.Contains(platform, ",") {
-		err = fmt.Errorf("--platform %q lists several platforms, but a deploy builds its images for one: pass a single one, such as linux/amd64, or leave --platform out to build for the cluster", platform)
+	if isMultiPlatform(platform) {
+		normalized = platform
 		return
 	}
 
@@ -94,16 +101,23 @@ func normalizePlatformFlag(platform string) (normalized string, err error) {
 }
 
 // platformField is what deploy/create is told about the build platform: the
-// one asked for, or "auto" when the build follows the cluster's
+// one asked for, or "auto" when the build follows the cluster's. A
+// multi-platform build is not told at all (""), so nothing is checked
+// against the cluster, as before Kool.dev Cloud checked platforms.
 func platformField(requested string) string {
-	if requested == "" {
+	switch {
+	case requested == "":
 		return platformAuto
+	case isMultiPlatform(requested):
+		return ""
 	}
 
 	return requested
 }
 
 // resolveBuildPlatform decides the platform deploy images are built for:
+//   - the list asked for with --platform, for a multi-platform build that
+//     nothing checks against the cluster;
 //   - the one asked for with --platform (Kool.dev Cloud has already refused
 //     it if the cluster cannot run it, unless its checks are off);
 //   - otherwise the one Kool.dev Cloud returns for the cluster;
@@ -111,6 +125,10 @@ func platformField(requested string) string {
 //     not known yet) linux/amd64, saying so.
 func resolveBuildPlatform(requested string, architectures []string, clusterPlatform string) (platform string, notice string) {
 	switch {
+	case isMultiPlatform(requested):
+		platform = requested
+		notice = fmt.Sprintf("Building multi-platform images for %s (--platform); a multi-platform build is not checked against the cluster.", platform)
+
 	case requested != "":
 		platform = requested
 		notice = fmt.Sprintf("Building images for %s (--platform).", platform)
@@ -122,6 +140,35 @@ func resolveBuildPlatform(requested string, architectures []string, clusterPlatf
 	default:
 		platform = defaultBuildPlatform
 		notice = fmt.Sprintf("Kool.dev Cloud did not say which CPU architecture this cluster runs; building images for %s. Use --platform to pick another.", platform)
+	}
+
+	return
+}
+
+// buildPlatform decides the platform deploy images are built for, and says
+// which. Kool.dev Cloud has already refused a platform the cluster cannot run.
+func (d *KoolDeploy) buildPlatform(requested string, deployCreated *api.DeployCreateResponse) (platform string) {
+	if !d.buildsImages() {
+		return
+	}
+
+	cluster := deployCreated.Deploy.Cluster
+
+	var notice string
+	platform, notice = resolveBuildPlatform(requested, cluster.Architectures, cluster.Platform)
+	d.Shell().Info(notice)
+
+	// a Kool.dev Cloud that validates kool.cloud.yml (it sends warnings, if
+	// only an empty list) warns itself about services not pinned to the
+	// nodes that can run their image, minding the cluster's own nodeSelector,
+	// which the CLI cannot see; the CLI only tips for an older one. A
+	// multi-platform image runs on either kind of node.
+	if deployCreated.Warnings != nil || isMultiPlatform(platform) {
+		return
+	}
+
+	if tip := mixedClusterTip(cluster.Architectures, platform, d.unpinnedServices(platformArch(platform))); tip != "" {
+		d.Shell().Warning(tip)
 	}
 
 	return
@@ -181,9 +228,9 @@ func (d *KoolDeploy) unpinnedServices(arch string) (names []string) {
 			continue
 		}
 
-		runsBuilt := isBuilding[name] || (svc.ImageFrom != nil && isBuilding[*svc.ImageFrom])
+		runsBuilt := isBuilding[name] || isBuilding[svc.ImageFromService()]
 
-		if runsBuilt && fmt.Sprint(svc.NodeSelector["kubernetes.io/arch"]) != arch {
+		if runsBuilt && svc.NodeSelectorLabel("kubernetes.io/arch") != arch {
 			names = append(names, name)
 		}
 	}

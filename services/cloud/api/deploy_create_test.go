@@ -73,3 +73,22 @@ func TestDeployCreateFromAnOldPanel(t *testing.T) {
 		t.Errorf("no platform asked for, none sent; got %q", sent)
 	}
 }
+
+func TestDeployCreateTellsAPanelThatSendsNoWarnings(t *testing.T) {
+	// nil only when the panel does not validate kool.cloud.yml: no warnings
+	// key, or null; an empty list means it did and found nothing
+	cases := map[string]bool{
+		`{"deploy":{"id":1}}`:                                     true,
+		`{"deploy":{"id":1},"warnings":null}`:                     true,
+		`{"deploy":{"id":1},"warnings":[]}`:                       false,
+		`{"deploy":{"id":1},"warnings":[{"code":"unknown_key"}]}`: false,
+	}
+
+	for body, isNil := range cases {
+		resp, _ := runFakeDeployCreate(t, body, "")
+
+		if (resp.Warnings == nil) != isNil {
+			t.Errorf("%s: expected nil warnings: %v; got %#v", body, isNil, resp.Warnings)
+		}
+	}
+}

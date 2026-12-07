@@ -57,13 +57,16 @@ being deployed to, which Kool.dev Cloud reports: linux/amd64 on the shared
 cloud, and linux/amd64 or linux/arm64 on your own cluster. When it does not
 report one, images are built for linux/amd64. --platform builds for another
 platform (linux/arm64, or just arm64), and Kool.dev Cloud refuses it before
-the build when the cluster cannot run it. A deploy builds one platform.
+the build when the cluster cannot run it. A comma-separated list
+(linux/amd64,linux/arm64) is passed to docker as it is, to build a
+multi-platform image; it is not checked against the cluster.
 
 Building for an architecture other than this machine's runs under emulation
 (QEMU), which is slow, and some JavaScript bundlers (Next.js Turbopack,
 esbuild, Rolldown) can crash under it. Build architecture-independent output
 in a stage running natively, and only install native dependencies in the
-final stage:
+final stage (FROM --platform=$BUILDPLATFORM needs BuildKit, Docker's default
+builder since Docker 23):
 
     FROM --platform=$BUILDPLATFORM node:24-slim AS build
     WORKDIR /app
@@ -84,7 +87,7 @@ final stage:
 	cmd.Flags().StringArrayVarP(&deploy.flags.DeployDomainExtras, "domain-extra", "", []string{}, "List of extra domain aliases")
 	cmd.Flags().BoolVarP(&deploy.flags.WwwRedirect, "www-redirect", "", false, "Redirect www to non-www domain")
 	cmd.Flags().UintVarP(&deploy.flags.Timeout, "timeout", "", 0, "Timeout in minutes for waiting the deployment to finish")
-	cmd.Flags().StringVarP(&deploy.flags.Platform, "platform", "", "", "Platform to build images for, such as linux/arm64 (default: the cluster's architecture, or linux/amd64 when Kool.dev Cloud does not report it)")
+	cmd.Flags().StringVarP(&deploy.flags.Platform, "platform", "", "", "Platform to build images for, such as linux/arm64, or a comma-separated list for a multi-platform image (default: the cluster's architecture, or linux/amd64 when Kool.dev Cloud does not report it)")
 
 	return
 }
@@ -118,7 +121,8 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 		return
 	}
 
-	// the platform asked for, as linux/<arch>; "" when none was
+	// the platform asked for, as linux/<arch>, or the list of them for a
+	// multi-platform build; "" when none was
 	var requestedPlatform string
 	if requestedPlatform, err = normalizePlatformFlag(d.flags.Platform); err != nil {
 		return
@@ -132,7 +136,8 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 
 	// Kool.dev Cloud checks the platform against the cluster before anything
 	// builds, and refuses one the cluster cannot run; "auto" tells it the
-	// build follows the platform it returns
+	// build follows the platform it returns, and a multi-platform build is
+	// not sent (see platformField)
 	s := utils.MakeFastLoading("Creating deploy...", "Deploy created.", d.Shell().OutStream())
 	if deployCreated, err = deployer.CreateDeploy(filename, platformField(requestedPlatform)); err != nil {
 		return
@@ -147,17 +152,7 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 
 	// what the images are built for: --platform, else the cluster's own
 	// architecture as Kool.dev Cloud reports it, else linux/amd64
-	var platform string
-	if d.buildsImages() {
-		var notice string
-
-		platform, notice = resolveBuildPlatform(requestedPlatform, deployCreated.Deploy.Cluster.Architectures, deployCreated.Deploy.Cluster.Platform)
-		d.Shell().Info(notice)
-
-		if tip := mixedClusterTip(deployCreated.Deploy.Cluster.Architectures, platform, d.unpinnedServices(platformArch(platform))); tip != "" {
-			d.Shell().Warning(tip)
-		}
-	}
+	platform := d.buildPlatform(requestedPlatform, deployCreated)
 
 	var chPingDone = make(chan bool)
 	go func() {

@@ -53,6 +53,12 @@ kool cloud deploy --platform linux/arm64
 
 Kool.dev Cloud checks that platform against the cluster's nodes **before anything is built**, and refuses a platform the cluster cannot run, rather than letting the deploy fail minutes later.
 
+A comma-separated list builds one multi-platform image, as `docker build --platform` does (it needs a builder that supports it, such as Docker's containerd image store). The list is passed to Docker as it is and **is not checked** against the cluster:
+
+```bash
+kool cloud deploy --platform linux/amd64,linux/arm64
+```
+
 On a cluster that mixes architectures, an image built for one of them only runs on those nodes. Keep the service's pods there with a node selector in `kool.cloud.yml`:
 
 ```yaml
@@ -67,7 +73,7 @@ services:
 
 When your machine's architecture differs from the cluster's (an Apple Silicon Mac deploying to amd64, for example), Docker builds under emulation (QEMU). That is slow, and some tools crash under it: Next.js Turbopack, esbuild and Rolldown have been seen to segfault (`qemu: uncaught target signal 11`).
 
-The fix is to run the architecture-independent part of the build (JavaScript bundles, compiled assets) natively, in a stage pinned to the machine's own platform with `$BUILDPLATFORM`, and only install native dependencies in the final stage, which is built for the cluster:
+The fix is to run the architecture-independent part of the build (JavaScript bundles, compiled assets) natively, in a stage pinned to the machine's own platform with `$BUILDPLATFORM`, and only install native dependencies in the final stage, which is built for the cluster. `$BUILDPLATFORM` is set by BuildKit, Docker's default builder since Docker 23; the legacy builder (`DOCKER_BUILDKIT=0`) does not set it.
 
 ```dockerfile
 # runs natively on the machine building the image
