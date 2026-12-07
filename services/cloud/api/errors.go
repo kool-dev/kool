@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -39,14 +40,56 @@ type ErrAPI struct {
 	Hint    string `json:"hint"`
 	Code    string `json:"code"`
 	DocsURL string `json:"docs_url"`
+
+	// Issues are the findings of the kool.cloud.yml validation, with file,
+	// line and hint apart; only sent when the config was refused
+	Issues []ConfigIssue `json:"issues"`
+}
+
+// ConfigErrors returns the kool.cloud.yml findings that refused the deploy
+func (e *ErrAPI) ConfigErrors() (errs []ConfigIssue) {
+	for _, issue := range e.Issues {
+		if issue.IsError() {
+			errs = append(errs, issue)
+		}
+	}
+
+	return
+}
+
+// ConfigWarnings returns the kool.cloud.yml findings that are only warnings
+func (e *ErrAPI) ConfigWarnings() (warnings []ConfigIssue) {
+	for _, issue := range e.Issues {
+		if !issue.IsError() {
+			warnings = append(warnings, issue)
+		}
+	}
+
+	return
 }
 
 // Error returns the string representation for the error
 func (e *ErrAPI) Error() string {
-	if e.Errors != nil {
+	if configErrors := e.ConfigErrors(); len(configErrors) > 0 {
+		msg := fmt.Sprintf("\n%d - %s\n\n%s\n", e.Status, e.Message, RenderConfigIssues(configErrors, "✗"))
+
+		if warnings := e.ConfigWarnings(); len(warnings) > 0 {
+			msg += fmt.Sprintf("\nWarnings:\n%s\n", RenderConfigIssues(warnings, "!"))
+		}
+
+		return msg
+	}
+
+	if len(e.Errors) > 0 {
+		keys := make([]string, 0, len(e.Errors))
+		for k := range e.Errors {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+
 		s := []string{}
-		for k, e := range e.Errors {
-			s = append(s, fmt.Sprintf("\t%s > %v", k, e.([]interface{})[0]))
+		for _, k := range keys {
+			s = append(s, fmt.Sprintf("\t%s > %v", k, firstMessage(e.Errors[k])))
 		}
 		return fmt.Sprintf("\n%d - %s\n\n%s\n", e.Status, e.Message, strings.Join(s, "\n")) + e.classification()
 	}
@@ -72,6 +115,19 @@ func (e *ErrAPI) classification() string {
 	}
 
 	return extra.String()
+}
+
+// firstMessage is the first message of a validation error entry, which is
+// a list of messages in Laravel's shape but may be anything
+func firstMessage(v interface{}) interface{} {
+	if list, isList := v.([]interface{}); isList {
+		if len(list) == 0 {
+			return ""
+		}
+		return list[0]
+	}
+
+	return v
 }
 
 func init() {
