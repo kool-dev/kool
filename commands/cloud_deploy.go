@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -112,25 +113,13 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 		d.Shell().Info(strings.Repeat("-", 40))
 	}
 
-	var chPingDone = make(chan bool)
-	go func() {
-		for {
-			select {
-			case <-chPingDone:
-				if isVerbose {
-					fmt.Println(" - ending deploy ping routine")
-				}
-				return
-			case <-time.After(30 * time.Second):
-				if isVerbose {
-					fmt.Println(" - going to ping API while local build runs")
-				}
-				if _, err = deployer.PingDeploy(deployCreated); err != nil {
-					d.Shell().Error(err)
-				}
-			}
-		}
-	}()
+	// pings the deploy while the images build; stopped once they are built,
+	// and on every way out of here
+	stopPing := d.pingWhileBuilding(deployPingInterval, func() error {
+		_, pingErr := deployer.PingDeploy(deployCreated)
+		return pingErr
+	}, isVerbose)
+	defer stopPing()
 
 	d.Shell().Info("Building images...")
 	for svcName, svc := range d.cloudConfig.Cloud.Services {
@@ -152,7 +141,7 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 	}
 
 	// ends ping
-	chPingDone <- true
+	stopPing()
 
 	s = utils.MakeFastLoading("Start deploying...", "Deploy started.", d.Shell().OutStream())
 	if _, err = deployer.StartDeploy(deployCreated); err != nil {
@@ -206,6 +195,62 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 	})
 
 	return
+}
+
+// deployPingInterval is how often the deploy is pinged while images build
+const deployPingInterval = 30 * time.Second
+
+// pingWhileBuilding pings the deploy every interval, telling Kool.dev Cloud
+// the CLI is still building its images, until the returned stop is called.
+// stop waits for a ping under way to end, so nothing is printed after it,
+// and may be called more than once. A failed ping is only printed: it never
+// becomes the outcome of the deploy.
+func (d *KoolDeploy) pingWhileBuilding(interval time.Duration, ping func() error, isVerbose bool) (stop func()) {
+	var (
+		done     = make(chan struct{})
+		ended    = make(chan struct{})
+		stopOnce sync.Once
+	)
+
+	go func() {
+		defer close(ended)
+
+		timer := time.NewTimer(interval)
+		defer timer.Stop()
+
+		for {
+			select {
+			case <-done:
+				if isVerbose {
+					d.Shell().Println(" - ending deploy ping routine")
+				}
+				return
+			case <-timer.C:
+			}
+
+			select {
+			case <-done:
+				// stopped as the wait ended
+				continue
+			default:
+			}
+
+			if isVerbose {
+				d.Shell().Println(" - going to ping API while local build runs")
+			}
+
+			if pingErr := ping(); pingErr != nil {
+				d.Shell().Error(pingErr)
+			}
+
+			timer.Reset(interval)
+		}
+	}()
+
+	return func() {
+		stopOnce.Do(func() { close(done) })
+		<-ended
+	}
 }
 
 // waitDeploy waits for whichever comes first: the deploy to finish, the
@@ -424,6 +469,11 @@ func errorCodeLine(code, docsURL string) string {
 // failure: nothing was deployed, and the exit code tells the signal (130 or
 // 143) as a shell does.
 func buildFailedError(err error, reported *api.DeployErrorResponse, logsURL string) error {
+	if err == nil {
+		// never expected, but a failure must not end up looking like a success
+		err = errors.New("unknown error")
+	}
+
 	var code, docsURL string
 	if reported != nil {
 		code, docsURL = reported.Code, reported.DocsURL

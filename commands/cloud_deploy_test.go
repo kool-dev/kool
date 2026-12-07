@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -602,5 +603,74 @@ func TestWaitDeployOutcomes(t *testing.T) {
 	}
 	if succeeded {
 		t.Error("expected the loading indicator stopped as not succeeded on timeout")
+	}
+}
+
+func TestPingWhileBuilding(t *testing.T) {
+	fake := fakeKoolDeploy("")
+
+	var pings atomic.Int32
+	stop := fake.pingWhileBuilding(time.Millisecond, func() error {
+		// the first ping fails, the next ones succeed: neither may change
+		// how the deploy ends
+		if pings.Add(1) == 1 {
+			return errors.New("ping failed")
+		}
+		return nil
+	}, true)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for pings.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+
+	stop()
+	after := pings.Load()
+
+	if after < 3 {
+		t.Fatalf("expected the deploy pinged while building; got %d pings", after)
+	}
+
+	// stopped: no more pings, and stopping again (as the deferred stop does
+	// after the build) is harmless
+	time.Sleep(20 * time.Millisecond)
+	stop()
+
+	if pings.Load() != after {
+		t.Errorf("expected no ping after stop; got %d more", pings.Load()-after)
+	}
+
+	fakeShell := fake.shell.(*shell.FakeShell)
+	if !fakeShell.CalledError || fakeShell.Err == nil || fakeShell.Err.Error() != "ping failed" {
+		t.Errorf("expected the failed ping printed; got %v", fakeShell.Err)
+	}
+
+	if len(fakeShell.OutLines) == 0 || fakeShell.OutLines[len(fakeShell.OutLines)-1] != "- ending deploy ping routine" {
+		t.Errorf("expected the ping routine to end; got %v", fakeShell.OutLines)
+	}
+}
+
+func TestPingWhileBuildingStopsBeforeFirstPing(t *testing.T) {
+	fake := fakeKoolDeploy("")
+
+	var pings atomic.Int32
+	stop := fake.pingWhileBuilding(time.Hour, func() error {
+		pings.Add(1)
+		return nil
+	}, false)
+
+	stop()
+
+	if pings.Load() != 0 || fake.shell.(*shell.FakeShell).CalledError {
+		t.Error("expected no ping when the build ends before the first one")
+	}
+}
+
+func TestBuildFailedErrorWithoutError(t *testing.T) {
+	// a build failure is never turned into a success, nor a panic
+	err := buildFailedError(nil, &api.DeployErrorResponse{Code: "build-failed"}, "https://kool.dev/deploys/1")
+
+	if err == nil || !strings.HasPrefix(err.Error(), "building images failed: unknown error\nError code: build-failed") {
+		t.Errorf("unexpected error: %v", err)
 	}
 }
