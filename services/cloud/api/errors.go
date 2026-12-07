@@ -35,6 +35,12 @@ type ErrAPI struct {
 	Message string                 `json:"message"`
 	Errors  map[string]interface{} `json:"errors"`
 
+	// Hint, Code and DocsURL explain a failure the API classified: what to
+	// do, a stable error code and the page on how to fix it. Optional.
+	Hint    string `json:"hint"`
+	Code    string `json:"code"`
+	DocsURL string `json:"docs_url"`
+
 	// Issues are the findings of the kool.cloud.yml validation, with file,
 	// line and hint apart; only sent when the config was refused
 	Issues []ConfigIssue `json:"issues"`
@@ -85,9 +91,30 @@ func (e *ErrAPI) Error() string {
 		for _, k := range keys {
 			s = append(s, fmt.Sprintf("\t%s > %v", k, firstMessage(e.Errors[k])))
 		}
-		return fmt.Sprintf("\n%d - %s\n\n%s\n", e.Status, e.Message, strings.Join(s, "\n"))
+		return fmt.Sprintf("\n%d - %s\n\n%s\n", e.Status, e.Message, strings.Join(s, "\n")) + e.classification()
 	}
-	return fmt.Sprintf("\n%d - %s\n", e.Status, e.Message)
+
+	return fmt.Sprintf("\n%d - %s\n", e.Status, e.Message) + e.classification()
+}
+
+// classification is the hint, error code and docs page of a classified
+// failure, one per line; empty for an error the API did not classify
+func (e *ErrAPI) classification() string {
+	var extra strings.Builder
+
+	if hint := strings.TrimSpace(e.Hint); hint != "" {
+		fmt.Fprintf(&extra, "Hint: %s\n", hint)
+	}
+
+	if code := strings.TrimSpace(e.Code); code != "" {
+		fmt.Fprintf(&extra, "Error code: %s", code)
+		if docs := strings.TrimSpace(e.DocsURL); docs != "" {
+			fmt.Fprintf(&extra, " (how to fix it: %s)", docs)
+		}
+		extra.WriteString("\n")
+	}
+
+	return extra.String()
 }
 
 // firstMessage is the first message of a validation error entry, which is

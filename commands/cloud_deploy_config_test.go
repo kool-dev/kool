@@ -265,6 +265,8 @@ func TestListsConfigIssues(t *testing.T) {
 		"wrapped issues":          {fmt.Errorf("with more about it: %w", listed), true},
 		"no issues (older panel)": {&api.ErrAPI{Status: 422, Message: "invalid"}, false},
 		"not an API error":        {errors.New("connection refused"), false},
+		"wrapped with fields":     {shell.FieldsError{Err: listed, Fields: map[string]string{"code": "invalid-config"}}, true},
+		"fields of the API error": {apiErrorWithFields(&api.ErrAPI{Status: 422, Code: "invalid-config", Issues: []api.ConfigIssue{}}), true},
 	}
 
 	for name, c := range cases {
