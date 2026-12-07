@@ -69,9 +69,44 @@ type DeployConfigService struct {
 	Build  *interface{} `yaml:"build,omitempty"`
 	Expose *int         `yaml:"expose,omitempty"`
 
+	// ImageFrom runs the image another service builds or names. Read it
+	// with ImageFromService: any YAML value parses, and Kool.dev Cloud is
+	// the one to refuse a wrong one.
+	ImageFrom interface{} `yaml:"imageFrom,omitempty"`
+	// NodeSelector pins the service's pods to nodes with these labels.
+	// Read it with NodeSelectorLabel: any YAML value parses, and one that is
+	// not a map ("", [], false) is no selector, as Kool.dev Cloud reads it.
+	NodeSelector interface{} `yaml:"nodeSelector,omitempty"`
+
 	Public      interface{} `yaml:"public,omitempty"`
 	Environment interface{} `yaml:"environment"`
 	Env         interface{} `yaml:"env"`
+}
+
+// ImageFromService is the service whose image this one runs, as named by
+// imageFrom; "" when there is none, or imageFrom is not a name
+func (s *DeployConfigService) ImageFromService() string {
+	name, _ := s.ImageFrom.(string)
+	return name
+}
+
+// NodeSelectorLabel is the value the service's nodeSelector requires for
+// label; "" when it requires none, or nodeSelector is not a map
+func (s *DeployConfigService) NodeSelectorLabel(label string) string {
+	var value interface{}
+
+	switch selector := s.NodeSelector.(type) {
+	case map[interface{}]interface{}:
+		value = selector[label]
+	case map[string]interface{}:
+		value = selector[label]
+	}
+
+	if value == nil {
+		return ""
+	}
+
+	return fmt.Sprint(value)
 }
 
 // DeployConfigBuild is the configuration for a service to be built

@@ -12,6 +12,13 @@ type DeployCreateResponse struct {
 		} `json:"environment"`
 		Cluster struct {
 			Region string `json:"region"`
+			// Architectures lists the CPU architectures of the cluster's
+			// nodes (amd64, arm64); empty when Kool.dev Cloud does not know
+			// them, or is too old to say.
+			Architectures []string `json:"architectures"`
+			// Platform is the image platform to build for when none was
+			// asked for (linux/amd64, linux/arm64); empty when unknown.
+			Platform string `json:"platform"`
 		} `json:"cluster"`
 	} `json:"deploy"`
 
@@ -29,7 +36,9 @@ type DeployCreateResponse struct {
 	LogsUrl string `json:"logs_url"`
 
 	// Warnings of the kool.cloud.yml validation: it deploys, but most
-	// likely not as meant
+	// likely not as meant. nil from a Kool.dev Cloud that does not validate
+	// it (it sends none at all), an empty list from one that does and found
+	// nothing
 	Warnings []ConfigIssue `json:"warnings"`
 }
 

@@ -51,8 +51,36 @@ func NewDeployCommand(deploy *KoolDeploy) (cmd *cobra.Command) {
 	cmd = &cobra.Command{
 		Use:   "deploy",
 		Short: "Deploy a local application to a Kool.dev Cloud environment",
-		RunE:  DefaultCommandRunFunction(deploy),
-		Args:  cobra.NoArgs,
+		Long: `Deploy a local application to a Kool.dev Cloud environment.
+
+Images are built on this machine for the CPU architecture of the cluster
+being deployed to, which Kool.dev Cloud reports: linux/amd64 on the shared
+cloud, and linux/amd64 or linux/arm64 on your own cluster. When it does not
+report one, images are built for linux/amd64. --platform builds for another
+platform (linux/arm64, or just arm64), and Kool.dev Cloud refuses it before
+the build when the cluster cannot run it. A comma-separated list
+(linux/amd64,linux/arm64) is passed to docker as it is, to build a
+multi-platform image; it is not checked against the cluster.
+
+Building for an architecture other than this machine's runs under emulation
+(QEMU), which is slow, and some JavaScript bundlers (Next.js Turbopack,
+esbuild, Rolldown) can crash under it. Build architecture-independent output
+in a stage running natively, and only install native dependencies in the
+final stage (FROM --platform=$BUILDPLATFORM needs BuildKit, Docker's default
+builder since Docker 23):
+
+    FROM --platform=$BUILDPLATFORM node:24-slim AS build
+    WORKDIR /app
+    COPY . .
+    RUN npm ci && npm run build
+
+    FROM node:24-slim
+    WORKDIR /app
+    COPY package*.json ./
+    RUN npm ci --omit=dev
+    COPY --from=build /app/dist ./dist`,
+		RunE: DefaultCommandRunFunction(deploy),
+		Args: cobra.NoArgs,
 
 		DisableFlagsInUseLine: true,
 	}
@@ -60,7 +88,7 @@ func NewDeployCommand(deploy *KoolDeploy) (cmd *cobra.Command) {
 	cmd.Flags().StringArrayVarP(&deploy.flags.DeployDomainExtras, "domain-extra", "", []string{}, "List of extra domain aliases")
 	cmd.Flags().BoolVarP(&deploy.flags.WwwRedirect, "www-redirect", "", false, "Redirect www to non-www domain")
 	cmd.Flags().UintVarP(&deploy.flags.Timeout, "timeout", "", 0, "Timeout in minutes for waiting the deployment to finish")
-	cmd.Flags().StringVarP(&deploy.flags.Platform, "platform", "", "linux/amd64", "Platform for docker build (default: linux/amd64)")
+	cmd.Flags().StringVarP(&deploy.flags.Platform, "platform", "", "", "Platform to build images for, such as linux/arm64, or a comma-separated list for a multi-platform image (default: the cluster's architecture, or linux/amd64 when Kool.dev Cloud does not report it)")
 
 	return
 }
@@ -94,17 +122,26 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 		return
 	}
 
+	// the platform asked for, as linux/<arch>, or the list of them for a
+	// multi-platform build; "" when none was
+	var requestedPlatform string
+	if requestedPlatform, err = normalizePlatformFlag(d.flags.Platform); err != nil {
+		return
+	}
+
 	d.Shell().Info("Create release file...")
 	if filename, err = d.createReleaseFile(); err != nil {
 		return
 	}
 	defer d.cleanupReleaseFile(filename)
 
-	// Kool.dev Cloud validates kool.cloud.yml here, before anything is built:
-	// a config that would fail later is refused now, with every error and the
-	// line it is on (see api.ErrAPI)
+	// Kool.dev Cloud checks the platform against the cluster and validates
+	// kool.cloud.yml here, before anything builds: "auto" tells it the build
+	// follows the platform it returns (a multi-platform build is not sent,
+	// see platformField), and a config that would fail later is refused now,
+	// with every error and the line it is on (see api.ErrAPI)
 	s := utils.MakeFastLoading("Creating deploy...", "Deploy created.", d.Shell().OutStream())
-	if deployCreated, err = deployer.CreateDeploy(filename); err != nil {
+	if deployCreated, err = deployer.CreateDeploy(filename, platformField(requestedPlatform)); err != nil {
 		s.FinalMSG = ""
 		s.Stop()
 
@@ -126,6 +163,10 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 		d.Shell().Info(strings.Repeat("-", 40))
 	}
 
+	// what the images are built for: --platform, else the cluster's own
+	// architecture as Kool.dev Cloud reports it, else linux/amd64
+	platform := d.buildPlatform(requestedPlatform, deployCreated)
+
 	// pings the deploy while the images build; stopped once they are built,
 	// and on every way out of here
 	stopPing := d.pingWhileBuilding(deployPingInterval, func() error {
@@ -134,23 +175,13 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 	}, isVerbose)
 	defer stopPing()
 
-	d.Shell().Info("Building images...")
-	for svcName, svc := range d.cloudConfig.Cloud.Services {
-		if svc.Build != nil {
-			d.Shell().Info("  > Build deploy image for service '", svcName, "'")
-
-			if err = cloud.BuildPushImageForDeploy(svcName, svc, deployCreated, d.flags.Platform); err != nil {
-				reported, reportErr := deployer.BuildError(deployCreated, err)
-				if reportErr != nil {
-					d.Shell().Error(fmt.Errorf("error reporting build error: %v", reportErr))
-				}
-
-				err = buildFailedError(err, reported, deployCreated.LogsUrl)
-				return
-			}
-
-			d.Shell().Info("  > Image for service '", svcName, "' built & pushed successfully.")
-		}
+	var reported *api.DeployErrorResponse
+	if err = d.buildImages(deployCreated, platform, func(buildErr error) (reportErr error) {
+		reported, reportErr = deployer.BuildError(deployCreated, buildErr)
+		return
+	}); err != nil {
+		err = buildFailedError(err, reported, deployCreated.LogsUrl)
+		return
 	}
 
 	// ends ping

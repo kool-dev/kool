@@ -15,7 +15,7 @@
   - Minimal config: `services: {app: {build: ., expose: <port>, public: true}}`. `build` is a directory, not a Dockerfile path. `expose` is an integer and is required by `public`. The app must listen on 0.0.0.0:<port>.
 - **Token.** It comes from `KOOL_API_TOKEN` in the environment or the git-ignored `.env`. Never pass `--token`, never print the token, never ask for it in chat.
 - **Deploy.** Run `kool cloud deploy --domain <unique-name>.kool.cloud` from the repo root, in the foreground, with the longest tool timeout (20 minutes or more). Never background it, and never end the session while it runs.
-- **Architecture.** The shared cloud is linux/amd64, the CLI default: don't pass `--platform`. For a BYOC cluster, pass `--platform linux/arm64` only if the user says its nodes are arm64. On Apple Silicon, build JS/assets in a `FROM --platform=$BUILDPLATFORM` stage, because QEMU can segfault.
+- **Architecture.** Don't pass `--platform`: the CLI builds for the cluster's architecture as Kool Cloud reports it (linux/amd64 on the shared cloud), and linux/amd64 when it reports none. For a BYOC cluster, pass `--platform linux/arm64` only if the CLI says Kool Cloud did not report the architecture and the user says its nodes are arm64. When the machine's architecture differs from the cluster's (Apple Silicon to amd64), build JS/assets in a `FROM --platform=$BUILDPLATFORM` stage (needs BuildKit), because QEMU can segfault.
 - **Never `--verbose`.** It prints the registry password and the environment's variables.
 - **Hooks.**
   - `after` runs once per deploy, after the rollout.
