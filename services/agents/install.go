@@ -46,12 +46,13 @@ type Result struct {
 // Installer writes a bundle where the agents read it
 type Installer struct {
 	// Root is the project root (project install) or the home directory
-	// (global install); every path written is under it, except a global
-	// Codex AGENTS.md when CodexHome is set
-	Root      string
-	Global    bool
-	CodexHome string
-	DryRun    bool
+	// (global install); every path written is under it, or under an
+	// agent's relocated config directory (CODEX_HOME, COPILOT_HOME)
+	Root   string
+	Global bool
+	// Getenv reads the variables that relocate an agent's config directory
+	Getenv func(string) string
+	DryRun bool
 
 	done map[string]string
 }
@@ -71,6 +72,15 @@ func (in *Installer) Install(bundle *Bundle, targets []Target) (results []Result
 	}
 
 	return
+}
+
+// resolve returns the directory a target's path is under, and the path
+// relative to it
+func (in *Installer) resolve(t Target, rel string) (base, relative string) {
+	if in.Global {
+		return t.GlobalPath(in.Root, rel, in.Getenv)
+	}
+	return in.Root, rel
 }
 
 func (in *Installer) installTarget(bundle *Bundle, t Target) (result Result, err error) {
@@ -97,15 +107,12 @@ func (in *Installer) installTarget(bundle *Bundle, t Target) (result Result, err
 
 		for _, p := range paths {
 			var fr FileResult
-			if fr, err = in.write(path.Join(skillsDir, name, p), KindSkill, func([]byte) []byte { return files[p] }); err != nil {
+			base, rel := in.resolve(t, path.Join(skillsDir, name, p))
+			if fr, err = in.write(base, rel, KindSkill, func([]byte) []byte { return files[p] }); err != nil {
 				return
 			}
 			result.Files = append(result.Files, fr)
 		}
-	}
-
-	if in.Global && t.ID == "codex" && in.CodexHome != "" {
-		rulesFile = filepath.ToSlash(filepath.Join(in.CodexHome, "AGENTS.md"))
 	}
 
 	if rulesFile == "" {
@@ -121,7 +128,8 @@ func (in *Installer) installTarget(bundle *Bundle, t Target) (result Result, err
 	}
 
 	var fr FileResult
-	if fr, err = in.write(rulesFile, KindRules, render); err != nil {
+	base, rel := in.resolve(t, rulesFile)
+	if fr, err = in.write(base, rel, KindRules, render); err != nil {
 		return
 	}
 	result.Files = append(result.Files, fr)
@@ -129,18 +137,21 @@ func (in *Installer) installTarget(bundle *Bundle, t Target) (result Result, err
 	return
 }
 
-// write renders a file from its current content and writes it when it
-// changed. rel is relative to Root unless it is absolute.
-func (in *Installer) write(rel, kind string, render func(existing []byte) []byte) (fr FileResult, err error) {
-	full := filepath.FromSlash(rel)
-	if !filepath.IsAbs(full) {
-		full = filepath.Join(in.Root, full)
-	}
+// write renders base/rel from its current content and writes it when it
+// changed. Nothing is read or written through a symbolic link below base,
+// so a link in a checkout can neither leak a file into the rules nor send
+// a write outside the chosen directory.
+func (in *Installer) write(base, rel, kind string, render func(existing []byte) []byte) (fr FileResult, err error) {
+	full := filepath.Join(base, filepath.FromSlash(rel))
 
 	fr = FileResult{Path: in.display(full), Kind: kind}
 
 	if action, ok := in.done[full]; ok {
 		fr.Action = action
+		return
+	}
+
+	if err = checkNoSymlinks(base, rel); err != nil {
 		return
 	}
 
@@ -154,6 +165,11 @@ func (in *Installer) write(rel, kind string, render func(existing []byte) []byte
 		return
 	default:
 		fr.Action = ActionUpdate
+	}
+
+	if kind == KindRules && bytes.Contains(existing, []byte(beginMarker)) && !HasMarkers(existing) {
+		err = fmt.Errorf("%s has a %s marker without %s: fix or remove it, then run again", fr.Path, beginMarker, endMarker)
+		return
 	}
 
 	content := render(existing)
@@ -173,6 +189,31 @@ func (in *Installer) write(rel, kind string, render func(existing []byte) []byte
 
 	err = writeFile(full, content)
 	return
+}
+
+// checkNoSymlinks fails when the file at base/rel, or any directory between
+// base and it, is a symbolic link. base itself may be one (a symlinked home
+// or project directory is fine).
+func checkNoSymlinks(base, rel string) error {
+	current := base
+	for _, part := range strings.Split(rel, "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		current = filepath.Join(current, part)
+
+		info, err := os.Lstat(current)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s is a symbolic link: kool does not write through links; remove it or install somewhere else", current)
+		}
+	}
+	return nil
 }
 
 // display shows project paths relative to the project root, and global

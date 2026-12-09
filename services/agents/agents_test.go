@@ -284,6 +284,21 @@ func TestInstallProjectIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestInstallRefusesBrokenSection(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("# Mine\n<!-- kool:begin -->\nhalf\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := (&Installer{Root: root}).Install(testBundle(testRules), targetsByID(t, "agents"))
+	if err == nil || !strings.Contains(err.Error(), "AGENTS.md has a <!-- kool:begin marker without") {
+		t.Errorf("expected a broken section error, got %v", err)
+	}
+	if got := readFile(t, filepath.Join(root, "AGENTS.md")); got != "# Mine\n<!-- kool:begin -->\nhalf\n" {
+		t.Errorf("AGENTS.md changed: %q", got)
+	}
+}
+
 func TestInstallDryRunWritesNothing(t *testing.T) {
 	root := t.TempDir()
 
@@ -304,13 +319,19 @@ func TestInstallDryRunWritesNothing(t *testing.T) {
 func TestInstallGlobal(t *testing.T) {
 	home := t.TempDir()
 	codexHome := filepath.Join(t.TempDir(), "codex")
+	getenv := func(key string) string {
+		if key == "CODEX_HOME" {
+			return codexHome
+		}
+		return ""
+	}
 
-	results, err := (&Installer{Root: home, Global: true, CodexHome: codexHome}).Install(testBundle(testRules), targetsByID(t, "claude", "cursor", "codex", "copilot"))
+	results, err := (&Installer{Root: home, Global: true, Getenv: getenv}).Install(testBundle(testRules), targetsByID(t, "claude", "cursor", "codex", "copilot", "agents"))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	for _, rel := range []string{".claude/skills/kool-cli/SKILL.md", ".claude/CLAUDE.md", ".cursor/skills/kool-cli/SKILL.md", ".agents/skills/kool-cli/SKILL.md", ".copilot/skills/kool-cli/SKILL.md"} {
+	for _, rel := range []string{".claude/skills/kool-cli/SKILL.md", ".claude/CLAUDE.md", ".cursor/skills/kool-cli/SKILL.md", ".agents/skills/kool-cli/SKILL.md", ".copilot/skills/kool-cli/SKILL.md", ".copilot/copilot-instructions.md"} {
 		if _, err := os.Stat(filepath.Join(home, rel)); err != nil {
 			t.Errorf("expected %s: %v", rel, err)
 		}
@@ -318,14 +339,98 @@ func TestInstallGlobal(t *testing.T) {
 	if got := readFile(t, filepath.Join(codexHome, "AGENTS.md")); got != testRules {
 		t.Errorf("unexpected codex AGENTS.md: %q", got)
 	}
+	if _, err := os.Stat(filepath.Join(home, ".codex")); err == nil {
+		t.Error("CODEX_HOME is set: nothing goes to ~/.codex")
+	}
 	if _, err := os.Stat(filepath.Join(home, ".cursor/rules")); err == nil {
 		t.Error("global install must not write a Cursor rule file")
 	}
-	if len(results[1].Notes) != 1 || len(results[3].Notes) != 1 {
-		t.Errorf("expected notes for cursor and copilot: %+v", results)
+	if len(results[1].Notes) != 1 || len(results[3].Notes) != 0 || len(results[4].Notes) != 1 {
+		t.Errorf("expected notes for cursor and the generic target only: %+v", results)
 	}
 	if !filepath.IsAbs(results[0].Files[0].Path) {
 		t.Errorf("global paths should be absolute: %s", results[0].Files[0].Path)
+	}
+}
+
+func TestInstallGlobalCopilotHome(t *testing.T) {
+	home := t.TempDir()
+	copilotHome := filepath.Join(t.TempDir(), "copilot")
+	getenv := func(key string) string {
+		if key == "COPILOT_HOME" {
+			return copilotHome
+		}
+		return ""
+	}
+
+	if _, err := (&Installer{Root: home, Global: true, Getenv: getenv}).Install(testBundle(testRules), targetsByID(t, "copilot")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, rel := range []string{"skills/kool-cli/SKILL.md", "copilot-instructions.md"} {
+		if _, err := os.Stat(filepath.Join(copilotHome, rel)); err != nil {
+			t.Errorf("expected %s under COPILOT_HOME: %v", rel, err)
+		}
+	}
+}
+
+func TestInstallRefusesSymlinks(t *testing.T) {
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret")
+	if err := os.WriteFile(secret, []byte("do not copy\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// a symlinked rules file is neither read nor replaced
+	root := t.TempDir()
+	if err := os.Symlink(secret, filepath.Join(root, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := (&Installer{Root: root}).Install(testBundle(testRules), targetsByID(t, "agents"))
+	if err == nil || !strings.Contains(err.Error(), "is a symbolic link") {
+		t.Errorf("expected a symlink error for AGENTS.md, got %v", err)
+	}
+
+	// a symlinked directory on the way is not followed
+	root = t.TempDir()
+	if err = os.MkdirAll(filepath.Join(root, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Symlink(outside, filepath.Join(root, ".claude/skills")); err != nil {
+		t.Fatal(err)
+	}
+	_, err = (&Installer{Root: root}).Install(testBundle(testRules), targetsByID(t, "claude"))
+	if err == nil || !strings.Contains(err.Error(), "is a symbolic link") {
+		t.Errorf("expected a symlink error for .claude/skills, got %v", err)
+	}
+
+	entries, _ := os.ReadDir(outside)
+	if len(entries) != 1 || readFile(t, secret) != "do not copy\n" {
+		t.Errorf("files outside the root changed: %v", entries)
+	}
+
+	// the root itself may be a link
+	linked := filepath.Join(t.TempDir(), "project")
+	if err = os.Symlink(t.TempDir(), linked); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = (&Installer{Root: linked}).Install(testBundle(testRules), targetsByID(t, "claude")); err != nil {
+		t.Errorf("a symlinked root must work: %v", err)
+	}
+}
+
+func TestFetchRefusesRedirectToAnotherOrigin(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("{}"))
+	}))
+	t.Cleanup(other.Close)
+
+	srv := httptest.NewServer(http.RedirectHandler(other.URL+"/skills.json", http.StatusFound))
+	t.Cleanup(srv.Close)
+
+	_, err := NewFetcher(srv.URL, nil).Fetch(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "is not on") {
+		t.Errorf("expected a cross-origin redirect error, got %v", err)
 	}
 }
 
@@ -341,11 +446,23 @@ func TestDetect(t *testing.T) {
 	}
 
 	var ids []string
-	for _, target := range Detect(root, false) {
+	for _, target := range Detect(root, false, nil) {
 		ids = append(ids, target.ID)
 	}
 	if strings.Join(ids, ",") != "claude,copilot,agents" {
 		t.Errorf("unexpected detection: %v", ids)
+	}
+
+	// globally, a relocated Codex home counts, and ~/.codex is not needed
+	home, codexHome := t.TempDir(), t.TempDir()
+	found := Detect(home, true, func(key string) string {
+		if key == "CODEX_HOME" {
+			return codexHome
+		}
+		return ""
+	})
+	if len(found) != 1 || found[0].ID != "codex" {
+		t.Errorf("expected codex found through CODEX_HOME, got %v", found)
 	}
 }
 

@@ -24,7 +24,7 @@ Where each agent's files go, in the project (with --global, under your home dire
 - claude: .claude/skills/, a section in CLAUDE.md (--global: ~/.claude/skills/, ~/.claude/CLAUDE.md)
 - cursor: .cursor/skills/, .cursor/rules/kool.mdc (--global: ~/.cursor/skills/ only)
 - codex: .agents/skills/, a section in AGENTS.md (--global: ~/.agents/skills/, $CODEX_HOME/AGENTS.md or ~/.codex/AGENTS.md)
-- copilot: .github/skills/, a section in .github/copilot-instructions.md (--global: ~/.copilot/skills/ only)
+- copilot: .github/skills/, a section in .github/copilot-instructions.md (--global: ~/.copilot/skills/, ~/.copilot/copilot-instructions.md, or under $COPILOT_HOME)
 - agents: .agents/skills/, a section in AGENTS.md (--global: ~/.agents/skills/ only)
 
 Claude Code and Cursor also offer each skill as a slash command (/kool-cloud-deploy).

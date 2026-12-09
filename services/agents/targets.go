@@ -38,6 +38,30 @@ type Target struct {
 	// the project; GlobalDetect the same under the home directory
 	Detect       []string
 	GlobalDetect []string
+
+	// ConfigDir is the agent's own directory under the home directory, and
+	// ConfigEnv the variable that relocates it (CODEX_HOME, COPILOT_HOME):
+	// when set, global paths and markers under ConfigDir move with it
+	ConfigDir string
+	ConfigEnv string
+}
+
+// GlobalPath resolves a global path of the target to the directory it is
+// under and its path relative to it: the home directory, or the agent's
+// relocated config directory
+func (t Target) GlobalPath(home, rel string, getenv func(string) string) (base, relative string) {
+	if t.ConfigEnv != "" && getenv != nil {
+		if dir := getenv(t.ConfigEnv); dir != "" {
+			if rel == t.ConfigDir {
+				return dir, "."
+			}
+			if strings.HasPrefix(rel, t.ConfigDir+"/") {
+				return dir, strings.TrimPrefix(rel, t.ConfigDir+"/")
+			}
+		}
+	}
+
+	return home, rel
 }
 
 // Targets lists the agents kool can install for, in the order shown to
@@ -50,7 +74,8 @@ type Target struct {
 //   - Codex: https://developers.openai.com/codex/skills and
 //     https://developers.openai.com/codex/guides/agents-md ($CODEX_HOME)
 //   - GitHub Copilot: https://docs.github.com/en/copilot (repository custom
-//     instructions and agent skills; personal instructions are not a file)
+//     instructions, agent skills, and the CLI's ~/.copilot directory,
+//     relocated by $COPILOT_HOME)
 //   - Any agent that reads AGENTS.md and .agents/skills: https://agents.md
 var Targets = []Target{
 	{
@@ -83,6 +108,8 @@ var Targets = []Target{
 		GlobalRulesFile: ".codex/AGENTS.md",
 		Detect:          []string{".codex"},
 		GlobalDetect:    []string{".codex"},
+		ConfigDir:       ".codex",
+		ConfigEnv:       "CODEX_HOME",
 	},
 	{
 		ID:              "copilot",
@@ -90,9 +117,11 @@ var Targets = []Target{
 		SkillsDir:       ".github/skills",
 		RulesFile:       ".github/copilot-instructions.md",
 		GlobalSkillsDir: ".copilot/skills",
-		GlobalRulesNote: "GitHub Copilot keeps personal instructions in its settings, not in a file: only the skills were installed",
+		GlobalRulesFile: ".copilot/copilot-instructions.md",
 		Detect:          []string{".github/copilot-instructions.md", ".github/instructions", ".github/skills"},
 		GlobalDetect:    []string{".copilot"},
+		ConfigDir:       ".copilot",
+		ConfigEnv:       "COPILOT_HOME",
 	},
 	{
 		ID:              "agents",
@@ -126,8 +155,9 @@ func Find(id string) (Target, bool) {
 }
 
 // Detect lists the targets whose markers exist under dir: the project root,
-// or the home directory for a global install
-func Detect(dir string, global bool) (found []Target) {
+// or the home directory for a global install, where getenv resolves a
+// relocated config directory (CODEX_HOME, COPILOT_HOME)
+func Detect(dir string, global bool, getenv func(string) string) (found []Target) {
 	for _, t := range Targets {
 		markers := t.Detect
 		if global {
@@ -135,7 +165,11 @@ func Detect(dir string, global bool) (found []Target) {
 		}
 
 		for _, marker := range markers {
-			if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(marker))); err == nil {
+			base := dir
+			if global {
+				base, marker = t.GlobalPath(dir, marker, getenv)
+			}
+			if _, err := os.Stat(filepath.Join(base, filepath.FromSlash(marker))); err == nil {
 				found = append(found, t)
 				break
 			}

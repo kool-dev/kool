@@ -116,7 +116,7 @@ Where each agent's files go, in the project (with --global, under your home dire
 - claude: .claude/skills/, a section in CLAUDE.md (--global: ~/.claude/skills/, ~/.claude/CLAUDE.md)
 - cursor: .cursor/skills/, .cursor/rules/kool.mdc (--global: ~/.cursor/skills/ only)
 - codex: .agents/skills/, a section in AGENTS.md (--global: ~/.agents/skills/, $CODEX_HOME/AGENTS.md or ~/.codex/AGENTS.md)
-- copilot: .github/skills/, a section in .github/copilot-instructions.md (--global: ~/.copilot/skills/ only)
+- copilot: .github/skills/, a section in .github/copilot-instructions.md (--global: ~/.copilot/skills/, ~/.copilot/copilot-instructions.md, or under $COPILOT_HOME)
 - agents: .agents/skills/, a section in AGENTS.md (--global: ~/.agents/skills/ only)
 
 Claude Code and Cursor also offer each skill as a slash command (/kool-cloud-deploy).
@@ -173,10 +173,10 @@ func (a *KoolAgentsInstall) Execute(args []string) (err error) {
 	}
 
 	installer := &agents.Installer{
-		Root:      root,
-		Global:    a.Flags.Global,
-		CodexHome: a.env.Get("CODEX_HOME"),
-		DryRun:    a.Flags.DryRun,
+		Root:   root,
+		Global: a.Flags.Global,
+		Getenv: a.env.Get,
+		DryRun: a.Flags.DryRun,
 	}
 
 	if results, err = installer.Install(bundle, targets); err != nil {
@@ -217,7 +217,7 @@ func (a *KoolAgentsInstall) chooseTargets(root string, jsonMode bool) (targets [
 		return
 	}
 
-	detected := agents.Detect(root, a.Flags.Global)
+	detected := agents.Detect(root, a.Flags.Global, a.env.Get)
 
 	if a.Flags.Yes {
 		if len(detected) == 0 {
@@ -245,7 +245,7 @@ func (a *KoolAgentsInstall) chooseTargets(root string, jsonMode bool) (targets [
 func (a *KoolAgentsInstall) choices() string {
 	msg := fmt.Sprintf("pass --agent with one or more of %s (comma-separated), --all for every one, or --yes for the ones found here", strings.Join(agents.IDs(), ", "))
 
-	if found := agents.Detect(a.rootForHint(), a.Flags.Global); len(found) > 0 {
+	if found := agents.Detect(a.rootForHint(), a.Flags.Global, a.env.Get); len(found) > 0 {
 		var ids []string
 		for _, t := range found {
 			ids = append(ids, t.ID)

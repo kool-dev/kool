@@ -27,7 +27,7 @@ kool agents install --all
 | Claude Code | `claude` | `.claude/skills/<skill>/`, a section in `CLAUDE.md` | `~/.claude/skills/<skill>/`, a section in `~/.claude/CLAUDE.md` |
 | Cursor | `cursor` | `.cursor/skills/<skill>/`, `.cursor/rules/kool.mdc` | `~/.cursor/skills/<skill>/` (Cursor keeps user rules in its settings) |
 | OpenAI Codex | `codex` | `.agents/skills/<skill>/`, a section in `AGENTS.md` | `~/.agents/skills/<skill>/`, a section in `$CODEX_HOME/AGENTS.md` (`~/.codex/AGENTS.md` by default) |
-| GitHub Copilot | `copilot` | `.github/skills/<skill>/`, a section in `.github/copilot-instructions.md` | `~/.copilot/skills/<skill>/` (Copilot keeps personal instructions in its settings) |
+| GitHub Copilot | `copilot` | `.github/skills/<skill>/`, a section in `.github/copilot-instructions.md` | `~/.copilot/skills/<skill>/`, a section in `~/.copilot/copilot-instructions.md` (under `$COPILOT_HOME` when set) |
 | Any agent that reads `AGENTS.md` | `agents` | `.agents/skills/<skill>/`, a section in `AGENTS.md` | `~/.agents/skills/<skill>/` |
 
 In Claude Code and Cursor, each skill is also a slash command: `/kool-cloud-deploy`.
@@ -67,4 +67,4 @@ You can also point an agent straight at `https://kool.dev/skills/kool-cloud-depl
 
 The source lives in this repository, in [`skills/`](https://github.com/kool-dev/kool/tree/main/skills) and [`templates/agents/AGENTS.kool.md`](https://github.com/kool-dev/kool/blob/main/templates/agents/AGENTS.kool.md). kool.dev publishes them from a **kool** release tag, the same way it publishes these docs, and the index's `version` names that tag. Changes merged here reach kool.dev with the next release.
 
-`kool agents install` checks every file against the index's checksum, and only downloads files from the same site as the index. To use another site (for example, to test changes), set `KOOL_AGENTS_URL` to its base URL.
+`kool agents install` checks every file against the index's checksum, only downloads files (and follows redirects) on the same site as the index, and never writes through a symbolic link inside the project or home directory. To use another site (for example, to test changes), set `KOOL_AGENTS_URL` to its base URL.

@@ -82,11 +82,28 @@ func NewFetcher(baseURL string, header http.Header) *Fetcher {
 		baseURL = DefaultBaseURL
 	}
 
-	return &Fetcher{
+	f := &Fetcher{
 		BaseURL: strings.TrimRight(baseURL, "/"),
-		Client:  &http.Client{Timeout: 30 * time.Second},
 		Header:  header,
 	}
+
+	f.Client = &http.Client{
+		Timeout: 30 * time.Second,
+		// a redirect must stay on the index's origin too, like every URL
+		// the index lists
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
+			}
+			base, err := url.Parse(f.IndexURL())
+			if err != nil {
+				return err
+			}
+			return sameOrigin(base, req.URL.String())
+		},
+	}
+
+	return f
 }
 
 // IndexURL is the URL of skills.json
@@ -252,7 +269,7 @@ func (i *Index) validate(base *url.URL) (err error) {
 func sameOrigin(base *url.URL, target string) error {
 	u, err := url.Parse(target)
 	if err != nil || u.Scheme != base.Scheme || u.Host != base.Host {
-		return fmt.Errorf("file URL %q is not on %s://%s", target, base.Scheme, base.Host)
+		return fmt.Errorf("%q is not on %s://%s", target, base.Scheme, base.Host)
 	}
 
 	return nil
