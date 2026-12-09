@@ -7,7 +7,7 @@
 - `kool logs -f <service>`
 - `kool run <script>`; list scripts with `kool run --json`
 
-**Deploy to Kool Cloud.** The full guide is the `kool-cloud-deploy` skill (github.com/kool-dev/kool, `skills/kool-cloud-deploy`). Docs: https://kool.dev/docs/kool-cloud/kool-cloud-yml-reference
+**Deploy to Kool Cloud.** The full guide is the `kool-cloud-deploy` skill: https://kool.dev/skills/kool-cloud-deploy/SKILL.md (`kool agents install` puts it where your agent reads skills). Docs: https://kool.dev/docs/kool-cloud/kool-cloud-yml-reference
 
 - **Files.** Write them by hand: `kool cloud setup` needs a TTY.
   - `kool.cloud.yml` at the repo root, plus a production `Dockerfile` and a `.dockerignore` (`.git`, `.env*`, env files, `node_modules`, build output, `*.db`).
