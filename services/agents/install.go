@@ -167,7 +167,7 @@ func (in *Installer) write(base, rel, kind string, render func(existing []byte) 
 		fr.Action = ActionUpdate
 	}
 
-	if kind == KindRules && bytes.Contains(existing, []byte(beginMarker)) && !HasMarkers(existing) {
+	if _, _, _, open := scanSection(existing); kind == KindRules && open {
 		err = fmt.Errorf("%s has a %s marker without %s: fix or remove it, then run again", fr.Path, beginMarker, endMarker)
 		return
 	}
@@ -291,22 +291,43 @@ func UpsertSection(existing, section []byte) []byte {
 }
 
 // findSection returns where the section starts (the beginning of the line
-// holding the begin marker) and ends (right after the end marker)
+// holding the begin marker) and ends (right after the end marker). Only
+// marker lines count: a line that starts with the begin marker, and a later
+// line that is the end marker, so a marker quoted inside a sentence is
+// left alone. open tells whether a begin line has no end line after it.
 func findSection(content []byte) (start, end int, ok bool) {
-	begin := bytes.Index(content, []byte(beginMarker))
-	if begin < 0 {
-		return
-	}
-
-	rel := bytes.Index(content[begin:], []byte(endMarker))
-	if rel < 0 {
-		return
-	}
-
-	start = bytes.LastIndexByte(content[:begin], '\n') + 1
-	end = begin + rel + len(endMarker)
-	ok = true
+	start, end, ok, _ = scanSection(content)
 	return
+}
+
+func scanSection(content []byte) (start, end int, ok, open bool) {
+	start = -1
+
+	for offset := 0; offset < len(content); {
+		lineEnd := bytes.IndexByte(content[offset:], '\n')
+		if lineEnd < 0 {
+			lineEnd = len(content)
+		} else {
+			lineEnd += offset
+		}
+
+		line := bytes.TrimSpace(content[offset:lineEnd])
+		switch {
+		case start < 0 && bytes.HasPrefix(line, []byte(beginMarker)):
+			start = offset
+		case start >= 0 && bytes.Equal(line, []byte(endMarker)):
+			end = offset + bytes.Index(content[offset:lineEnd], []byte(endMarker)) + len(endMarker)
+			return start, end, true, false
+		}
+
+		offset = lineEnd + 1
+	}
+
+	if start >= 0 {
+		return 0, 0, false, true
+	}
+
+	return 0, 0, false, false
 }
 
 // CursorRule wraps the rules in a Cursor project rule that is always

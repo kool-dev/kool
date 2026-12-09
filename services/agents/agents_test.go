@@ -176,6 +176,14 @@ func TestUpsertSection(t *testing.T) {
 		"append":  {"# My project\n\nOwn notes.\n\n\n", "# My project\n\nOwn notes.\n\n" + block + "\n"},
 		"replace": {"# Top\n<!-- kool:begin old -->\nold rules\n<!-- kool:end -->\n# Bottom\n", "# Top\n" + block + "\n# Bottom\n"},
 		"same":    {"# Top\n\n" + block + "\n", "# Top\n\n" + block + "\n"},
+		"inline mention": {
+			"Kool writes between `<!-- kool:begin -->` and `<!-- kool:end -->`.\n",
+			"Kool writes between `<!-- kool:begin -->` and `<!-- kool:end -->`.\n\n" + block + "\n",
+		},
+		"inline mention above a section": {
+			"Quote: <!-- kool:begin --> ... <!-- kool:end -->\n\n  <!-- kool:begin old -->\nold\n<!-- kool:end -->\n",
+			"Quote: <!-- kool:begin --> ... <!-- kool:end -->\n\n" + block + "\n",
+		},
 	}
 
 	for name, tc := range cases {
