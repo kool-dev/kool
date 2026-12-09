@@ -8,6 +8,13 @@ import (
 // maxClientLength limits the size of a client name taken from AI_AGENT
 const maxClientLength = 40
 
+// DetectClient tells who is running the CLI, as sent in the x-kool-client
+// header: claude-code, cursor, gemini-cli, copilot-cli, ci, human, or the
+// sanitized value of AI_AGENT
+func DetectClient(env environment.EnvStorage) string {
+	return detectClient(env)
+}
+
 // detectClient tells who is running the CLI, so the API can know which
 // deploys were run by a person, a CI pipeline or a coding agent.
 //

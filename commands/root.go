@@ -25,6 +25,7 @@ type AddCommandsFN func(*cobra.Command)
 var hasWarnedDevelopmentVersion = false
 
 var AddCommands AddCommandsFN = func(root *cobra.Command) {
+	AddKoolAgents(root)
 	AddKoolCompletion(root)
 	AddKoolCreate(root)
 	AddKoolCloud(root)

@@ -43,6 +43,16 @@ You must run `kool` on Windows via [WSL - Windows Subsystem for Linux](https://l
 
 For CI/CD use cases — most commonly **GitLab CI** with a `docker:dind` service — we publish a pre-built image at [**kooldev/kool**](https://hub.docker.com/r/kooldev/kool) that bundles `kool` together with `docker`, `docker compose`, `git`, and `bash`. See the [CI Integration guide](docs/01-Getting-Started/5-CI-Integration.md) for the DinD sidecar pattern and example `.gitlab-ci.yml` / GitHub Actions configs, plus a [known security caveat](docs/01-Getting-Started/5-CI-Integration.md#known-security-caveat) about CVEs inherited from the upstream `docker:X-cli` base image.
 
+### For coding agents
+
+Set up Claude Code, Cursor, OpenAI Codex, GitHub Copilot or any agent that reads `AGENTS.md` to use **kool** and deploy to Kool Cloud:
+
+```bash
+kool agents install
+```
+
+It downloads the Kool skills and rules from [kool.dev](https://kool.dev/skills.json) and places them where each agent reads them. An agent runs it with its own ID, for example `kool agents install --agent claude`. See the [Coding Agents guide](docs/01-Getting-Started/6-Coding-Agents.md).
+
 ## Getting Started
 
 It's really easy to get started with `kool`. Check out our [Getting Started documentation for a generic PHP web app](https://kool.dev/docs/getting-started/starting-new-project).
