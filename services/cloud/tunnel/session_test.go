@@ -1269,3 +1269,103 @@ func TestRunCtrlCWhileOpeningClosesTheSession(t *testing.T) {
 		t.Errorf("expected the session opened meanwhile to be closed, got %d opens, %d deletes", opens, deletes)
 	}
 }
+
+func TestRunArmsEarlierDeadlineLearnedOnReconnect(t *testing.T) {
+	h := newHarness(t)
+	clock := newFakeClock("2030-01-01T00:00:00Z")
+	h.options.Clock = clock
+	h.start()
+	h.out.waitFor(t, "Ctrl-C closes it.")
+	h.forwarder.waitConnect(t)
+
+	// the reconnection's refresh brings the session end closer
+	h.panel.set(func(p *fakePanel) { p.expiresAt = "2030-01-01T03:00:00Z" })
+	h.forwarder.drop()
+	h.forwarder.waitConnect(t)
+
+	for deadline := time.Now().Add(5 * time.Second); len(clock.waits()) < 2; {
+		if time.Now().After(deadline) {
+			t.Fatalf("expected the earlier deadline to be armed, got %v", clock.waits())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if waits := clock.waits(); waits[1] != 3*time.Hour {
+		t.Fatalf("expected to wait 3h for the earlier end, got %v", waits)
+	}
+
+	clock.fire <- clock.Now().Add(3 * time.Hour)
+
+	err := h.wait(t)
+	if !errors.Is(err, ErrSessionExpired) || !strings.Contains(err.Error(), "(3h)") {
+		t.Errorf("expected the tunnel to expire at the earlier end, got %v", err)
+	}
+}
+
+func TestRunSingleNotFoundIsRetried(t *testing.T) {
+	t.Run("start", func(t *testing.T) {
+		h := newHarness(t)
+		h.panel.openReady = false
+		h.panel.refreshAnswer = func(n int) (int, string) {
+			if n == 1 {
+				return 404, `{"message":"Not found."}`
+			}
+			return 0, ""
+		}
+		h.start()
+		h.out.waitFor(t, "Ctrl-C closes it.")
+
+		if err := h.stop(t); err != nil {
+			t.Errorf("a single 404 must not end the session, got %v", err)
+		}
+	})
+
+	t.Run("ping", func(t *testing.T) {
+		h := newHarness(t)
+		h.options.PingInterval = 5 * time.Millisecond
+		// every other ping is a 404: never two in a row
+		h.panel.refreshAnswer = func(n int) (int, string) {
+			if n%2 == 1 {
+				return 404, `{"message":"Not found."}`
+			}
+			return 0, ""
+		}
+		h.start()
+		h.out.waitFor(t, "Ctrl-C closes it.")
+
+		for deadline := time.Now().Add(5 * time.Second); ; {
+			if _, refreshes, _ := h.panel.counts(); refreshes > 8 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("expected the tunnel to keep pinging")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		if err := h.stop(t); err != nil {
+			t.Errorf("404s that are not in a row must not end the session, got %v", err)
+		}
+	})
+
+	t.Run("two in a row", func(t *testing.T) {
+		h := newHarness(t)
+		h.options.PingInterval = 5 * time.Millisecond
+		h.panel.refreshAnswer = func(n int) (int, string) {
+			if n >= 3 {
+				return 404, `{"message":"Not found."}`
+			}
+			return 0, ""
+		}
+		h.start()
+
+		err := h.wait(t)
+		if !errors.Is(err, ErrSessionEnded) || !strings.Contains(err.Error(), "Not found.") {
+			t.Errorf("expected two 404s in a row to end the session, got %v", err)
+		}
+
+		if _, refreshes, _ := h.panel.counts(); refreshes != 4 {
+			t.Errorf("expected the session to end at the second 404 in a row (refresh 4), got %d refreshes", refreshes)
+		}
+	})
+}

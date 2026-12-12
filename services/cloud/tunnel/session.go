@@ -179,6 +179,8 @@ type runner struct {
 	// deadline is when the tunnel closes: the session's end, at most
 	// MaxDuration after the opening
 	deadline time.Time
+	// notFounds counts the 404s in a row from refresh
+	notFounds int
 
 	// stop stops serving: no more local connections, the listener and
 	// the connection to the pod closed. Safe to call more than once.
@@ -311,9 +313,17 @@ func (r *runner) serve(ctx context.Context, lost <-chan struct{}) (err error) {
 	ping := time.NewTicker(r.pingInterval())
 	defer ping.Stop()
 
+	armed := r.deadline
 	expiry := r.expiry()
 
 	for {
+		// any refresh (a ping or a reconnection) may have brought the
+		// deadline closer
+		if !r.deadline.Equal(armed) {
+			armed = r.deadline
+			expiry = r.expiry()
+		}
+
 		select {
 		case <-ctx.Done():
 			r.progress("Closing the tunnel...")
@@ -329,7 +339,7 @@ func (r *runner) serve(ctx context.Context, lost <-chan struct{}) (err error) {
 			return &expiredError{duration: r.deadline.Sub(r.openedAt)}
 
 		case <-ping.C:
-			previous, previousDeadline := r.target, r.deadline
+			previous := r.target
 			if err = r.refresh(ctx); err != nil {
 				if errors.Is(err, ErrSessionEnded) {
 					return
@@ -338,10 +348,6 @@ func (r *runner) serve(ctx context.Context, lost <-chan struct{}) (err error) {
 					r.progress("Couldn't renew the tunnel session (will retry): %v", r.safeError(err))
 				}
 				continue
-			}
-
-			if !r.deadline.Equal(previousDeadline) {
-				expiry = r.expiry()
 			}
 
 			if r.target.samePod(previous) {
@@ -432,25 +438,40 @@ func (r *runner) ready() bool {
 }
 
 // sessionEndStatuses are the refresh answers that end the session for good:
-// it is over, or this token can no longer reach it. Anything else (network
-// errors, 5xx, 429) is retried.
+// it is over, or this token can no longer reach it. A 404 ends it only when
+// it comes twice in a row (notFoundLimit). Anything else (network errors,
+// 5xx, 429) is retried.
 var sessionEndStatuses = map[int]bool{
 	http.StatusUnauthorized: true,
 	http.StatusForbidden:    true,
-	http.StatusNotFound:     true,
 	http.StatusGone:         true,
 }
+
+// notFoundLimit is how many 404s in a row end the session
+const notFoundLimit = 2
 
 // refresh pings the session, taking in its latest state
 func (r *runner) refresh(ctx context.Context) error {
 	session, err := r.o.API.Refresh(ctx, r.session.ID)
 	if err != nil {
 		var apiErr *api.ErrAPI
-		if errors.As(err, &apiErr) && sessionEndStatuses[apiErr.Status] {
+		if !errors.As(err, &apiErr) {
+			// no answer at all: nothing to count
+			return err
+		}
+
+		if apiErr.Status != http.StatusNotFound {
+			r.notFounds = 0
+		} else if r.notFounds++; r.notFounds >= notFoundLimit {
+			return fmt.Errorf("%w: %s", ErrSessionEnded, apiMessage(apiErr))
+		}
+
+		if sessionEndStatuses[apiErr.Status] {
 			return fmt.Errorf("%w: %s", ErrSessionEnded, apiMessage(apiErr))
 		}
 		return err
 	}
+	r.notFounds = 0
 
 	r.session = session
 	r.learn(session)
