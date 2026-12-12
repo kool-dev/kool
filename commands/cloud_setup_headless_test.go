@@ -530,3 +530,126 @@ func TestCloudSetupJSONStdoutIsOneObject(t *testing.T) {
 		})
 	}
 }
+
+func TestCloudSetupCreateDockerfileForASelectedService(t *testing.T) {
+	// app mounts the project but is left out: the Dockerfile is web's
+	compose := `services:
+  app:
+    image: kooldev/php:8.4
+    volumes: [".:/app"]
+  web:
+    image: kooldev/node:20
+    ports: ["80:3000"]
+    volumes: ["./public:/app/public"]
+`
+	s, dir, err := newSetupIn(t, compose, true, "--service", "web", "--create-dockerfile")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	var result setupResultJSON
+	assertOneJSONObject(t, s.shell.(*shell.FakeShell).OutLines, &result)
+	if len(result.Dockerfiles) != 1 {
+		t.Errorf("expected the Dockerfile of web, got %v", result.Dockerfiles)
+	}
+	if dockerfile, err := os.ReadFile(filepath.Join(dir, "Dockerfile")); err != nil || !strings.HasPrefix(string(dockerfile), "FROM kooldev/node:20") {
+		t.Errorf("expected web's Dockerfile: %v\n%s", err, dockerfile)
+	}
+	if config := readCloudYml(t, dir); !strings.Contains(config, "web:\n        build: .\n") || !strings.Contains(config, "app:\n        deploy: false\n") {
+		t.Errorf("web builds it, app is not deployed:\n%s", config)
+	}
+}
+
+func TestCloudSetupWritesNothingWhenAFlagFails(t *testing.T) {
+	compose := `services:
+  app:
+    image: kooldev/php:8.4
+    ports: ["80:80"]
+    volumes: [".:/app"]
+  web:
+    image: nginx
+`
+	_, dir, err := newSetupIn(t, compose, true, "--create-dockerfile", "--public", "web")
+	if err == nil || !strings.Contains(err.Error(), "--public web") {
+		t.Fatalf("expected the --public error, got %v", err)
+	}
+
+	for _, name := range []string{"Dockerfile", "kool.cloud.yml"} {
+		if _, statErr := os.Lstat(filepath.Join(dir, name)); statErr == nil {
+			t.Errorf("%s was written before the flags were checked", name)
+		}
+	}
+}
+
+// runSetupIn runs kool cloud setup --json without a terminal in dir, with
+// the given docker-compose.yml
+func runSetupIn(t *testing.T, dir, composeYml string, args ...string) error {
+	t.Helper()
+	t.Setenv("COMPOSE_FILE", "")
+	if err := os.WriteFile(filepath.Join(dir, "docker-compose.yml"), []byte(composeYml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	env := environment.NewFakeEnvStorage()
+	env.Set("PWD", dir)
+	s := &KoolCloudSetup{*(newDefaultKoolService().Fake()), setup.NewDefaultCloudSetupParser(dir), &shell.FakePromptSelect{}, env, false, (&fakeAgentRules{}).write, &KoolCloudSetupFlags{}}
+	s.shell.(*shell.FakeShell).MockIsJSONOutput = true
+
+	cmd := NewSetupCommand(s)
+	cmd.SetArgs(args)
+	return cmd.Execute()
+}
+
+func TestCloudSetupNeverWritesThroughASymlink(t *testing.T) {
+	compose := `services:
+  app:
+    image: kooldev/php:8.4
+    ports: ["80:80"]
+    volumes: [".:/app"]
+`
+	outside := filepath.Join(t.TempDir(), "outside")
+
+	t.Run("a broken Dockerfile link is the project's", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Symlink(outside, filepath.Join(dir, "Dockerfile")); err != nil {
+			t.Skip("no symlinks here:", err)
+		}
+
+		if err := runSetupIn(t, dir, compose, "--create-dockerfile"); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := os.Lstat(outside); err == nil {
+			t.Error("the Dockerfile link was written through")
+		}
+		if config := readCloudYml(t, dir); strings.Contains(config, "build: .") {
+			t.Errorf("no build for a Dockerfile kool didn't write:\n%s", config)
+		}
+	})
+
+	t.Run("a broken kool.cloud.yml link is a config kool keeps", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Symlink(outside, filepath.Join(dir, "kool.cloud.yml")); err != nil {
+			t.Skip("no symlinks here:", err)
+		}
+
+		_ = runSetupIn(t, dir, compose)
+
+		if _, err := os.Lstat(outside); err == nil {
+			t.Error("kool.cloud.yml link was written through")
+		}
+	})
+
+	t.Run("writeNewFile refuses an existing name", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "link")
+		if err := os.Symlink(outside, link); err != nil {
+			t.Skip("no symlinks here:", err)
+		}
+		if err := writeNewFile(link, []byte("x")); err == nil || !strings.Contains(err.Error(), "already exists") {
+			t.Errorf("expected a refusal, got %v", err)
+		}
+		if _, err := os.Lstat(outside); err == nil {
+			t.Error("written through the link")
+		}
+	})
+}

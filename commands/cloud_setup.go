@@ -2,7 +2,9 @@ package commands
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"kool-dev/kool/core/environment"
 	"kool-dev/kool/core/shell"
 	"kool-dev/kool/services/agents"
@@ -278,12 +280,15 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 		// it for one service only, and never sets build on a service for a
 		// Dockerfile kool didn't write for it
 		dockerfilePath    = filepath.Join(projectDir, "Dockerfile")
-		dockerfileService = pickDockerfileService(composeConfig, serviceNames, s.Flags.Public)
+		dockerfileService = pickDockerfileService(composeConfig, servicesToDeploy(serviceNames, selected), s.Flags.Public)
 		dockerfileWritten string
+		dockerfileContent []byte
 		dockerfileExists  bool
 		notDeployed       []string
 	)
-	if _, statErr := os.Stat(dockerfilePath); statErr == nil {
+	// Lstat: a symbolic link named Dockerfile, even a broken one, is the
+	// project's, and kool never writes through it
+	if _, statErr := os.Lstat(dockerfilePath); statErr == nil {
 		dockerfileExists = true
 	}
 
@@ -422,11 +427,8 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 						}
 					}
 
-					if !s.Flags.DryRun {
-						if err = os.WriteFile(dockerfilePath, content.Bytes(), 0644); err != nil {
-							return
-						}
-					}
+					// written with kool.cloud.yml, once every flag checked out
+					dockerfileContent = content.Bytes()
 
 					// the service builds the Dockerfile written for it, and
 					// only that one
@@ -558,7 +560,13 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 		return
 	}
 
-	if err = os.WriteFile(s.setupParser.ConfigFilePath(), yaml, 0644); err != nil {
+	if dockerfileContent != nil {
+		if err = writeNewFile(dockerfilePath, dockerfileContent); err != nil {
+			return
+		}
+	}
+
+	if err = writeNewFile(s.setupParser.ConfigFilePath(), yaml); err != nil {
 		return
 	}
 
@@ -646,6 +654,40 @@ func mountsProjectRoot(volumes []string) bool {
 // public one (--public), else app, else the only one there is. "" when
 // none of those applies: the other services' Dockerfiles are left to the
 // user, so no service builds a Dockerfile that was written for another.
+// servicesToDeploy are the services --service picked, or every one when it
+// picked none (the questions or the defaults decide then)
+func servicesToDeploy(names []string, selected map[string]bool) []string {
+	if selected == nil {
+		return names
+	}
+
+	var picked []string
+	for _, name := range names {
+		if selected[name] {
+			picked = append(picked, name)
+		}
+	}
+	return picked
+}
+
+// writeNewFile creates a file that must not exist yet: it never replaces a
+// file, nor writes through a symbolic link (a broken one included)
+func writeNewFile(path string, content []byte) (err error) {
+	var f *os.File
+	if f, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			err = fmt.Errorf("%s already exists (or is a symbolic link): kool cloud setup only creates it, so remove or rename it first", path)
+		}
+		return
+	}
+
+	if _, err = f.Write(content); err != nil {
+		_ = f.Close()
+		return
+	}
+	return f.Close()
+}
+
 func pickDockerfileService(config *compose.DockerComposeConfig, names []string, public string) string {
 	var candidates []string
 	for _, name := range names {
