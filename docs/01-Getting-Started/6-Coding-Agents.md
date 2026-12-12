@@ -50,10 +50,10 @@ Other flags:
 | Claude Code | `.mcp.json` | prints `claude mcp add --transport http --scope user kool https://kool.dev/mcp` (kool doesn't edit `~/.claude.json`) | run `/mcp` in Claude Code (approve the project's `kool` server if it asks), choose **Authenticate** for `kool` |
 | Cursor | `.cursor/mcp.json` | `~/.cursor/mcp.json` | sign in to `kool` from Cursor's MCP settings |
 | OpenAI Codex | prints `codex mcp add kool --url https://kool.dev/mcp` | the same | run `codex mcp login kool` |
-| GitHub Copilot | `.github/mcp.json`, for the Copilot CLI | prints `copilot mcp add --transport http kool https://kool.dev/mcp` | sign in when the Copilot CLI asks |
+| GitHub Copilot | the project's `.mcp.json` when there is one (the Copilot CLI reads it first, and the entry is the same as Claude Code's), else `.github/mcp.json` | prints `copilot mcp add --transport http kool https://kool.dev/mcp` | sign in if the Copilot CLI asks |
 | Other agents | prints the URL to add in the agent's MCP settings | the same | |
 
-In a file it writes, **kool** adds only the `kool` server under `mcpServers` and keeps every other server and key in their order. Re-running changes nothing when a `kool` server with the same URL is there, whatever else you set on it. When the file is not plain JSON (it has comments, say) or already has a `kool` server with another URL, **kool** leaves it as it is and prints what to run or add instead, for example:
+In a file it writes, **kool** adds only the `kool` server under `mcpServers` and keeps every other server and key in their order; the file is re-indented with 2 spaces. Re-running changes nothing when a `kool` server with the same URL is there, whatever else you set on it. When the file is not plain JSON (it has comments, say), is a symbolic link, or already has a `kool` server with another URL (or, for Claude Code and Copilot, one without `"type": "http"`), **kool** leaves it as it is and prints what to run or add instead, for example:
 
 ```bash
 claude mcp add --transport http kool https://kool.dev/mcp

@@ -91,8 +91,8 @@ func (t Target) GlobalPath(home, rel string, getenv func(string) string) (base, 
 //   - Codex: https://developers.openai.com/codex/mcp (TOML, project config
 //     only in trusted projects: kool prints codex mcp add)
 //   - GitHub Copilot CLI: https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers
-//     (project .github/mcp.json, "type": "http" and "tools"; the user
-//     config is written by copilot mcp add)
+//     (project .mcp.json, read first, or .github/mcp.json; "type": "http",
+//     tools default to all; the user config is written by copilot mcp add)
 var Targets = []Target{
 	{
 		ID:              "claude",
@@ -159,12 +159,12 @@ var Targets = []Target{
 		ConfigEnv:       "COPILOT_HOME",
 		MCP: MCPConfig{
 			File:          ".github/mcp.json",
+			SharedFile:    ".mcp.json",
 			ServersKey:    "mcpServers",
 			Type:          "http",
-			Tools:         true,
 			Command:       "copilot mcp add --transport http kool %s",
 			GlobalCommand: "copilot mcp add --transport http kool %s",
-			SignIn:        "sign in to kool.dev when the Copilot CLI asks (see https://kool.dev/docs/mcp)",
+			SignIn:        "sign in to kool.dev if the Copilot CLI asks; https://kool.dev/docs/mcp has the API token option for agents that can't",
 		},
 	},
 	{

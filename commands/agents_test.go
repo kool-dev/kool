@@ -314,7 +314,7 @@ func TestAgentsInstallSkippedMCPPrintsCommand(t *testing.T) {
 	}
 
 	out := strings.Join(install.shell.(*shell.FakeShell).OutLines, "\n")
-	if !strings.Contains(out, "skipped") || !strings.Contains(out, "run: claude mcp add --transport http kool https://kool.dev/mcp") {
+	if !strings.Contains(out, "skipped") || !strings.Contains(out, "run: claude mcp add --transport http kool https://kool.dev/mcp") || !strings.Contains(out, "sign in:") {
 		t.Errorf("unexpected output:\n%s", out)
 	}
 	if content, _ := os.ReadFile(filepath.Join(root, ".mcp.json")); string(content) != existing {
@@ -336,5 +336,10 @@ func TestMCPServerURL(t *testing.T) {
 	env.Set("KOOL_AGENTS_URL", "http://localhost:8080/")
 	if got := mcpServerURL(env); got != "http://localhost:8080/mcp" {
 		t.Errorf("from KOOL_AGENTS_URL: %s", got)
+	}
+
+	env.Set("KOOL_AGENTS_URL", "http://localhost:8080/sub?x=1")
+	if got := mcpServerURL(env); got != "http://localhost:8080/sub/mcp" {
+		t.Errorf("with a path and a query: %s", got)
 	}
 }

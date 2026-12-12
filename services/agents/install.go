@@ -59,7 +59,8 @@ type Installer struct {
 	// skips the registration
 	MCPURL string
 
-	done map[string]string
+	done    map[string]string
+	mcpDone map[string]*MCPResult
 }
 
 // Install installs the bundle for each target, in order. A file shared by
@@ -67,6 +68,7 @@ type Installer struct {
 // the same action for both.
 func (in *Installer) Install(bundle *Bundle, targets []Target) (results []Result, err error) {
 	in.done = map[string]string{}
+	in.mcpDone = map[string]*MCPResult{}
 
 	for _, t := range targets {
 		var result Result

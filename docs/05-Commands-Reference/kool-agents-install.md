@@ -31,14 +31,15 @@ Claude Code and Cursor also offer each skill as a slash command (/kool-cloud-dep
 
 It also registers the Kool MCP server (https://kool.dev/mcp, streamable HTTP).
 Only its URL is written: your agent signs you in to kool.dev with OAuth, and no
-token is stored. Other servers and keys in the file are kept; a file that is not
-plain JSON, or that has a "kool" server with another URL, is left alone and kool
-prints what to do instead. --no-mcp skips this.
+token is stored. Other servers and keys in the file are kept, in order (the file
+is re-indented with 2 spaces); a file that is not plain JSON, is a symbolic link,
+or has a "kool" server with another URL, is left alone and kool prints what to
+do instead. --no-mcp skips this.
 
 - claude: .mcp.json (--global: prints 'claude mcp add --transport http --scope user kool https://kool.dev/mcp')
 - cursor: .cursor/mcp.json (--global: ~/.cursor/mcp.json)
 - codex: prints 'codex mcp add kool --url https://kool.dev/mcp' (Codex keeps it in its TOML config)
-- copilot: .github/mcp.json, for the Copilot CLI (--global: prints 'copilot mcp add --transport http kool https://kool.dev/mcp')
+- copilot: .mcp.json when the project has one (the Copilot CLI reads it first), else .github/mcp.json (--global: prints 'copilot mcp add --transport http kool https://kool.dev/mcp')
 - agents: prints the server URL to add in your agent's MCP settings
 
 Without --agent or --all, kool asks which agents to set up in a terminal,

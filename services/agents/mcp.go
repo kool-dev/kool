@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -20,23 +21,21 @@ const MCPServerName = "kool"
 // is ActionSkipped, with the command too.
 const ActionManual = "manual"
 
-// KindMCP is the kind reported for an agent's MCP config file
-const KindMCP = "mcp"
-
 // MCPConfig is where and how an agent registers a remote MCP server.
 // File and GlobalFile are JSON files kool merges the server into (empty
 // when kool does not write the agent's config: Command or GlobalCommand is
 // printed instead). The commands are format strings taking the server URL.
 type MCPConfig struct {
-	File       string
+	File string
+	// SharedFile, when it exists in the project, is used instead of File:
+	// the Copilot CLI reads the project's .mcp.json before .github/mcp.json
+	SharedFile string
 	GlobalFile string
 	// ServersKey is the object that holds the servers (mcpServers)
 	ServersKey string
 	// Type is the entry's "type" field ("http"), or empty when the agent
 	// tells a remote server by its url alone
 	Type string
-	// Tools adds "tools": ["*"], which GitHub Copilot expects
-	Tools bool
 
 	// Command is the fallback for a project install: printed when File is
 	// empty, or when kool leaves File alone
@@ -59,17 +58,42 @@ type MCPResult struct {
 }
 
 // errMCPConflict is returned by mergeMCPServer when the config already has
-// a kool server pointing at another URL
-var errMCPConflict = errors.New("conflict")
+// a kool server pointing at another URL, and errMCPType when it has one
+// with the right URL but a type the agent won't read as a remote server
+var (
+	errMCPConflict = errors.New("conflict")
+	errMCPType     = errors.New("type")
+)
 
-// installMCP registers the Kool MCP server for one target
+// remoteTypes are the "type" values an agent reads as a streamable HTTP
+// server (Claude Code accepts streamable-http as an alias)
+var remoteTypes = map[string]bool{"http": true, "streamable-http": true}
+
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9@%+=:,./_~-]+$`)
+
+// shellQuote quotes s for a POSIX shell when it needs it
+func shellQuote(s string) string {
+	if shellSafe.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
+}
+
+// installMCP registers the Kool MCP server for one target. A config kool
+// can't safely change (a symbolic link, unreadable, not plain JSON, or
+// another kool server in it) is skipped, never fatal: the result then
+// tells what to run or add instead.
 func (in *Installer) installMCP(t Target) (result *MCPResult, err error) {
 	file, command := t.MCP.File, t.MCP.Command
 	if in.Global {
 		file, command = t.MCP.GlobalFile, t.MCP.GlobalCommand
+	} else if t.MCP.SharedFile != "" {
+		if _, statErr := os.Lstat(filepath.Join(in.Root, filepath.FromSlash(t.MCP.SharedFile))); statErr == nil {
+			file = t.MCP.SharedFile
+		}
 	}
 	if command != "" {
-		command = fmt.Sprintf(command, in.MCPURL)
+		command = fmt.Sprintf(command, shellQuote(in.MCPURL))
 	}
 
 	result = &MCPResult{Server: MCPServerName, URL: in.MCPURL, SignIn: t.MCP.SignIn}
@@ -87,13 +111,27 @@ func (in *Installer) installMCP(t Target) (result *MCPResult, err error) {
 	full := filepath.Join(base, filepath.FromSlash(rel))
 	result.Path = in.display(full)
 
-	if action, ok := in.done[full]; ok {
-		result.Action = action
+	if done, ok := in.mcpDone[full]; ok {
+		result.Action, result.Reason = done.Action, done.Reason
+		if result.Action == ActionSkipped {
+			result.Command = command
+		}
 		return
 	}
 
-	if err = checkNoSymlinks(base, rel); err != nil {
-		return
+	skip := func(reason string) (*MCPResult, error) {
+		result.Action = ActionSkipped
+		result.Reason = reason
+		result.Command = command
+		if command == "" {
+			result.Reason += fmt.Sprintf(": add %s under %q yourself", mcpEntryNamed(t.MCP, in.MCPURL), t.MCP.ServersKey)
+		}
+		in.mcpDone[full] = result
+		return result, nil
+	}
+
+	if linkErr := checkNoSymlinks(base, rel); linkErr != nil {
+		return skip(linkErr.Error())
 	}
 
 	existing, readErr := os.ReadFile(full)
@@ -102,8 +140,7 @@ func (in *Installer) installMCP(t Target) (result *MCPResult, err error) {
 		result.Action = ActionCreate
 		existing = nil
 	case readErr != nil:
-		err = readErr
-		return
+		return skip(fmt.Sprintf("%s can't be read (%v)", result.Path, readErr))
 	default:
 		result.Action = ActionUpdate
 	}
@@ -111,25 +148,16 @@ func (in *Installer) installMCP(t Target) (result *MCPResult, err error) {
 	content, mergeErr := mergeMCPServer(existing, t.MCP, in.MCPURL)
 	switch {
 	case errors.Is(mergeErr, errMCPConflict):
-		result.Action = ActionSkipped
-		result.Reason = fmt.Sprintf("%s already has a %q server with another URL; kool left it as it is", result.Path, MCPServerName)
+		return skip(fmt.Sprintf("%s already has a %q server with another URL; kool left it as it is", result.Path, MCPServerName))
+	case errors.Is(mergeErr, errMCPType):
+		return skip(fmt.Sprintf("%s has a %q server without \"type\": %q, which the agent won't read as a remote server; kool left it as it is", result.Path, MCPServerName, t.MCP.Type))
 	case mergeErr != nil:
-		result.Action = ActionSkipped
-		result.Reason = fmt.Sprintf("%s is not plain JSON (%v); kool left it as it is", result.Path, mergeErr)
+		return skip(fmt.Sprintf("%s is not plain JSON (%v); kool left it as it is", result.Path, mergeErr))
 	case content == nil:
 		result.Action = ActionUnchanged
 	}
 
-	if result.Action == ActionSkipped {
-		result.Command = command
-		if command == "" {
-			result.Reason += fmt.Sprintf(": add %s under %q yourself", mcpEntryNamed(t.MCP, in.MCPURL), t.MCP.ServersKey)
-		}
-		in.done[full] = ActionSkipped
-		return
-	}
-
-	in.done[full] = result.Action
+	in.mcpDone[full] = result
 
 	if in.DryRun || result.Action == ActionUnchanged {
 		return
@@ -156,9 +184,6 @@ func mcpEntry(cfg MCPConfig, url string) []byte {
 		fmt.Fprintf(&b, `"type": %s, `, jsonString(cfg.Type))
 	}
 	fmt.Fprintf(&b, `"url": %s`, jsonString(url))
-	if cfg.Tools {
-		b.WriteString(`, "tools": ["*"]`)
-	}
 	b.WriteString("}")
 	return []byte(b.String())
 }
@@ -166,10 +191,16 @@ func mcpEntry(cfg MCPConfig, url string) []byte {
 // mergeMCPServer adds the Kool server to the JSON config in existing, and
 // returns the new content, or nil when the config already has it (a kool
 // server with the same URL, whatever else the user set on it). Every other
-// key and server is kept, in its order. It fails with errMCPConflict when
-// a kool server points elsewhere, and with a parse error when existing is
-// not a JSON object (comments included: kool does not rewrite JSONC).
+// key and server is kept, in its order, keys byte for byte. It fails with
+// errMCPConflict when a kool server points elsewhere, errMCPType when the
+// agent needs a type the kool server lacks, and with a parse error when
+// existing is not a JSON object (comments included: kool does not rewrite
+// JSONC). Of duplicate keys, the last counts, as JSON readers do.
 func mergeMCPServer(existing []byte, cfg MCPConfig, url string) (content []byte, err error) {
+	if bytes.HasPrefix(existing, []byte("\xef\xbb\xbf")) {
+		return nil, errors.New("it starts with a byte-order mark")
+	}
+
 	var top []member
 	if len(bytes.TrimSpace(existing)) > 0 {
 		if top, err = parseObject(existing); err != nil {
@@ -191,36 +222,42 @@ func mergeMCPServer(existing []byte, cfg MCPConfig, url string) (content []byte,
 		}
 	}
 
-	for _, m := range servers {
-		if m.key != MCPServerName {
+	for i := len(servers) - 1; i >= 0; i-- {
+		if servers[i].key != MCPServerName {
 			continue
 		}
 
 		var current struct {
-			URL string `json:"url"`
+			Type string `json:"type"`
+			URL  string `json:"url"`
 		}
-		if json.Unmarshal(m.value, &current) != nil || strings.TrimRight(current.URL, "/") != strings.TrimRight(url, "/") {
+		if json.Unmarshal(servers[i].value, &current) != nil || strings.TrimRight(current.URL, "/") != strings.TrimRight(url, "/") {
 			return nil, errMCPConflict
+		}
+		if cfg.Type != "" && !remoteTypes[current.Type] {
+			return nil, errMCPType
 		}
 		return nil, nil
 	}
 
-	servers = append(servers, member{MCPServerName, mcpEntry(cfg, url)})
+	servers = append(servers, member{key: MCPServerName, value: mcpEntry(cfg, url)})
 	rendered := renderObject(servers, "  ")
 
 	if serversAt >= 0 {
 		top[serversAt].value = rendered
 	} else {
-		top = append(top, member{cfg.ServersKey, rendered})
+		top = append(top, member{key: cfg.ServersKey, value: rendered})
 	}
 
 	return append(renderObject(top, ""), '\n'), nil
 }
 
-// member is one key of a JSON object, its value kept as raw JSON
+// member is one key of a JSON object, its value kept as raw JSON, and the
+// key as written (rawKey, with its quotes) when it was read from a file
 type member struct {
-	key   string
-	value json.RawMessage
+	key    string
+	rawKey []byte
+	value  json.RawMessage
 }
 
 // parseObject reads a JSON object and keeps its keys in order
@@ -237,16 +274,22 @@ func parseObject(data []byte) (members []member, err error) {
 
 	members = []member{}
 	for dec.More() {
+		before := dec.InputOffset()
 		if tok, err = dec.Token(); err != nil {
 			return
 		}
 		key, _ := tok.(string)
 
+		rawKey := bytes.Trim(data[before:dec.InputOffset()], " \t\r\n,:{")
+		if len(rawKey) < 2 || rawKey[0] != '"' || rawKey[len(rawKey)-1] != '"' {
+			rawKey = nil
+		}
+
 		var value json.RawMessage
 		if err = dec.Decode(&value); err != nil {
 			return
 		}
-		members = append(members, member{key, value})
+		members = append(members, member{key: key, rawKey: rawKey, value: value})
 	}
 
 	if _, err = dec.Token(); err != nil {
@@ -276,7 +319,11 @@ func renderObject(members []member, prefix string) []byte {
 			value.Write(m.value)
 		}
 
-		b.WriteString(prefix + "  " + jsonString(m.key) + ": ")
+		key := jsonString(m.key)
+		if m.rawKey != nil {
+			key = string(m.rawKey)
+		}
+		b.WriteString(prefix + "  " + key + ": ")
 		b.Write(value.Bytes())
 		if i < len(members)-1 {
 			b.WriteString(",")
