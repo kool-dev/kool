@@ -44,6 +44,10 @@ type ErrAPI struct {
 	// Issues are the findings of the kool.cloud.yml validation, with file,
 	// line and hint apart; only sent when the config was refused
 	Issues []ConfigIssue `json:"issues"`
+
+	// Ports are the ports a service listens on, sent when a tunnel to it
+	// needs one picked
+	Ports []any `json:"ports"`
 }
 
 // ConfigErrors returns the kool.cloud.yml findings that refused the deploy

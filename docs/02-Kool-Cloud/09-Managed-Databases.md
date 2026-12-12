@@ -37,6 +37,24 @@ DB_PASSWORD="{{KOOL_DATABASE_PASSWORD}}"
 
 The placeholders always have the `{{PLACEHOLDER}}` syntax. When used anywhere in your `kool.cloud.yml` configuration, they are going to be replaced by their managed values when deploying.
 
+#### Connecting to a managed database from your machine
+
+A managed database is not reachable from the internet. To use it from your machine - a database client, a migration, a one-off query - open a tunnel to it:
+
+```bash
+# the database service of an environment
+kool cloud tunnel database --domain app.example.com
+
+# or a managed database by its ID, no environment needed
+kool cloud tunnel --database 42
+```
+
+The command prints a ready-to-use URL, such as `mysql://app:****@localhost.kool.cloud:54321/app`, and keeps the tunnel open until you press Ctrl-C. The password is masked unless you pass `--show-password`; `--json` prints the connection details as one JSON object, for scripts and coding agents. `localhost.kool.cloud` points to `127.0.0.1`: the tunnel listens on your machine only.
+
+TLS works through the tunnel, but the server certificate won't match `localhost`: use `ssl-mode=REQUIRED` (MySQL) or `sslmode=require` (PostgreSQL) rather than `VERIFY_IDENTITY` / `verify-full`.
+
+The API token needs the `database` permission. For more details [check out the command documentation](/docs/commands/kool-cloud-tunnel).
+
 #### Caveats of using managed shared database
 
 - Currently, **only supports MySQL 8** deployments.

@@ -1,0 +1,810 @@
+package tunnel
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"kool-dev/kool/services/cloud/api"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const (
+	testToken    = "eyJhbGciOiJSUzI1NiJ9.kubeTokenAbc123XyZ.signatureQwErTy789"
+	testToken2   = "eyJhbGciOiJSUzI1NiJ9.kubeTokenDef456UvW.signatureAsDfGh012"
+	testPassword = "s3cr3t-Db-Pass"
+	testServer   = "https://cluster.example.com:6443"
+)
+
+// fakePanel is a fake Kool.dev Cloud API for tunnel sessions
+type fakePanel struct {
+	mu sync.Mutex
+
+	// openStatus/openBody answer the open call instead of a session
+	openStatus int
+	openBody   string
+
+	// startingRefreshes is how many refreshes still answer "starting"
+	startingRefreshes int
+	// openReady opens the session ready, with kube, right away
+	openReady bool
+	// goneAfter answers 410 once that many refreshes were answered (0: never)
+	goneAfter int
+
+	pod, token string
+	connection *api.TunnelConnection
+	target     api.TunnelTarget
+
+	opens, refreshes, deletes int
+	openBodies                []map[string]any
+}
+
+func newFakePanel() *fakePanel {
+	return &fakePanel{
+		openReady: true,
+		pod:       "pod-1",
+		token:     testToken,
+		connection: &api.TunnelConnection{
+			Scheme: "mysql", Username: "app", Password: testPassword, Database: "app",
+		},
+		target: api.TunnelTarget{Kind: "database", Name: "database", Engine: "mysql", RemotePort: 3306},
+	}
+}
+
+func (p *fakePanel) set(f func(p *fakePanel)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	f(p)
+}
+
+func (p *fakePanel) counts() (opens, refreshes, deletes int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.opens, p.refreshes, p.deletes
+}
+
+func (p *fakePanel) session(ready bool) api.TunnelSession {
+	session := api.TunnelSession{
+		ID:           "sess-1",
+		Status:       api.TunnelStatusStarting,
+		ExpiresAt:    "2030-01-01T08:00:00Z",
+		PingInterval: 30,
+		Target:       p.target,
+		Connection:   p.connection,
+	}
+
+	if ready {
+		session.Status = api.TunnelStatusReady
+		session.Kube = &api.TunnelKube{
+			Server: testServer, CA: "ca-pem", Token: p.token, TokenExpiresAt: "2030-01-01T01:00:00Z",
+			Namespace: "ns", Pod: p.pod, Port: 3306,
+		}
+	}
+
+	return session
+}
+
+func (p *fakePanel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	w.Header().Set("Content-Type", "application/json")
+
+	switch {
+	case r.Method == "POST" && r.URL.Path == "/tunnel":
+		p.opens++
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		p.openBodies = append(p.openBodies, body)
+		if p.openStatus != 0 {
+			w.WriteHeader(p.openStatus)
+			_, _ = io.WriteString(w, p.openBody)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(p.session(p.openReady))
+
+	case r.Method == "POST" && r.URL.Path == "/tunnel/sess-1/refresh":
+		p.refreshes++
+		if p.goneAfter > 0 && p.refreshes > p.goneAfter {
+			w.WriteHeader(http.StatusGone)
+			_, _ = io.WriteString(w, `{"message":"The tunnel session expired."}`)
+			return
+		}
+		ready := p.startingRefreshes <= 0
+		p.startingRefreshes--
+		_ = json.NewEncoder(w).Encode(p.session(ready))
+
+	case r.Method == "DELETE" && r.URL.Path == "/tunnel/sess-1":
+		p.deletes++
+		w.WriteHeader(http.StatusNoContent)
+
+	default:
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"Not found."}`)
+	}
+}
+
+// fakeForwarder answers each local connection with the generation of the
+// connection to the pod and the pod it reaches
+type fakeForwarder struct {
+	mu         sync.Mutex
+	targets    []Target
+	lost       chan struct{}
+	connectErr error
+	connected  chan Target
+	closed     bool
+}
+
+func newFakeForwarder() *fakeForwarder {
+	return &fakeForwarder{connected: make(chan Target, 100)}
+}
+
+func (f *fakeForwarder) Connect(_ context.Context, target Target) (<-chan struct{}, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.connectErr != nil {
+		return nil, f.connectErr
+	}
+
+	f.targets = append(f.targets, target)
+	f.lost = make(chan struct{})
+	f.connected <- target
+
+	return f.lost, nil
+}
+
+func (f *fakeForwarder) Forward(conn net.Conn) error {
+	f.mu.Lock()
+	gen, target := len(f.targets), f.targets[len(f.targets)-1]
+	f.mu.Unlock()
+
+	_, err := fmt.Fprintf(conn, "gen %d pod %s\n", gen, target.Pod)
+	return err
+}
+
+func (f *fakeForwarder) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed = true
+	return nil
+}
+
+// drop loses the current connection to the pod
+func (f *fakeForwarder) drop() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	close(f.lost)
+}
+
+func (f *fakeForwarder) connects() []Target {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Target(nil), f.targets...)
+}
+
+func (f *fakeForwarder) waitConnect(t *testing.T) Target {
+	t.Helper()
+	select {
+	case target := <-f.connected:
+		return target
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for a connection to the pod")
+	}
+	return Target{}
+}
+
+type okDialer struct {
+	mu        sync.Mutex
+	addresses []string
+}
+
+func (d *okDialer) DialContext(_ context.Context, _, address string) (net.Conn, error) {
+	d.mu.Lock()
+	d.addresses = append(d.addresses, address)
+	d.mu.Unlock()
+
+	client, server := net.Pipe()
+	_ = server.Close()
+	return client, nil
+}
+
+type failDialer struct{}
+
+func (failDialer) DialContext(context.Context, string, string) (net.Conn, error) {
+	return nil, errors.New("i/o timeout")
+}
+
+func resolvesLoopback(context.Context, string) ([]string, error) {
+	return []string{"127.0.0.1"}, nil
+}
+
+// syncBuffer is a buffer safe to read while the tunnel writes to it
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *syncBuffer) waitFor(t *testing.T, s string) string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if out := b.String(); strings.Contains(out, s) {
+			return out
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %q; got %q", s, b.String())
+	return ""
+}
+
+// harness runs a tunnel against a fake panel and a fake forwarder
+type harness struct {
+	panel     *fakePanel
+	forwarder *fakeForwarder
+	dialer    *okDialer
+	out, err  *syncBuffer
+	options   Options
+
+	cancel context.CancelFunc
+	done   chan error
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+
+	h := &harness{
+		panel:     newFakePanel(),
+		forwarder: newFakeForwarder(),
+		dialer:    &okDialer{},
+		out:       &syncBuffer{},
+		err:       &syncBuffer{},
+	}
+
+	server := httptest.NewServer(h.panel)
+	t.Cleanup(server.Close)
+
+	api.SetBaseURL(server.URL)
+	t.Cleanup(func() { api.SetBaseURL("https://kool.dev/api") })
+	t.Setenv("KOOL_API_TOKEN", "api-token")
+	t.Setenv("KOOL_VERBOSE", "")
+
+	h.options = Options{
+		Request:        api.TunnelOpenRequest{Domain: "app.example.com", Service: "database"},
+		API:            api.NewTunnels(),
+		Forwarder:      h.forwarder,
+		Dialer:         h.dialer,
+		Resolve:        resolvesLoopback,
+		PollInterval:   5 * time.Millisecond,
+		PingInterval:   time.Hour,
+		ReconnectDelay: 5 * time.Millisecond,
+		ForwardWait:    5 * time.Second,
+	}
+
+	return h
+}
+
+func (h *harness) start() {
+	h.options.Out, h.options.Err = h.out, h.err
+
+	var ctx context.Context
+	ctx, h.cancel = context.WithCancel(context.Background())
+	h.done = make(chan error, 1)
+
+	go func() { h.done <- Run(ctx, h.options) }()
+}
+
+func (h *harness) wait(t *testing.T) error {
+	t.Helper()
+	select {
+	case err := <-h.done:
+		return err
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for the tunnel to end")
+	}
+	return nil
+}
+
+// stop is Ctrl-C
+func (h *harness) stop(t *testing.T) error {
+	t.Helper()
+	h.cancel()
+	return h.wait(t)
+}
+
+var portRe = regexp.MustCompile(`(?:localhost\.kool\.cloud|127\.0\.0\.1):(\d+)`)
+
+func localPort(t *testing.T, out string) int {
+	t.Helper()
+	m := portRe.FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("no local address in %q", out)
+	}
+	port, _ := strconv.Atoi(m[1])
+	return port
+}
+
+// roundTrip connects to the local port and reads the forwarder's answer
+func roundTrip(t *testing.T, port int) string {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 2*time.Second)
+	if err != nil {
+		t.Fatalf("can't connect to the tunnel: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		t.Fatalf("no answer through the tunnel: %v", err)
+	}
+	return strings.TrimSpace(line)
+}
+
+func TestRunPollsStartingSessionUntilReady(t *testing.T) {
+	h := newHarness(t)
+	h.panel.openReady = false
+	h.panel.startingRefreshes = 2
+	h.start()
+
+	out := h.out.waitFor(t, "Ctrl-C closes it.")
+	_, refreshes, _ := h.panel.counts()
+	if refreshes != 3 {
+		t.Errorf("expected 3 refreshes (2 starting, then ready), got %d", refreshes)
+	}
+
+	target := h.forwarder.connects()[0]
+	if target.Server != testServer || target.Token != testToken || target.Namespace != "ns" || target.Pod != "pod-1" || target.Port != 3306 || target.CA != "ca-pem" {
+		t.Errorf("unexpected target: %+v", target)
+	}
+
+	if !strings.Contains(h.err.String(), "Waiting for the target to be ready") {
+		t.Errorf("expected a waiting note, got %q", h.err.String())
+	}
+
+	if answer := roundTrip(t, localPort(t, out)); answer != "gen 1 pod pod-1" {
+		t.Errorf("unexpected answer through the tunnel: %q", answer)
+	}
+
+	if err := h.stop(t); err != nil {
+		t.Errorf("Ctrl-C must end without error, got %v", err)
+	}
+}
+
+func TestRunStartTimeout(t *testing.T) {
+	h := newHarness(t)
+	h.panel.openReady = false
+	h.panel.startingRefreshes = 1 << 30
+	h.options.StartTimeout = 50 * time.Millisecond
+	h.start()
+
+	err := h.wait(t)
+	if err == nil || !strings.Contains(err.Error(), "not ready after") {
+		t.Errorf("expected a start timeout error, got %v", err)
+	}
+
+	if _, _, deletes := h.panel.counts(); deletes != 1 {
+		t.Errorf("expected the session to be closed, got %d deletes", deletes)
+	}
+}
+
+func TestRunCtrlCClosesSession(t *testing.T) {
+	h := newHarness(t)
+	h.start()
+	h.out.waitFor(t, "Ctrl-C closes it.")
+
+	if err := h.stop(t); err != nil {
+		t.Errorf("expected no error on Ctrl-C, got %v", err)
+	}
+
+	if _, _, deletes := h.panel.counts(); deletes != 1 {
+		t.Errorf("expected one DELETE on Ctrl-C, got %d", deletes)
+	}
+
+	if !h.forwarder.closed {
+		t.Error("expected the forwarder to be closed")
+	}
+}
+
+func TestRunReconnectKeepsLocalPort(t *testing.T) {
+	h := newHarness(t)
+	h.options.JSON = true
+	h.start()
+
+	out := h.out.waitFor(t, "\n")
+	port := localPort(t, out)
+	h.forwarder.waitConnect(t)
+
+	if answer := roundTrip(t, port); answer != "gen 1 pod pod-1" {
+		t.Fatalf("unexpected answer: %q", answer)
+	}
+
+	// the pod is replaced, with a new token: the connection drops
+	h.panel.set(func(p *fakePanel) { p.pod, p.token = "pod-2", testToken2 })
+	h.forwarder.drop()
+
+	target := h.forwarder.waitConnect(t)
+	if target.Pod != "pod-2" || target.Token != testToken2 {
+		t.Errorf("expected the reconnection to use the refreshed pod and token, got %+v", target)
+	}
+
+	if answer := roundTrip(t, port); answer != "gen 2 pod pod-2" {
+		t.Errorf("expected the same local port to reach the new connection, got %q", answer)
+	}
+
+	h.err.waitFor(t, "Reconnected.")
+
+	if err := h.stop(t); err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestRunPingPicksUpNewPod(t *testing.T) {
+	h := newHarness(t)
+	h.options.PingInterval = 10 * time.Millisecond
+	h.start()
+	h.out.waitFor(t, "Ctrl-C closes it.")
+	h.forwarder.waitConnect(t)
+
+	// a new token alone is kept for the next connection
+	h.panel.set(func(p *fakePanel) { p.token = testToken2 })
+	_, before, _ := h.panel.counts()
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if _, refreshes, _ := h.panel.counts(); refreshes > before+2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("expected the session to be pinged")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := len(h.forwarder.connects()); n != 1 {
+		t.Errorf("a new token alone must not reconnect, got %d connects", n)
+	}
+
+	// a new pod is reconnected to
+	h.panel.set(func(p *fakePanel) { p.pod = "pod-2" })
+	if target := h.forwarder.waitConnect(t); target.Pod != "pod-2" || target.Token != testToken2 {
+		t.Errorf("unexpected target after the pod changed: %+v", target)
+	}
+
+	if err := h.stop(t); err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestRunSessionGone(t *testing.T) {
+	h := newHarness(t)
+	h.options.PingInterval = 10 * time.Millisecond
+	h.panel.goneAfter = 1
+	h.start()
+
+	err := h.wait(t)
+	if err == nil || !strings.Contains(err.Error(), "The tunnel session expired.") || !errors.Is(err, ErrSessionEnded) {
+		t.Errorf("expected the session end reason, got %v", err)
+	}
+
+	if _, _, deletes := h.panel.counts(); deletes != 0 {
+		t.Errorf("an ended session needs no DELETE, got %d", deletes)
+	}
+}
+
+func TestRunUnreachableClusterAPI(t *testing.T) {
+	h := newHarness(t)
+	h.options.Dialer = failDialer{}
+	h.start()
+
+	err := h.wait(t)
+	expected := "Can't reach the cluster API at cluster.example.com:6443 from this network. Some networks block port 6443."
+	if err == nil || err.Error() != expected {
+		t.Errorf("expected %q, got %v", expected, err)
+	}
+
+	if _, _, deletes := h.panel.counts(); deletes != 1 {
+		t.Errorf("expected the session to be closed, got %d deletes", deletes)
+	}
+
+	if n := len(h.forwarder.connects()); n != 0 {
+		t.Errorf("expected no connection attempt, got %d", n)
+	}
+}
+
+func TestRunProbesClusterAPIAddress(t *testing.T) {
+	h := newHarness(t)
+	h.start()
+	h.out.waitFor(t, "Ctrl-C closes it.")
+	_ = h.stop(t)
+
+	if strings.Join(h.dialer.addresses, ",") != "cluster.example.com:6443" {
+		t.Errorf("expected the probe to dial the cluster API, got %v", h.dialer.addresses)
+	}
+}
+
+func TestRunMasksPassword(t *testing.T) {
+	h := newHarness(t)
+	h.start()
+	out := h.out.waitFor(t, "Ctrl-C closes it.")
+	_ = h.stop(t)
+
+	port := localPort(t, out)
+	if !strings.Contains(out, fmt.Sprintf("mysql://app:****@localhost.kool.cloud:%d/app", port)) {
+		t.Errorf("expected the masked URL, got %q", out)
+	}
+
+	if strings.Contains(out+h.err.String(), testPassword) {
+		t.Errorf("the password must be masked, got %q", out)
+	}
+
+	if !strings.Contains(out, "ssl-mode=REQUIRED") || !strings.Contains(out, "--show-password") {
+		t.Errorf("expected the TLS hint and the --show-password note, got %q", out)
+	}
+}
+
+func TestRunShowsPassword(t *testing.T) {
+	h := newHarness(t)
+	h.options.ShowPassword = true
+	h.start()
+	out := h.out.waitFor(t, "Ctrl-C closes it.")
+	_ = h.stop(t)
+
+	if !strings.Contains(out, fmt.Sprintf("mysql://app:%s@localhost.kool.cloud:%d/app", testPassword, localPort(t, out))) {
+		t.Errorf("expected the URL with the password, got %q", out)
+	}
+}
+
+func TestRunPostgresAndRedisURLs(t *testing.T) {
+	h := newHarness(t)
+	h.panel.connection = &api.TunnelConnection{Scheme: "postgres", Username: "app", Password: testPassword, Database: "app"}
+	h.panel.target.Engine = "postgres"
+	h.start()
+	out := h.out.waitFor(t, "Ctrl-C closes it.")
+	_ = h.stop(t)
+
+	if !strings.Contains(out, "postgres://app:****@localhost.kool.cloud:") || !strings.Contains(out, "sslmode=require") {
+		t.Errorf("expected the postgres URL and TLS hint, got %q", out)
+	}
+
+	if got := connectionURL(&api.TunnelConnection{Scheme: "redis", Password: "p@ss/word"}, Host, 6390, true); got != "redis://:p%40ss%2Fword@localhost.kool.cloud:6390" {
+		t.Errorf("unexpected redis URL: %q", got)
+	}
+
+	if got := connectionURL(&api.TunnelConnection{Scheme: "redis", Password: "x"}, Host, 6390, false); got != "redis://:****@localhost.kool.cloud:6390" {
+		t.Errorf("unexpected masked redis URL: %q", got)
+	}
+}
+
+func TestRunServiceWithoutConnection(t *testing.T) {
+	h := newHarness(t)
+	h.panel.connection = nil
+	h.panel.target = api.TunnelTarget{Kind: "service", Name: "app", RemotePort: 80}
+	h.start()
+	out := h.out.waitFor(t, "Ctrl-C closes it.")
+	_ = h.stop(t)
+
+	if !strings.Contains(out, fmt.Sprintf("    localhost.kool.cloud:%d\n", localPort(t, out))) || strings.Contains(out, "TLS") {
+		t.Errorf("expected host:port alone, got %q", out)
+	}
+}
+
+func TestRunFallsBackToLoopback(t *testing.T) {
+	for name, resolve := range map[string]Resolver{
+		"unresolved": func(context.Context, string) ([]string, error) { return nil, errors.New("no such host") },
+		"elsewhere":  func(context.Context, string) ([]string, error) { return []string{"10.1.2.3"}, nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.options.Resolve = resolve
+			h.start()
+			out := h.out.waitFor(t, "Ctrl-C closes it.")
+			_ = h.stop(t)
+
+			if !strings.Contains(out, fmt.Sprintf("@127.0.0.1:%d/app", localPort(t, out))) {
+				t.Errorf("expected 127.0.0.1 in the URL, got %q", out)
+			}
+
+			if !strings.Contains(out, "Note: localhost.kool.cloud doesn't resolve to 127.0.0.1") {
+				t.Errorf("expected a one-line note, got %q", out)
+			}
+		})
+	}
+}
+
+func TestRunJSON(t *testing.T) {
+	for _, show := range []bool{false, true} {
+		t.Run(fmt.Sprintf("show-password=%v", show), func(t *testing.T) {
+			h := newHarness(t)
+			h.options.JSON = true
+			h.options.ShowPassword = show
+			h.start()
+			h.err.waitFor(t, "Ctrl-C closes it.")
+			_ = h.stop(t)
+
+			out := h.out.String()
+			if strings.Count(out, "\n") != 1 || !strings.HasSuffix(out, "}\n") {
+				t.Fatalf("expected one JSON object on stdout, got %q", out)
+			}
+
+			var info map[string]any
+			if err := json.Unmarshal([]byte(out), &info); err != nil {
+				t.Fatalf("bad JSON %q: %v", out, err)
+			}
+
+			port := int(info["port"].(float64))
+			for key, expected := range map[string]any{
+				"session_id":    "sess-1",
+				"host":          "localhost.kool.cloud",
+				"local_address": fmt.Sprintf("127.0.0.1:%d", port),
+				"scheme":        "mysql",
+				"username":      "app",
+				"database":      "app",
+				"engine":        "mysql",
+				"expires_at":    "2030-01-01T08:00:00Z",
+			} {
+				if info[key] != expected {
+					t.Errorf("expected %s=%v, got %v", key, expected, info[key])
+				}
+			}
+
+			target, _ := info["target"].(map[string]any)
+			if target["kind"] != "database" || target["name"] != "database" || target["remote_port"] != float64(3306) {
+				t.Errorf("unexpected target: %v", info["target"])
+			}
+
+			password, hasPassword := info["password"]
+			url, _ := info["url"].(string)
+			if show {
+				if password != testPassword || url != fmt.Sprintf("mysql://app:%s@localhost.kool.cloud:%d/app", testPassword, port) {
+					t.Errorf("expected the password with --show-password, got %v / %q", password, url)
+				}
+			} else {
+				if hasPassword || strings.Contains(out, testPassword) || url != fmt.Sprintf("mysql://app:****@localhost.kool.cloud:%d/app", port) {
+					t.Errorf("expected no password without --show-password, got %q", out)
+				}
+			}
+
+			if !strings.Contains(h.err.String(), "ssl-mode=REQUIRED") {
+				t.Errorf("expected the notes on stderr, got %q", h.err.String())
+			}
+		})
+	}
+}
+
+func TestRunTokenNeverInErrors(t *testing.T) {
+	h := newHarness(t)
+	h.forwarder.connectErr = fmt.Errorf("can't connect to the pod: 401 Unauthorized (Authorization: Bearer %s; token=%s)", testToken, testToken)
+	h.start()
+
+	err := h.wait(t)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+
+	for _, output := range []string{err.Error(), h.err.String(), h.out.String()} {
+		if strings.Contains(output, testToken) || strings.Contains(output, "kubeTokenAbc123XyZ") {
+			t.Errorf("the cluster token leaked: %q", output)
+		}
+	}
+
+	if !strings.Contains(err.Error(), "401 Unauthorized") {
+		t.Errorf("expected the rest of the error to be kept, got %q", err.Error())
+	}
+
+	if _, _, deletes := h.panel.counts(); deletes != 1 {
+		t.Errorf("expected the session to be closed, got %d deletes", deletes)
+	}
+}
+
+func TestRunAPIErrors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status   int
+		body     string
+		database bool
+		expected []string
+	}{
+		"exec permission":     {403, `{"message":"This action is unauthorized."}`, false, []string{"This action is unauthorized.", "'exec' permission"}},
+		"database permission": {403, `{"message":"This action is unauthorized."}`, true, []string{"'database' permission"}},
+		"ports":               {422, `{"message":"The service has several ports.","ports":[80,9000]}`, false, []string{"The service has several ports.", "80, 9000", "--port 80"}},
+		"limit":               {429, `{"message":"Your team has 10 open tunnels."}`, false, []string{"Your team has 10 open tunnels.", "Close another tunnel"}},
+		"not found":           {404, `{"message":"Environment not found."}`, false, []string{"Environment not found."}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.panel.openStatus, h.panel.openBody = tc.status, tc.body
+			if tc.database {
+				h.options.Request = api.TunnelOpenRequest{DatabaseID: 7}
+			}
+			h.start()
+
+			err := h.wait(t)
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			for _, expected := range tc.expected {
+				if !strings.Contains(err.Error(), expected) {
+					t.Errorf("expected %q in %q", expected, err.Error())
+				}
+			}
+
+			if _, _, deletes := h.panel.counts(); deletes != 0 {
+				t.Errorf("no session, no DELETE; got %d", deletes)
+			}
+		})
+	}
+}
+
+func TestRunLocalPortInUse(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = busy.Close() }()
+
+	h := newHarness(t)
+	h.options.LocalPort = busy.Addr().(*net.TCPAddr).Port
+	h.start()
+
+	if err := h.wait(t); err == nil || !strings.Contains(err.Error(), "can't listen on 127.0.0.1") {
+		t.Errorf("expected a listen error, got %v", err)
+	}
+
+	if opens, _, _ := h.panel.counts(); opens != 0 {
+		t.Errorf("no session must be opened when the port is taken, got %d", opens)
+	}
+}
+
+func TestRunListensOnRequestedLocalPort(t *testing.T) {
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := free.Addr().(*net.TCPAddr).Port
+	_ = free.Close()
+
+	h := newHarness(t)
+	h.options.LocalPort = port
+	h.start()
+	out := h.out.waitFor(t, "Ctrl-C closes it.")
+
+	if got := localPort(t, out); got != port {
+		t.Errorf("expected local port %d, got %d", port, got)
+	}
+
+	_ = h.stop(t)
+}
+
+func TestRunSendsRequest(t *testing.T) {
+	h := newHarness(t)
+	h.options.Request = api.TunnelOpenRequest{Domain: "app.example.com", Service: "app", Port: 8080, Cluster: "c1"}
+	h.start()
+	h.out.waitFor(t, "Ctrl-C closes it.")
+	_ = h.stop(t)
+
+	body := h.panel.openBodies[0]
+	if body["domain"] != "app.example.com" || body["service"] != "app" || body["port"] != float64(8080) || body["cluster"] != "c1" {
+		t.Errorf("unexpected open request: %v", body)
+	}
+}

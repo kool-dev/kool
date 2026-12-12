@@ -40,6 +40,7 @@ func AddKoolCloud(root *cobra.Command) {
 	cloudCmd.AddCommand(NewDeployDestroyCommand(NewKoolDeployDestroy()))
 	cloudCmd.AddCommand(NewDeployLogsCommand(NewKoolDeployLogs()))
 	cloudCmd.AddCommand(NewSetupCommand(NewKoolCloudSetup()))
+	cloudCmd.AddCommand(NewCloudTunnelCommand(NewKoolCloudTunnel()))
 
 	root.AddCommand(cloudCmd)
 }
@@ -76,7 +77,7 @@ Prefer it over the --token flag, whose value shows up in the process list (ps) a
 
 			// if no domain is set, we try to get it from the environment
 			if cloud.flags.DeployDomain == "" && cloud.env.Get("KOOL_DEPLOY_DOMAIN") == "" {
-				if requiredFlags {
+				if requiredFlags && !tunnelSkipsDomain(cmd) {
 					err = fmt.Errorf("missing deploy domain - please set it via --domain or KOOL_DEPLOY_DOMAIN environment variable")
 					return
 				}
