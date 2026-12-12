@@ -44,6 +44,9 @@ type Target struct {
 	// when set, global paths and markers under ConfigDir move with it
 	ConfigDir string
 	ConfigEnv string
+
+	// MCP is how the agent registers the Kool MCP server
+	MCP MCPConfig
 }
 
 // GlobalPath resolves a global path of the target to the directory it is
@@ -77,6 +80,19 @@ func (t Target) GlobalPath(home, rel string, getenv func(string) string) (base, 
 //     instructions, agent skills, and the CLI's ~/.copilot directory,
 //     relocated by $COPILOT_HOME)
 //   - Any agent that reads AGENTS.md and .agents/skills: https://agents.md
+//
+// The Kool MCP server is registered by URL only: each agent signs in with
+// OAuth itself, so no token is ever written. MCP config locations:
+//   - Claude Code: https://code.claude.com/docs/en/mcp (project .mcp.json,
+//     "type": "http" required; user scope lives in ~/.claude.json, which
+//     kool never edits: it prints the claude mcp add command)
+//   - Cursor: https://cursor.com/docs/context/mcp (.cursor/mcp.json and
+//     ~/.cursor/mcp.json, a remote server is a url without a type)
+//   - Codex: https://developers.openai.com/codex/mcp (TOML, project config
+//     only in trusted projects: kool prints codex mcp add)
+//   - GitHub Copilot CLI: https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers
+//     (project .mcp.json, read first, or .github/mcp.json; "type": "http",
+//     tools default to all; the user config is written by copilot mcp add)
 var Targets = []Target{
 	{
 		ID:              "claude",
@@ -87,6 +103,14 @@ var Targets = []Target{
 		GlobalRulesFile: ".claude/CLAUDE.md",
 		Detect:          []string{".claude", "CLAUDE.md"},
 		GlobalDetect:    []string{".claude"},
+		MCP: MCPConfig{
+			File:          ".mcp.json",
+			ServersKey:    "mcpServers",
+			Type:          "http",
+			Command:       "claude mcp add --transport http kool %s",
+			GlobalCommand: "claude mcp add --transport http --scope user kool %s",
+			SignIn:        "run /mcp in Claude Code (approve the project's kool server if it asks), choose Authenticate for kool and sign in to kool.dev",
+		},
 	},
 	{
 		ID:              "cursor",
@@ -98,6 +122,12 @@ var Targets = []Target{
 		GlobalRulesNote: "Cursor keeps user rules in its settings, not in a file: only the skills were installed",
 		Detect:          []string{".cursor", ".cursorrules"},
 		GlobalDetect:    []string{".cursor"},
+		MCP: MCPConfig{
+			File:       ".cursor/mcp.json",
+			GlobalFile: ".cursor/mcp.json",
+			ServersKey: "mcpServers",
+			SignIn:     "sign in to kool from Cursor's MCP settings",
+		},
 	},
 	{
 		ID:              "codex",
@@ -110,6 +140,11 @@ var Targets = []Target{
 		GlobalDetect:    []string{".codex"},
 		ConfigDir:       ".codex",
 		ConfigEnv:       "CODEX_HOME",
+		MCP: MCPConfig{
+			Command:       "codex mcp add kool --url %s",
+			GlobalCommand: "codex mcp add kool --url %s",
+			SignIn:        "the command adds it to your user config; then run 'codex mcp login kool' and sign in to kool.dev",
+		},
 	},
 	{
 		ID:              "copilot",
@@ -122,6 +157,15 @@ var Targets = []Target{
 		GlobalDetect:    []string{".copilot"},
 		ConfigDir:       ".copilot",
 		ConfigEnv:       "COPILOT_HOME",
+		MCP: MCPConfig{
+			File:          ".github/mcp.json",
+			SharedFile:    ".mcp.json",
+			ServersKey:    "mcpServers",
+			Type:          "http",
+			Command:       "copilot mcp add --transport http kool %s",
+			GlobalCommand: "copilot mcp add --transport http kool %s",
+			SignIn:        "sign in to kool.dev if the Copilot CLI asks; https://kool.dev/docs/mcp has the API token option for agents that can't",
+		},
 	},
 	{
 		ID:              "agents",

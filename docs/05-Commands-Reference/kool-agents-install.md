@@ -29,6 +29,19 @@ Where each agent's files go, in the project (with --global, under your home dire
 
 Claude Code and Cursor also offer each skill as a slash command (/kool-cloud-deploy).
 
+It also registers the Kool MCP server (https://kool.dev/mcp, streamable HTTP).
+Only its URL is written: your agent signs you in to kool.dev with OAuth, and no
+token is stored. Other servers and keys in the file are kept, in order (the file
+is re-indented with 2 spaces); a file that is not plain JSON, is a symbolic link,
+or has a "kool" server with another URL, is left alone and kool prints what to
+do instead. --no-mcp skips this.
+
+- claude: .mcp.json (--global: prints 'claude mcp add --transport http --scope user kool https://kool.dev/mcp')
+- cursor: .cursor/mcp.json (--global: ~/.cursor/mcp.json)
+- codex: prints 'codex mcp add kool --url https://kool.dev/mcp' (Codex keeps it in its TOML config)
+- copilot: .mcp.json when the project has one (the Copilot CLI reads it first), else .github/mcp.json (--global: prints 'copilot mcp add --transport http kool https://kool.dev/mcp')
+- agents: prints the server URL to add in your agent's MCP settings
+
 Without --agent or --all, kool asks which agents to set up in a terminal,
 pre-selecting the ones it finds (.claude, .cursor, .codex, AGENTS.md...);
 --yes takes the ones it finds without asking. Without a terminal it never asks:
@@ -55,6 +68,7 @@ kool agents install --yes --output json
       --dry-run         Show which files would be written, and write nothing
       --global          Install for your user (under your home directory) instead of this project
   -h, --help            help for install
+      --no-mcp          Don't register the Kool MCP server
   -y, --yes             Without --agent or --all, install for the agents found here without asking
 ```
 

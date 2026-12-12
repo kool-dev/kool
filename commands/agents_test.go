@@ -227,3 +227,119 @@ func TestAgentsInstallHelpNamesTheSkills(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentsInstallRegistersMCPServer(t *testing.T) {
+	install, _, _, root := fakeKoolAgentsInstall(t)
+
+	if err := runAgentsInstall(install, "--agent", "claude,codex"); err != nil {
+		t.Fatal(err)
+	}
+
+	content, err := os.ReadFile(filepath.Join(root, ".mcp.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(content), `"url": "https://kool.dev/mcp"`) || !strings.Contains(string(content), `"type": "http"`) {
+		t.Errorf("unexpected .mcp.json:\n%s", content)
+	}
+
+	out := strings.Join(install.shell.(*shell.FakeShell).OutLines, "\n")
+	for _, want := range []string{
+		"created      .mcp.json (MCP server kool)",
+		"run: codex mcp add kool --url https://kool.dev/mcp",
+		"codex mcp login kool",
+		"/mcp",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output should contain %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestAgentsInstallNoMCP(t *testing.T) {
+	install, _, _, root := fakeKoolAgentsInstall(t)
+	install.shell.(*shell.FakeShell).MockIsJSONOutput = true
+
+	if err := runAgentsInstall(install, "--agent", "claude", "--no-mcp"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(filepath.Join(root, ".mcp.json")); err == nil {
+		t.Error("--no-mcp wrote .mcp.json")
+	}
+
+	var out map[string]any
+	if err := json.Unmarshal([]byte(install.shell.(*shell.FakeShell).OutLines[0]), &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := out["agents"].([]any)[0].(map[string]any)["mcp"]; ok {
+		t.Errorf("--no-mcp output should have no mcp entry: %v", out)
+	}
+}
+
+func TestAgentsInstallMCPJSONDryRunGlobal(t *testing.T) {
+	install, _, _, root := fakeKoolAgentsInstall(t)
+	install.shell.(*shell.FakeShell).MockIsJSONOutput = true
+
+	if err := runAgentsInstall(install, "--agent", "claude,cursor", "--global", "--dry-run"); err != nil {
+		t.Fatal(err)
+	}
+
+	var out agentsInstallOutputJSON
+	if err := json.Unmarshal([]byte(install.shell.(*shell.FakeShell).OutLines[0]), &out); err != nil {
+		t.Fatal(err)
+	}
+
+	claude, cursor := out.Agents[0].MCP, out.Agents[1].MCP
+	if claude == nil || claude.Action != agents.ActionManual || claude.Command != "claude mcp add --transport http --scope user kool https://kool.dev/mcp" {
+		t.Errorf("unexpected claude MCP result: %+v", claude)
+	}
+	if cursor == nil || cursor.Action != agents.ActionCreate || cursor.Path != filepath.Join(root, "home", ".cursor", "mcp.json") {
+		t.Errorf("unexpected cursor MCP result: %+v", cursor)
+	}
+	if _, err := os.Stat(filepath.Join(root, "home")); err == nil {
+		t.Error("dry run wrote files")
+	}
+}
+
+func TestAgentsInstallSkippedMCPPrintsCommand(t *testing.T) {
+	install, _, _, root := fakeKoolAgentsInstall(t)
+	existing := "{\n  // mine\n}\n"
+	if err := os.WriteFile(filepath.Join(root, ".mcp.json"), []byte(existing), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runAgentsInstall(install, "--agent", "claude"); err != nil {
+		t.Fatal(err)
+	}
+
+	out := strings.Join(install.shell.(*shell.FakeShell).OutLines, "\n")
+	if !strings.Contains(out, "skipped") || !strings.Contains(out, "run: claude mcp add --transport http kool https://kool.dev/mcp") || !strings.Contains(out, "sign in:") {
+		t.Errorf("unexpected output:\n%s", out)
+	}
+	if content, _ := os.ReadFile(filepath.Join(root, ".mcp.json")); string(content) != existing {
+		t.Errorf(".mcp.json was changed:\n%s", content)
+	}
+}
+
+func TestMCPServerURL(t *testing.T) {
+	env := environment.NewFakeEnvStorage()
+	if got := mcpServerURL(env); got != "https://kool.dev/mcp" {
+		t.Errorf("default: %s", got)
+	}
+
+	env.Set("KOOL_API_URL", "https://staging.example.com/api")
+	if got := mcpServerURL(env); got != "https://staging.example.com/mcp" {
+		t.Errorf("from KOOL_API_URL: %s", got)
+	}
+
+	env.Set("KOOL_AGENTS_URL", "http://localhost:8080/")
+	if got := mcpServerURL(env); got != "http://localhost:8080/mcp" {
+		t.Errorf("from KOOL_AGENTS_URL: %s", got)
+	}
+
+	env.Set("KOOL_AGENTS_URL", "http://localhost:8080/sub?x=1")
+	if got := mcpServerURL(env); got != "http://localhost:8080/sub/mcp" {
+		t.Errorf("with a path and a query: %s", got)
+	}
+}

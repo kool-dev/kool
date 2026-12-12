@@ -10,6 +10,7 @@ import (
 	"kool-dev/kool/services/agents"
 	"kool-dev/kool/services/cloud/api"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 
@@ -25,6 +26,7 @@ type KoolAgentsInstallFlags struct {
 	Yes    bool
 	DryRun bool
 	Global bool
+	NoMCP  bool
 }
 
 // agentsPrompter asks which agents to install for
@@ -121,6 +123,19 @@ Where each agent's files go, in the project (with --global, under your home dire
 
 Claude Code and Cursor also offer each skill as a slash command (/kool-cloud-deploy).
 
+It also registers the Kool MCP server (https://kool.dev/mcp, streamable HTTP).
+Only its URL is written: your agent signs you in to kool.dev with OAuth, and no
+token is stored. Other servers and keys in the file are kept, in order (the file
+is re-indented with 2 spaces); a file that is not plain JSON, is a symbolic link,
+or has a "kool" server with another URL, is left alone and kool prints what to
+do instead. --no-mcp skips this.
+
+- claude: .mcp.json (--global: prints 'claude mcp add --transport http --scope user kool https://kool.dev/mcp')
+- cursor: .cursor/mcp.json (--global: ~/.cursor/mcp.json)
+- codex: prints 'codex mcp add kool --url https://kool.dev/mcp' (Codex keeps it in its TOML config)
+- copilot: .mcp.json when the project has one (the Copilot CLI reads it first), else .github/mcp.json (--global: prints 'copilot mcp add --transport http kool https://kool.dev/mcp')
+- agents: prints the server URL to add in your agent's MCP settings
+
 Without --agent or --all, kool asks which agents to set up in a terminal,
 pre-selecting the ones it finds (.claude, .cursor, .codex, AGENTS.md...);
 --yes takes the ones it finds without asking. Without a terminal it never asks:
@@ -140,6 +155,7 @@ kool agents install --yes --output json`,
 	cmd.Flags().BoolVarP(&install.Flags.Yes, "yes", "y", false, "Without --agent or --all, install for the agents found here without asking")
 	cmd.Flags().BoolVar(&install.Flags.DryRun, "dry-run", false, "Show which files would be written, and write nothing")
 	cmd.Flags().BoolVar(&install.Flags.Global, "global", false, "Install for your user (under your home directory) instead of this project")
+	cmd.Flags().BoolVar(&install.Flags.NoMCP, "no-mcp", false, "Don't register the Kool MCP server")
 
 	return
 }
@@ -177,6 +193,9 @@ func (a *KoolAgentsInstall) Execute(args []string) (err error) {
 		Global: a.Flags.Global,
 		Getenv: a.env.Get,
 		DryRun: a.Flags.DryRun,
+	}
+	if !a.Flags.NoMCP {
+		installer.MCPURL = mcpServerURL(a.env)
 	}
 
 	if results, err = installer.Install(bundle, targets); err != nil {
@@ -320,6 +339,7 @@ func (a *KoolAgentsInstall) printText(bundle *agents.Bundle, results []agents.Re
 		for _, file := range result.Files {
 			a.Shell().Println(fmt.Sprintf("  %-12s %s", verbs[file.Action], file.Path))
 		}
+		a.printMCP(result.MCP, verbs)
 		for _, note := range result.Notes {
 			a.Shell().Println("  note: " + note)
 		}
@@ -331,6 +351,34 @@ func (a *KoolAgentsInstall) printText(bundle *agents.Bundle, results []agents.Re
 	}
 
 	a.Shell().Success(fmt.Sprintf("Kool skills %s installed. Ask your agent to deploy with the kool-cloud-deploy skill.", bundle.Index.Version))
+}
+
+// printMCP shows an agent's MCP registration: the file written, or the
+// command to run instead
+func (a *KoolAgentsInstall) printMCP(mcp *agents.MCPResult, verbs map[string]string) {
+	if mcp == nil {
+		return
+	}
+
+	switch mcp.Action {
+	case agents.ActionManual:
+		if mcp.Command != "" {
+			a.Shell().Println(fmt.Sprintf("  %-12s run: %s", "mcp", mcp.Command))
+		} else {
+			a.Shell().Println(fmt.Sprintf("  %-12s %s", "mcp", mcp.Reason))
+		}
+	case agents.ActionSkipped:
+		a.Shell().Println(fmt.Sprintf("  %-12s %s", "skipped", mcp.Reason))
+		if mcp.Command != "" {
+			a.Shell().Println(fmt.Sprintf("  %-12s run: %s", "", mcp.Command))
+		}
+	default:
+		a.Shell().Println(fmt.Sprintf("  %-12s %s (MCP server %s)", verbs[mcp.Action], mcp.Path, mcp.Server))
+	}
+
+	if mcp.SignIn != "" {
+		a.Shell().Println("  sign in:     " + mcp.SignIn)
+	}
 }
 
 // agentsBaseURL is where skills.json is served: KOOL_AGENTS_URL, else the
@@ -345,6 +393,16 @@ func agentsBaseURL(env environment.EnvStorage) string {
 	}
 
 	return agents.DefaultBaseURL
+}
+
+// mcpServerURL is the Kool MCP server on the same site as skills.json
+func mcpServerURL(env environment.EnvStorage) string {
+	base := agentsBaseURL(env)
+	if u, err := url.Parse(base); err == nil && u.Scheme != "" && u.Host != "" {
+		u.RawQuery, u.Fragment = "", ""
+		return u.JoinPath("mcp").String()
+	}
+	return strings.TrimRight(base, "/") + "/mcp"
 }
 
 func newAgentsFetcher(env environment.EnvStorage) agentsFetcher {
