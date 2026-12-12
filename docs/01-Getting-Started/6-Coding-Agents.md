@@ -1,10 +1,11 @@
 # Coding Agents
 
-Kool ships two agent skills and a short set of rules, so a coding agent (Claude Code, Cursor, OpenAI Codex, GitHub Copilot, or any agent that reads `AGENTS.md`) knows how to use **kool** and deploy to Kool Cloud without guessing:
+Kool ships two agent skills, a short set of rules and a remote MCP server, so a coding agent (Claude Code, Cursor, OpenAI Codex, GitHub Copilot, or any agent that reads `AGENTS.md`) knows how to use **kool** and deploy to Kool Cloud without guessing:
 
 - **`kool-cloud-deploy`**: how to write `kool.cloud.yml`, a production `Dockerfile` and a `.dockerignore`, deploy headless with `kool cloud deploy`, read a failure and verify the app. It has one reference per stack (Laravel, Laravel Octane, static HTML, Vite/React SPA, Next.js, Node APIs).
 - **`kool-cli`**: local Docker work with `kool start`, `kool exec`, `kool logs` and `kool run`, plus the `kool cloud` commands (deploy, logs, exec, destroy), with what to do for each deploy error code.
 - **The Kool rules**: a short section, meant for `AGENTS.md`, `CLAUDE.md` and the like, with the rules an agent should follow on every task.
+- **The Kool MCP server** at `https://kool.dev/mcp`: your agent lists your environments, explains a failed deploy, reads deploy logs and re-deploys a past deploy, in the team you approve. See [Connect your agent with MCP](https://kool.dev/docs/mcp).
 
 ## Install them with `kool agents install`
 
@@ -37,7 +38,30 @@ Other flags:
 - `--global` installs for your user instead of the current project.
 - `--dry-run` lists the files it would write, and writes nothing.
 - `--yes` installs for the agents found in the project without asking.
-- `--output json` prints the result as one JSON object: the skills version, and each file with its action (`create`, `update` or `unchanged`).
+- `--no-mcp` leaves the MCP server out.
+- `--output json` prints the result as one JSON object: the skills version, each file with its action (`create`, `update` or `unchanged`), and each agent's `mcp` entry (below).
+
+### The Kool MCP server
+
+`kool agents install` also registers the Kool MCP server (`https://kool.dev/mcp`, streamable HTTP) for each agent. Only the server's URL is written: your agent signs you in to kool.dev in the browser (OAuth), where you choose the team and what the agent may do. No token is written to any file.
+
+| Agent | Project | With `--global` | Then |
+|---|---|---|---|
+| Claude Code | `.mcp.json` | prints `claude mcp add --transport http --scope user kool https://kool.dev/mcp` (kool doesn't edit `~/.claude.json`) | run `/mcp` in Claude Code (approve the project's `kool` server if it asks), choose **Authenticate** for `kool` |
+| Cursor | `.cursor/mcp.json` | `~/.cursor/mcp.json` | sign in to `kool` from Cursor's MCP settings |
+| OpenAI Codex | prints `codex mcp add kool --url https://kool.dev/mcp` | the same | run `codex mcp login kool` |
+| GitHub Copilot | `.github/mcp.json`, for the Copilot CLI | prints `copilot mcp add --transport http kool https://kool.dev/mcp` | sign in when the Copilot CLI asks |
+| Other agents | prints the URL to add in the agent's MCP settings | the same | |
+
+In a file it writes, **kool** adds only the `kool` server under `mcpServers` and keeps every other server and key in their order. Re-running changes nothing when a `kool` server with the same URL is there, whatever else you set on it. When the file is not plain JSON (it has comments, say) or already has a `kool` server with another URL, **kool** leaves it as it is and prints what to run or add instead, for example:
+
+```bash
+claude mcp add --transport http kool https://kool.dev/mcp
+```
+
+With `--output json`, each agent has an `mcp` object: `server`, `url`, `path` (the file, when there is one), `action` (`create`, `update`, `unchanged`, `skipped`, or `manual` when there is a command to run instead), `command`, `reason` and `sign_in`.
+
+For CI, where nobody can sign in in a browser, see the API token option in [Connect your agent with MCP](https://kool.dev/docs/mcp).
 
 ### Re-running and updating
 
@@ -78,4 +102,4 @@ You can also point an agent straight at `https://kool.dev/skills/kool-cloud-depl
 
 The source lives in this repository, in [`skills/`](https://github.com/kool-dev/kool/tree/main/skills) and [`templates/agents/AGENTS.kool.md`](https://github.com/kool-dev/kool/blob/main/templates/agents/AGENTS.kool.md). kool.dev publishes them from a **kool** release tag, the same way it publishes these docs, and the index's `version` names that tag. Changes merged here reach kool.dev with the next release.
 
-`kool agents install` checks every file against the index's checksum, only downloads files (and follows redirects) on the same site as the index, and never writes through a symbolic link inside the project or home directory. To use another site (for example, to test changes), set `KOOL_AGENTS_URL` to its base URL.
+`kool agents install` checks every file against the index's checksum, only downloads files (and follows redirects) on the same site as the index, and never writes through a symbolic link inside the project or home directory. To use another site (for example, to test changes), set `KOOL_AGENTS_URL` to its base URL; the MCP server registered is then `<that URL>/mcp`.

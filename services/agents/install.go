@@ -40,7 +40,9 @@ type Result struct {
 	Agent string       `json:"agent"`
 	Name  string       `json:"name"`
 	Files []FileResult `json:"files"`
-	Notes []string     `json:"notes,omitempty"`
+	// MCP is the Kool MCP server's registration, nil with --no-mcp
+	MCP   *MCPResult `json:"mcp,omitempty"`
+	Notes []string   `json:"notes,omitempty"`
 }
 
 // Installer writes a bundle where the agents read it
@@ -53,6 +55,9 @@ type Installer struct {
 	// Getenv reads the variables that relocate an agent's config directory
 	Getenv func(string) string
 	DryRun bool
+	// MCPURL is the Kool MCP server registered for each agent; empty
+	// skips the registration
+	MCPURL string
 
 	done map[string]string
 }
@@ -67,6 +72,11 @@ func (in *Installer) Install(bundle *Bundle, targets []Target) (results []Result
 		var result Result
 		if result, err = in.installTarget(bundle, t); err != nil {
 			return
+		}
+		if in.MCPURL != "" {
+			if result.MCP, err = in.installMCP(t); err != nil {
+				return
+			}
 		}
 		results = append(results, result)
 	}

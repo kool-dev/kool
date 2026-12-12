@@ -23,6 +23,7 @@
   - Hook, `daemons` and `cron` commands are passed as arguments to the image ENTRYPOINT, so start the app with `CMD`.
 - **Debug.**
   - `kool cloud logs --domain <d> <service>` (daemons: `-c daemon0`) and `kool cloud exec --domain <d> <service> <cmd>`.
+  - With the `kool` MCP server connected (https://kool.dev/mcp, set up by `kool agents install`), its tools give an environment's status, explain a failed deploy and read deploy logs. Deploying new code is still `kool cloud deploy`.
   - On `deploy failed`, read `.error` from `GET https://kool.dev/api/deploy/<ID>/status`. The ID is in the printed `Logs available at:` URL; the skill shows a token-safe curl.
   - "Pods not ready" or `context deadline exceeded` means the new pods weren't ready within 5 minutes and the deploy rolled back. Common causes:
     - a wrong-arch image;
