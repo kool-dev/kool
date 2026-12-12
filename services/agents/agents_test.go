@@ -477,6 +477,33 @@ func TestInstallRemovesStaleSkillFiles(t *testing.T) {
 	}
 }
 
+func TestInstallKeepsAFileRenamedOnlyInCase(t *testing.T) {
+	root := t.TempDir()
+	v1 := testBundle(testRules)
+	v1.SkillFiles["kool-cli"]["REF.md"] = []byte("ref\n")
+	if _, err := (&Installer{Root: root}).Install(v1, targetsByID(t, "claude")); err != nil {
+		t.Fatal(err)
+	}
+
+	// the next version renames REF.md to ref.md: on a disk that ignores
+	// case, both names are one file, and it must not be removed
+	v2 := testBundle(testRules)
+	v2.SkillFiles["kool-cli"]["ref.md"] = []byte("ref\n")
+	if _, err := (&Installer{Root: root, DryRun: true}).Install(v2, targetsByID(t, "claude")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, ".claude/skills/kool-cli/REF.md")); err != nil || string(got) != "ref\n" {
+		t.Errorf("a dry run removes nothing: %v", err)
+	}
+
+	if _, err := (&Installer{Root: root}).Install(v2, targetsByID(t, "claude")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, ".claude/skills/kool-cli/ref.md")); err != nil || string(got) != "ref\n" {
+		t.Errorf("ref.md must be installed: %v", err)
+	}
+}
+
 func TestInstallIgnoresAForgedManifest(t *testing.T) {
 	// a committed manifest can't make kool remove files outside the skills
 	root := t.TempDir()

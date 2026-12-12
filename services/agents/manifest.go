@@ -92,6 +92,12 @@ func (in *Installer) removeStaleSkills(base, relDir string, listed map[string]bo
 			continue
 		}
 
+		// renamed only in case: on a disk that ignores case (macOS, Windows)
+		// the old name is the new file, which must stay
+		if renamedByCase(base, relDir, p, info, listed) {
+			continue
+		}
+
 		content, readErr := os.ReadFile(full)
 		if readErr != nil {
 			err = readErr
@@ -113,6 +119,22 @@ func (in *Installer) removeStaleSkills(base, relDir string, listed map[string]bo
 	}
 
 	return
+}
+
+// renamedByCase tells whether a stale file is one of the listed files under
+// a name that differs only in case, on a disk where both names are the
+// same file
+func renamedByCase(base, relDir, stale string, info os.FileInfo, listed map[string]bool) bool {
+	for p := range listed {
+		if p == stale || !strings.EqualFold(p, stale) {
+			continue
+		}
+		other, err := os.Stat(filepath.Join(base, filepath.FromSlash(path.Join(relDir, p))))
+		if err == nil && os.SameFile(info, other) {
+			return true
+		}
+	}
+	return false
 }
 
 // removeEmptyDirs removes dir and its parents while they are empty, up to

@@ -490,7 +490,9 @@ func checkNoSymlinks(base, rel string) error {
 		if err != nil {
 			return err
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
+		// a Windows junction (or another reparse point) reads as irregular:
+		// a link as well
+		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			return fmt.Errorf("%s is a symbolic link: kool does not write through links; remove it or install somewhere else", current)
 		}
 	}
