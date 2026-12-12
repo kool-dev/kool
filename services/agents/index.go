@@ -235,16 +235,23 @@ func (i *Index) validate(base *url.URL) (err error) {
 
 	seen := map[string]bool{}
 	for _, skill := range i.Skills {
-		if !skillName.MatchString(skill.Name) || seen[skill.Name] {
+		if !skillName.MatchString(skill.Name) || seen[skill.Name] || reservedName(skill.Name) {
 			return fmt.Errorf("invalid or repeated skill name %q", skill.Name)
 		}
 		seen[skill.Name] = true
 
 		hasSkillMD := false
+		paths := map[string]string{}
 		for _, file := range skill.Files {
 			if !SafeRelativePath(file.Path) {
 				return fmt.Errorf("unsafe file path %q in skill %s", file.Path, skill.Name)
 			}
+			// one file per path, also on case-insensitive file systems
+			// (macOS, Windows), where SKILL.md and skill.md are one file
+			if other, taken := paths[strings.ToLower(file.Path)]; taken {
+				return fmt.Errorf("file path %q in skill %s collides with %q", file.Path, skill.Name, other)
+			}
+			paths[strings.ToLower(file.Path)] = file.Path
 			if err = sameOrigin(base, file.URL); err != nil {
 				return
 			}
@@ -276,11 +283,48 @@ func sameOrigin(base *url.URL, target string) error {
 }
 
 // SafeRelativePath tells whether p is a clean, relative, slash-separated
-// path that stays inside the directory it is joined to
+// path that stays inside the directory it is joined to, and that every
+// file system can hold: no character Windows refuses, no control
+// character, no part ending in a dot or a space, and no part that is a
+// Windows device name (CON, aux.md, ...)
 func SafeRelativePath(p string) bool {
-	if p == "" || strings.ContainsAny(p, `\:`) || path.IsAbs(p) || path.Clean(p) != p {
+	if p == "" || strings.ContainsAny(p, `\:*?"<>|`) || path.IsAbs(p) || path.Clean(p) != p {
 		return false
 	}
 
-	return p != "." && p != ".." && !strings.HasPrefix(p, "../")
+	if p == "." || p == ".." || strings.HasPrefix(p, "../") {
+		return false
+	}
+
+	for _, part := range strings.Split(p, "/") {
+		if strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") || reservedName(part) {
+			return false
+		}
+		for _, r := range part {
+			if r < 0x20 || r == 0x7f {
+				return false
+			}
+		}
+	}
+
+	return true
+}
+
+// reservedName tells whether a path part is a Windows device name, which
+// Windows reserves with any extension (aux.md is the AUX device too)
+func reservedName(part string) bool {
+	base, _, _ := strings.Cut(strings.ToUpper(part), ".")
+	base = strings.TrimRight(base, " ")
+
+	switch base {
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
+		return true
+	}
+
+	// COM1 to COM9 and LPT1 to LPT9, also with a superscript digit
+	if runes := []rune(base); len(runes) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) {
+		return strings.ContainsRune("123456789¹²³", runes[3])
+	}
+
+	return false
 }
