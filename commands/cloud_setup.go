@@ -63,6 +63,7 @@ type setupResultJSON struct {
 	Public      string              `json:"public,omitempty"`
 	Dockerfiles []string            `json:"dockerfiles,omitempty"`
 	AgentRules  []agents.FileResult `json:"agent_rules,omitempty"`
+	AgentNotes  []string            `json:"agent_notes,omitempty"`
 	Config      string              `json:"config,omitempty"`
 	Notes       []string            `json:"notes,omitempty"`
 	DryRun      bool                `json:"dry_run"`
@@ -102,8 +103,11 @@ say so.
 --dry-run prints the kool.cloud.yml without writing any file.
 
 It also writes the Kool rules for coding agents: a section between kool:begin
-and kool:end markers in AGENTS.md, and a CLAUDE.md that imports it (Claude Code
-reads CLAUDE.md). Skip them with --no-agents-md.`,
+and kool:end markers in AGENTS.md, which Claude Code, Codex, Cursor and GitHub
+Copilot read (an AGENTS.md that already has one is left as it is). An existing
+CLAUDE.md gets an @AGENTS.md import, since Claude Code reads AGENTS.md only
+when there is no CLAUDE.md; none is created, and nothing outside the marked
+sections changes. Skip them with --no-agents-md.`,
 		Example: `kool cloud setup
 kool cloud setup --yes
 kool cloud setup --service app --service worker --public app --port app=80 --dry-run`,
@@ -557,7 +561,9 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 	progress(s.Shell(), "")
 
 	if !s.NoAgentsMD {
-		result.AgentRules = writeProjectAgentRules(s.Shell(), projectDir, s.agentRules)
+		var notes []string
+		result.AgentRules, notes = writeProjectAgentRules(s.Shell(), projectDir, s.agentRules)
+		result.AgentNotes = notes
 	}
 
 	for _, instruction := range postInstructions {

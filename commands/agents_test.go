@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"kool-dev/kool/core/environment"
 	"kool-dev/kool/core/shell"
 	"kool-dev/kool/services/agents"
@@ -30,6 +31,21 @@ type fakeAgentsPrompter struct {
 	called      bool
 	preselected []string
 	answer      []string
+
+	route       agentsRoute
+	askedRoute  bool
+	launch      bool
+	askedLaunch []string
+}
+
+func (p *fakeAgentsPrompter) ChooseRoute() (agentsRoute, error) {
+	p.askedRoute = true
+	return p.route, nil
+}
+
+func (p *fakeAgentsPrompter) ConfirmLaunch(cli string) (bool, error) {
+	p.askedLaunch = append(p.askedLaunch, cli)
+	return p.launch, nil
 }
 
 func (p *fakeAgentsPrompter) SelectAgents(options []agents.Target, preselected []agents.Target) (selected []agents.Target, err error) {
@@ -64,7 +80,9 @@ func fakeKoolAgentsInstall(t *testing.T) (*KoolAgentsInstall, *fakeAgentsFetcher
 		func(string, environment.EnvStorage) agentsFetcher { return fetcher },
 		func() (string, error) { return root, nil },
 		func() (string, error) { return filepath.Join(root, "home"), nil },
+		func(string) (string, error) { return "", errors.New("not found") },
 	}
+	install.shell.(*shell.FakeShell).MockIsTerminal = true
 
 	return install, fetcher, prompter, root
 }
@@ -85,7 +103,7 @@ func TestAgentsInstallWithAgentFlag(t *testing.T) {
 	if prompter.called {
 		t.Error("must not prompt when --agent is given")
 	}
-	for _, rel := range []string{".claude/skills/kool-cloud-deploy/SKILL.md", "CLAUDE.md", ".cursor/skills/kool-cloud-deploy/SKILL.md", ".cursor/rules/kool.mdc"} {
+	for _, rel := range []string{".claude/skills/kool-cloud-deploy/SKILL.md", "AGENTS.md", ".cursor/skills/kool-cloud-deploy/SKILL.md"} {
 		if _, err := os.Stat(filepath.Join(root, rel)); err != nil {
 			t.Errorf("expected %s: %v", rel, err)
 		}
@@ -97,26 +115,63 @@ func TestAgentsInstallWithAgentFlag(t *testing.T) {
 	}
 }
 
-func TestAgentsInstallWithoutTerminalFailsWithOptions(t *testing.T) {
+func TestAgentsInstallWithoutTerminalTakesTheSafeDefaults(t *testing.T) {
 	install, fetcher, prompter, root := fakeKoolAgentsInstall(t)
 	install.shell.(*shell.FakeShell).MockIsTerminal = false
-	install.env.Set("CLAUDECODE", "1")
 	if err := os.Mkdir(filepath.Join(root, ".cursor"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// Claude Code runs kool: it counts as found
+	install.env.Set("CLAUDECODE", "1")
 
-	err := runAgentsInstall(install)
-	if err == nil {
-		t.Fatal("expected an error without a terminal")
+	if err := runAgentsInstall(install); err != nil {
+		t.Fatal(err)
+	}
+	if prompter.called || !fetcher.called {
+		t.Error("without a terminal: no question, and the install runs")
 	}
 
-	for _, expected := range []string{"--agent", "claude, cursor, codex, copilot, agents", "--all", "--yes", "(found: cursor)", "--agent claude"} {
-		if !strings.Contains(err.Error(), expected) {
-			t.Errorf("expected %q in %q", expected, err.Error())
+	for _, rel := range []string{".claude/skills/kool-cloud-deploy/SKILL.md", ".cursor/skills/kool-cloud-deploy/SKILL.md", "AGENTS.md"} {
+		if _, err := os.Stat(filepath.Join(root, rel)); err != nil {
+			t.Errorf("expected %s: %v", rel, err)
 		}
 	}
-	if prompter.called || fetcher.called {
-		t.Error("must neither prompt nor fetch without a choice")
+	for _, rel := range []string{"CLAUDE.md", ".github", ".agents"} {
+		if _, err := os.Lstat(filepath.Join(root, rel)); !os.IsNotExist(err) {
+			t.Errorf("%s must not be written for agents that weren't found", rel)
+		}
+	}
+
+	out := strings.Join(install.shell.(*shell.FakeShell).OutLines, "\n")
+	for _, want := range []string{"Project: " + root, "Found:", ".cursor/", "Rules (every agent):", "created      AGENTS.md", "which Claude Code, Codex, Cursor and GitHub Copilot read"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected %q in the summary:\n%s", want, out)
+		}
+	}
+}
+
+func TestAgentsInstallWithNothingFoundUsesAgentsMD(t *testing.T) {
+	install, _, prompter, root := fakeKoolAgentsInstall(t)
+	install.shell.(*shell.FakeShell).MockIsTerminal = false
+
+	if err := runAgentsInstall(install, "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	if prompter.called {
+		t.Error("--yes must not prompt")
+	}
+	for _, rel := range []string{"AGENTS.md", ".agents/skills/kool-cloud-deploy/SKILL.md"} {
+		if _, err := os.Stat(filepath.Join(root, rel)); err != nil {
+			t.Errorf("expected %s: %v", rel, err)
+		}
+	}
+	entries, _ := os.ReadDir(root)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if strings.Join(names, ",") != ".agents,AGENTS.md" {
+		t.Errorf("only AGENTS.md and .agents/ expected, got %v", names)
 	}
 }
 
@@ -131,34 +186,167 @@ func TestAgentsInstallPromptsInTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !prompter.called || strings.Join(prompter.preselected, ",") != "agents" {
-		t.Errorf("expected a prompt with the found agents pre-selected, got %v", prompter.preselected)
+	if !prompter.called || strings.Join(prompter.preselected, ",") != "agents" || !prompter.askedRoute {
+		t.Errorf("expected the agents asked, found ones pre-selected, then the route; got %v", prompter.preselected)
 	}
 	content, _ := os.ReadFile(filepath.Join(root, "AGENTS.md"))
 	if string(content) != "# Mine\n\n<!-- kool:begin -->\nrules\n<!-- kool:end -->\n" {
 		t.Errorf("unexpected AGENTS.md: %q", content)
 	}
+
+	out := strings.Join(install.shell.(*shell.FakeShell).OutLines, "\n")
+	if !strings.Contains(out, "Found:\nAGENTS.md (no Kool section yet)") {
+		t.Errorf("expected what was found shown before asking:\n%s", out)
+	}
 }
 
-func TestAgentsInstallYesUsesDetected(t *testing.T) {
-	install, _, prompter, root := fakeKoolAgentsInstall(t)
+func TestAgentsInstallPromptRouteWritesNothing(t *testing.T) {
+	install, fetcher, prompter, root := fakeKoolAgentsInstall(t)
+	prompter.answer = []string{"claude"}
+	prompter.route = routePrompt
+	writeFileT(t, filepath.Join(root, "CLAUDE.md"), "# Mine\n")
+
+	if err := runAgentsInstall(install); err != nil {
+		t.Fatal(err)
+	}
+	if fetcher.called {
+		t.Error("the prompt route must not download or write anything")
+	}
+	if content, _ := os.ReadFile(filepath.Join(root, "CLAUDE.md")); string(content) != "# Mine\n" {
+		t.Errorf("CLAUDE.md changed: %q", content)
+	}
+	if _, err := os.Stat(filepath.Join(root, "AGENTS.md")); !os.IsNotExist(err) {
+		t.Error("AGENTS.md written on the prompt route")
+	}
+
+	out := strings.Join(install.shell.(*shell.FakeShell).OutLines, "\n")
+	for _, want := range []string{"https://kool.dev/agents/AGENTS.kool.md", "https://kool.dev/skills.json", "CLAUDE.md", "@AGENTS.md", ".claude/skills/"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected %q in the prompt:\n%s", want, out)
+		}
+	}
+	// claude is not on the PATH here: nothing to offer
+	if len(prompter.askedLaunch) != 0 {
+		t.Errorf("no agent CLI to start, none offered: %v", prompter.askedLaunch)
+	}
+}
+
+func TestAgentsInstallLaunchesTheAgentOnlyOnYes(t *testing.T) {
+	for _, yes := range []bool{false, true} {
+		install, _, prompter, _ := fakeKoolAgentsInstall(t)
+		prompter.answer = []string{"claude"}
+		prompter.route = routePrompt
+		prompter.launch = yes
+		install.lookPath = func(name string) (string, error) { return "/usr/local/bin/" + name, nil }
+
+		if err := runAgentsInstall(install); err != nil {
+			t.Fatal(err)
+		}
+
+		sh := install.shell.(*shell.FakeShell)
+		if strings.Join(prompter.askedLaunch, ",") != "claude" {
+			t.Errorf("expected to be asked about starting claude, got %v", prompter.askedLaunch)
+		}
+		if sh.CalledInteractive["claude"] != yes {
+			t.Errorf("claude started: %v, answer yes: %v", sh.CalledInteractive["claude"], yes)
+		}
+		if yes && (len(sh.ArgsInteractive["claude"]) != 1 || !strings.Contains(sh.ArgsInteractive["claude"][0], "AGENTS.kool.md")) {
+			t.Errorf("claude must get the prompt as its argument: %v", sh.ArgsInteractive["claude"])
+		}
+	}
+
+	// never without a terminal, whatever is installed
+	install, _, prompter, _ := fakeKoolAgentsInstall(t)
 	install.shell.(*shell.FakeShell).MockIsTerminal = false
-
-	if err := runAgentsInstall(install, "--yes"); err == nil || !strings.Contains(err.Error(), "no coding agent found") {
-		t.Fatalf("expected an error with nothing to detect, got %v", err)
-	}
-
-	if err := os.Mkdir(filepath.Join(root, ".claude"), 0o755); err != nil {
+	install.lookPath = func(name string) (string, error) { return "/usr/local/bin/" + name, nil }
+	prompter.launch = true
+	if err := runAgentsInstall(install, "--agent", "claude"); err != nil {
 		t.Fatal(err)
 	}
-	if err := runAgentsInstall(install, "--yes"); err != nil {
+	if len(prompter.askedLaunch) != 0 || install.shell.(*shell.FakeShell).CalledInteractive["claude"] {
+		t.Error("nothing may be started without a terminal")
+	}
+}
+
+func TestAgentsInstallRefusesTheHomeDirectory(t *testing.T) {
+	install, fetcher, _, root := fakeKoolAgentsInstall(t)
+	install.homeDir = func() (string, error) { return root, nil }
+
+	err := runAgentsInstall(install, "--agent", "claude")
+	if err == nil || !strings.Contains(err.Error(), "is your home directory") || !strings.Contains(err.Error(), "--global") {
+		t.Errorf("expected a refusal naming --global, got %v", err)
+	}
+	if fetcher.called {
+		t.Error("nothing may be fetched or written into the home directory")
+	}
+}
+
+func TestAgentsInstallFindsTheProjectRoot(t *testing.T) {
+	install, _, _, root := fakeKoolAgentsInstall(t)
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if prompter.called {
-		t.Error("--yes must not prompt")
+	sub := filepath.Join(root, "app", "src")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(root, ".claude/skills/kool-cloud-deploy/SKILL.md")); err != nil {
-		t.Error(err)
+	install.workDir = func() (string, error) { return sub, nil }
+
+	if err := runAgentsInstall(install, "--agent", "codex"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "AGENTS.md")); err != nil {
+		t.Errorf("AGENTS.md belongs at the git root: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sub, "AGENTS.md")); !os.IsNotExist(err) {
+		t.Error("AGENTS.md written into the working directory")
+	}
+}
+
+func TestFindProjectRoot(t *testing.T) {
+	home := t.TempDir()
+	project := filepath.Join(home, "code", "shop")
+	deep := filepath.Join(project, "web", "src")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// nothing: the working directory
+	if root, how := findProjectRoot(deep, home); root != deep || how != "the working directory" {
+		t.Errorf("got %s (%s)", root, how)
+	}
+
+	// a docker-compose.yml marks the project
+	writeFileT(t, filepath.Join(project, "docker-compose.yml"), "services: {}\n")
+	if root, how := findProjectRoot(deep, home); root != project || !strings.Contains(how, "docker-compose.yml") {
+		t.Errorf("got %s (%s)", root, how)
+	}
+
+	// a git repository holding the home directory (dotfiles) is not a project root
+	if err := os.Mkdir(filepath.Join(home, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if root, _ := findProjectRoot(deep, home); root != project {
+		t.Errorf("the dotfiles repository must not count: %s", root)
+	}
+
+	// the git root wins over a nearer marker
+	writeFileT(t, filepath.Join(project, "web", "kool.yml"), "scripts: {}\n")
+	if err := os.Mkdir(filepath.Join(project, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if root, how := findProjectRoot(deep, home); root != project || how != "the git root" {
+		t.Errorf("got %s (%s)", root, how)
+	}
+}
+
+func writeFileT(t *testing.T, name, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -179,7 +367,7 @@ func TestAgentsInstallJSONDryRunGlobal(t *testing.T) {
 		t.Fatalf("unexpected output: %+v", out)
 	}
 	cursor := out.Agents[0]
-	if cursor.Agent != "cursor" || len(cursor.Files) != 1 || len(cursor.Notes) != 1 {
+	if cursor.Agent != "cursor" || len(cursor.Files) != 2 || cursor.Files[1].Kind != agents.KindManifest || len(cursor.Notes) != 1 {
 		t.Errorf("unexpected cursor result: %+v", cursor)
 	}
 	if cursor.Files[0].Path != filepath.Join(root, "home", ".cursor/skills/kool-cloud-deploy/SKILL.md") || cursor.Files[0].Action != agents.ActionCreate {
@@ -405,5 +593,127 @@ func TestMCPServerURL(t *testing.T) {
 		if got := mcpServerURL(base); got != want {
 			t.Errorf("%s: expected %s, got %s", base, want, got)
 		}
+	}
+}
+
+func TestAgentsInstallJSONStdoutIsOneObject(t *testing.T) {
+	for name, args := range map[string][]string{
+		"agent":      {"--agent", "claude,copilot"},
+		"dry run":    {"--agent", "claude", "--dry-run"},
+		"defaults":   {},
+		"global":     {"--agent", "cursor", "--global"},
+		"all no mcp": {"--all", "--no-mcp"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			install, _, prompter, root := fakeKoolAgentsInstall(t)
+			install.shell.(*shell.FakeShell).MockIsJSONOutput = true
+			writeFileT(t, filepath.Join(root, "CLAUDE.md"), "# Mine\n")
+
+			if err := runAgentsInstall(install, args...); err != nil {
+				t.Fatal(err)
+			}
+			if prompter.called {
+				t.Error("JSON output never asks")
+			}
+
+			var out agentsInstallOutputJSON
+			assertOneJSONObject(t, install.shell.(*shell.FakeShell).OutLines, &out)
+			if out.Status == "" || out.Root == "" || len(out.Agents) == 0 {
+				t.Errorf("unexpected result: %+v", out)
+			}
+		})
+	}
+}
+
+func TestAgentsInstallJSONReportsPartialResults(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes into read-only folders")
+	}
+
+	install, _, _, root := fakeKoolAgentsInstall(t)
+	install.shell.(*shell.FakeShell).MockIsJSONOutput = true
+	writeFileT(t, filepath.Join(root, ".cursor/skills/x"), "")
+	if err := os.Chmod(filepath.Join(root, ".cursor/skills"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(root, ".cursor/skills"), 0o755) })
+
+	err := runAgentsInstall(install, "--agent", "claude,cursor")
+	if err == nil {
+		t.Fatal("expected the write error")
+	}
+
+	var out agentsInstallOutputJSON
+	assertOneJSONObject(t, install.shell.(*shell.FakeShell).OutLines, &out)
+	if out.Status != "failed" || out.Error == "" || len(out.Agents) != 2 || len(out.Agents[0].Files) == 0 {
+		t.Errorf("expected what was done before the failure: %+v", out)
+	}
+}
+
+func fakeKoolAgentsPrompt(t *testing.T) (*KoolAgentsPrompt, string) {
+	root := t.TempDir()
+	return &KoolAgentsPrompt{
+		*(newDefaultKoolService().Fake()),
+		nil,
+		environment.NewFakeEnvStorage(),
+		func() (string, error) { return root, nil },
+		func() (string, error) { return filepath.Join(root, "home"), nil },
+	}, root
+}
+
+func TestAgentsPrompt(t *testing.T) {
+	prompt, root := fakeKoolAgentsPrompt(t)
+	writeFileT(t, filepath.Join(root, "AGENTS.md"), "# Team\n")
+	writeFileT(t, filepath.Join(root, "CLAUDE.md"), "# Claude\n")
+
+	cmd := NewAgentsPromptCommand(prompt)
+	cmd.SetArgs([]string{"--agent", "claude"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+
+	out := strings.Join(prompt.shell.(*shell.FakeShell).OutLines, "\n")
+	for _, want := range []string{
+		"https://kool.dev/agents/AGENTS.kool.md",
+		"https://kool.dev/skills.json",
+		"AGENTS.md (no Kool section yet)",
+		"CLAUDE.md (Claude Code reads it instead of AGENTS.md",
+		"Never remove, reorder or reword anything outside the markers",
+		"add a line `@AGENTS.md`",
+		".claude/skills/ (Claude Code)",
+		"show me the diff",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected %q in the prompt:\n%s", want, out)
+		}
+	}
+
+	entries, _ := os.ReadDir(root)
+	if len(entries) != 2 {
+		t.Errorf("kool agents prompt must write nothing: %v", entries)
+	}
+}
+
+func TestAgentsPromptJSON(t *testing.T) {
+	fakeEnvFromFile(t)
+	prompt, _ := fakeKoolAgentsPrompt(t)
+	prompt.shell.(*shell.FakeShell).MockIsJSONOutput = true
+	prompt.env.Set("KOOL_AGENTS_URL", "https://staging.example.com")
+
+	cmd := NewAgentsPromptCommand(prompt)
+	cmd.SetArgs([]string{})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+
+	var out agentsPromptOutputJSON
+	assertOneJSONObject(t, prompt.shell.(*shell.FakeShell).OutLines, &out)
+	if out.RulesURL != "https://staging.example.com/agents/AGENTS.kool.md" || out.SkillsIndex != "https://staging.example.com/skills.json" ||
+		!strings.Contains(out.Prompt, out.RulesURL) || out.Found == nil {
+		t.Errorf("unexpected result: %+v", out)
+	}
+	// without --agent, every agent's skills folder is named
+	if !strings.Contains(out.Prompt, ".cursor/skills/ (Cursor)") || !strings.Contains(out.Prompt, ".agents/skills/ (OpenAI Codex, Other agents (AGENTS.md))") {
+		t.Errorf("expected every skills folder:\n%s", out.Prompt)
 	}
 }

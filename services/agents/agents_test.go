@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -228,9 +229,8 @@ func readFile(t *testing.T, name string) string {
 
 func TestInstallProjectIsIdempotent(t *testing.T) {
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("# Mine\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, filepath.Join(root, "AGENTS.md"), "# Mine\n")
+	writeTestFile(t, filepath.Join(root, "CLAUDE.md"), "# Claude, mine\n")
 
 	in := &Installer{Root: root}
 	results, err := in.Install(testBundle(testRules), targetsByID(t, "claude", "cursor", "codex", "copilot", "agents"))
@@ -244,9 +244,9 @@ func TestInstallProjectIsIdempotent(t *testing.T) {
 		".cursor/skills/kool-cli/SKILL.md":                    "cli\n",
 		".agents/skills/kool-cloud-deploy/SKILL.md":           "deploy\n",
 		".github/skills/kool-cli/SKILL.md":                    "cli\n",
-		"CLAUDE.md":                                           testRules,
-		"AGENTS.md":                                           "# Mine\n\n" + testRules,
-		".github/copilot-instructions.md":                     testRules,
+		// the rules once, in AGENTS.md; CLAUDE.md only imports it
+		"AGENTS.md": "# Mine\n\n" + testRules,
+		"CLAUDE.md": "# Claude, mine\n\n" + claudePointerFor("@AGENTS.md"),
 	}
 	for rel, want := range expected {
 		if got := readFile(t, filepath.Join(root, rel)); got != want {
@@ -254,17 +254,26 @@ func TestInstallProjectIsIdempotent(t *testing.T) {
 		}
 	}
 
-	mdc := readFile(t, filepath.Join(root, ".cursor/rules/kool.mdc"))
-	if !strings.HasPrefix(mdc, "---\ndescription: ") || !strings.Contains(mdc, "alwaysApply: true\n---\n") || !strings.Contains(mdc, "rules v1") {
-		t.Errorf("unexpected cursor rule: %q", mdc)
+	// no agent-specific rules files: every agent reads AGENTS.md
+	for _, rel := range []string{".cursor/rules/kool.mdc", ".github/copilot-instructions.md"} {
+		if _, err := os.Lstat(filepath.Join(root, rel)); !os.IsNotExist(err) {
+			t.Errorf("%s must not be written: %v", rel, err)
+		}
 	}
 
-	// codex and agents share AGENTS.md and .agents/skills: same action for both
-	if results[2].Files[len(results[2].Files)-1] != results[4].Files[len(results[4].Files)-1] {
-		t.Errorf("shared AGENTS.md reported differently: %+v / %+v", results[2].Files, results[4].Files)
+	// every agent reports the shared AGENTS.md the same way
+	agentsMD := func(r Result) (fr FileResult) {
+		for _, f := range r.Files {
+			if f.Path == "AGENTS.md" {
+				fr = f
+			}
+		}
+		return
 	}
-	if got := results[2].Files[len(results[2].Files)-1]; got.Path != "AGENTS.md" || got.Action != ActionUpdate || got.Kind != KindRules {
-		t.Errorf("unexpected AGENTS.md result: %+v", got)
+	for _, r := range results {
+		if got := agentsMD(r); got.Action != ActionUpdate || got.Kind != KindRules {
+			t.Errorf("%s: unexpected AGENTS.md result: %+v", r.Agent, got)
+		}
 	}
 	if got := results[0].Files[0]; got.Action != ActionCreate || got.Kind != KindSkill || got.Path != ".claude/skills/kool-cli/SKILL.md" {
 		t.Errorf("unexpected first result: %+v", got)
@@ -293,18 +302,109 @@ func TestInstallProjectIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestInstallRefusesBrokenSection(t *testing.T) {
+func TestInstallClaudeKeepsTheUsersAgentsMD(t *testing.T) {
+	// the review case: --agent claude replaced the user's @AGENTS.md pointer
+	// with the full rules, and Claude Code no longer read their AGENTS.md
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("# Mine\n<!-- kool:begin -->\nhalf\n"), 0o644); err != nil {
+	writeTestFile(t, filepath.Join(root, "AGENTS.md"), "# Team rules\n\nAlways run make lint.\n")
+	writeTestFile(t, filepath.Join(root, "CLAUDE.md"), "@AGENTS.md\n\nClaude-only notes.\n")
+
+	results, err := (&Installer{Root: root}).Install(testBundle(testRules), targetsByID(t, "claude"))
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	_, err := (&Installer{Root: root}).Install(testBundle(testRules), targetsByID(t, "agents"))
-	if err == nil || !strings.Contains(err.Error(), "AGENTS.md has a <!-- kool:begin marker without") {
-		t.Errorf("expected a broken section error, got %v", err)
+	if got := readFile(t, filepath.Join(root, "CLAUDE.md")); got != "@AGENTS.md\n\nClaude-only notes.\n" {
+		t.Errorf("CLAUDE.md already imports AGENTS.md and must not change:\n%s", got)
+	}
+	if got := readFile(t, filepath.Join(root, "AGENTS.md")); got != "# Team rules\n\nAlways run make lint.\n\n"+testRules {
+		t.Errorf("the rules go into AGENTS.md, after the team's:\n%s", got)
+	}
+	assertActions(t, results[0].Files[len(results[0].Files)-2:], "AGENTS.md:update", "CLAUDE.md:unchanged")
+
+	// no CLAUDE.md at all: none is created, and a note says why
+	root = t.TempDir()
+	results, err = (&Installer{Root: root}).Install(testBundle(testRules), targetsByID(t, "claude"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "CLAUDE.md")); !os.IsNotExist(err) {
+		t.Error("CLAUDE.md must not be created: Claude Code reads AGENTS.md")
+	}
+	if notes := strings.Join(results[0].Notes, "\n"); !strings.Contains(notes, "2.1.277") {
+		t.Errorf("expected a note on Claude Code reading AGENTS.md: %q", notes)
+	}
+}
+
+func TestInstallSymlinkedClaudeMDFinishes(t *testing.T) {
+	// the review case: CLAUDE.md -> AGENTS.md made the install exit after
+	// the skills, with no summary and no MCP server
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "AGENTS.md"), "# Shared\n")
+	if err := os.Symlink("AGENTS.md", filepath.Join(root, "CLAUDE.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	results, err := (&Installer{Root: root, MCPURL: testMCPURL}).Install(testBundle(testRules), targetsByID(t, "claude", "cursor"))
+	if err != nil {
+		t.Fatalf("a CLAUDE.md link to AGENTS.md must not fail the install: %v", err)
+	}
+	if len(results) != 2 || results[0].MCP == nil || results[1].MCP == nil {
+		t.Fatalf("expected both agents installed with their MCP server: %+v", results)
+	}
+	assertActions(t, results[0].Files[len(results[0].Files)-2:], "AGENTS.md:update", "CLAUDE.md:unchanged")
+	if target, _ := os.Readlink(filepath.Join(root, "CLAUDE.md")); target != "AGENTS.md" {
+		t.Errorf("the link must be kept, got %q", target)
+	}
+	if got := readFile(t, filepath.Join(root, "AGENTS.md")); got != "# Shared\n\n"+testRules {
+		t.Errorf("unexpected AGENTS.md:\n%s", got)
+	}
+}
+
+func TestInstallReportsPartialResultsOnError(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes into read-only folders")
+	}
+
+	root := t.TempDir()
+	// .cursor/skills can't be written: the claude part is done, and reported
+	if err := os.MkdirAll(filepath.Join(root, ".cursor/skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(root, ".cursor/skills"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(root, ".cursor/skills"), 0o755) })
+
+	results, err := (&Installer{Root: root}).Install(testBundle(testRules), targetsByID(t, "claude", "cursor", "codex"))
+	if err == nil {
+		t.Fatal("expected the write error")
+	}
+	if len(results) != 2 || results[0].Agent != "claude" || results[1].Agent != "cursor" {
+		t.Fatalf("expected claude done and cursor reported up to the failure: %+v", results)
+	}
+	if len(results[0].Files) == 0 || results[0].Files[0].Action != ActionCreate {
+		t.Errorf("claude's files must be reported: %+v", results[0])
+	}
+}
+
+func TestInstallBrokenSectionIsSkipped(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "AGENTS.md"), "# Mine\n<!-- kool:begin -->\nhalf\n")
+
+	results, err := (&Installer{Root: root}).Install(testBundle(testRules), targetsByID(t, "agents"))
+	if err != nil {
+		t.Fatalf("a broken section is reported, not an error: %v", err)
+	}
+	last := results[0].Files[len(results[0].Files)-1]
+	if last.Path != "AGENTS.md" || last.Action != ActionSkipped || !strings.Contains(last.Detail, "<!-- kool:begin marker without") {
+		t.Errorf("expected AGENTS.md skipped with the reason, got %+v", last)
 	}
 	if got := readFile(t, filepath.Join(root, "AGENTS.md")); got != "# Mine\n<!-- kool:begin -->\nhalf\n" {
 		t.Errorf("AGENTS.md changed: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".agents/skills/kool-cli/SKILL.md")); err != nil {
+		t.Errorf("the skills are still installed: %v", err)
 	}
 }
 
@@ -315,13 +415,181 @@ func TestInstallDryRunWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(results[0].Files) != 4 || results[0].Files[3].Action != ActionCreate {
-		t.Errorf("unexpected dry run result: %+v", results)
-	}
+	assertActions(t, results[0].Files,
+		".claude/skills/kool-cli/SKILL.md:create", ".claude/skills/kool-cloud-deploy/SKILL.md:create",
+		".claude/skills/kool-cloud-deploy/references/node.md:create", ".claude/skills/.kool-skills.json:create", "AGENTS.md:create")
 
 	entries, _ := os.ReadDir(root)
 	if len(entries) != 0 {
 		t.Errorf("dry run wrote files: %v", entries)
+	}
+}
+
+func TestInstallRemovesStaleSkillFiles(t *testing.T) {
+	root := t.TempDir()
+	bundle := testBundle(testRules)
+	bundle.SkillFiles["kool-old"] = map[string][]byte{"SKILL.md": []byte("old\n"), "references/a.md": []byte("a\n")}
+
+	if _, err := (&Installer{Root: root}).Install(bundle, targetsByID(t, "claude")); err != nil {
+		t.Fatal(err)
+	}
+	manifest := readFile(t, filepath.Join(root, ".claude/skills/.kool-skills.json"))
+	if !strings.Contains(manifest, `"kool-old/references/a.md"`) {
+		t.Fatalf("the manifest must list what kool wrote:\n%s", manifest)
+	}
+
+	// the user edits one file of the old skill, and keeps a file of their own
+	writeTestFile(t, filepath.Join(root, ".claude/skills/kool-old/SKILL.md"), "old, edited by me\n")
+	writeTestFile(t, filepath.Join(root, ".claude/skills/kool-old/mine.md"), "mine\n")
+	writeTestFile(t, filepath.Join(root, ".claude/skills/my-skill/SKILL.md"), "mine\n")
+
+	// the new version drops kool-old
+	results, err := (&Installer{Root: root, DryRun: true}).Install(testBundle(testRules), targetsByID(t, "claude"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stale []string
+	for _, f := range results[0].Files {
+		if strings.Contains(f.Path, "kool-old") {
+			stale = append(stale, f.Path+":"+f.Action)
+		}
+	}
+	if strings.Join(stale, " ") != ".claude/skills/kool-old/SKILL.md:skipped .claude/skills/kool-old/references/a.md:remove" {
+		t.Errorf("unexpected dry run for the stale files: %v", stale)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".claude/skills/kool-old/references/a.md")); err != nil {
+		t.Error("a dry run removed a file")
+	}
+
+	if _, err = (&Installer{Root: root}).Install(testBundle(testRules), targetsByID(t, "claude")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".claude/skills/kool-old/references")); !os.IsNotExist(err) {
+		t.Errorf("the unchanged stale file and its empty folder must be removed: %v", err)
+	}
+	for _, kept := range []string{"kool-old/SKILL.md", "kool-old/mine.md", "my-skill/SKILL.md", "kool-cli/SKILL.md"} {
+		if _, err := os.Stat(filepath.Join(root, ".claude/skills", kept)); err != nil {
+			t.Errorf("%s must be kept: %v", kept, err)
+		}
+	}
+	if manifest = readFile(t, filepath.Join(root, ".claude/skills/.kool-skills.json")); strings.Contains(manifest, "kool-old") {
+		t.Errorf("the manifest must drop the old skill:\n%s", manifest)
+	}
+}
+
+func TestInstallIgnoresAForgedManifest(t *testing.T) {
+	// a committed manifest can't make kool remove files outside the skills
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "precious.md"), "x\n")
+	writeTestFile(t, filepath.Join(root, ".claude/skills/.kool-skills.json"), `{"schema": 1, "files": {
+		"../../precious.md": "`+sum("x\n")+`", "/etc/hosts": "`+sum("x\n")+`", "precious.md": "`+sum("x\n")+`"}}`)
+
+	if _, err := (&Installer{Root: root}).Install(testBundle(testRules), targetsByID(t, "claude")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "precious.md")); err != nil {
+		t.Errorf("a file outside a skill folder was removed: %v", err)
+	}
+}
+
+func TestInstallKeepsHardLinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hard link counts are not reported on Windows")
+	}
+
+	root := t.TempDir()
+	shared := filepath.Join(t.TempDir(), "AGENTS.md")
+	writeTestFile(t, shared, "# Shared between checkouts\n")
+	if err := os.Link(shared, filepath.Join(root, "AGENTS.md")); err != nil {
+		t.Skipf("no hard links here: %v", err)
+	}
+
+	if _, err := (&Installer{Root: root}).Install(testBundle(testRules), targetsByID(t, "agents")); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, shared); got != "# Shared between checkouts\n\n"+testRules {
+		t.Errorf("the other hard link must see the change:\n%s", got)
+	}
+}
+
+func TestUpsertSectionKeepsCRLF(t *testing.T) {
+	block := strings.ReplaceAll(strings.TrimSuffix(testRules, "\n"), "\n", "\r\n")
+
+	// appended to a CRLF file, the section is CRLF too
+	got := string(UpsertSection([]byte("# Mine\r\n\r\nNotes.\r\n"), []byte(testRules)))
+	if want := "# Mine\r\n\r\nNotes.\r\n\r\n" + block + "\r\n"; got != want {
+		t.Errorf("append: got %q, want %q", got, want)
+	}
+	if strings.Count(got, "\n") != strings.Count(got, "\r\n") {
+		t.Errorf("mixed line endings: %q", got)
+	}
+
+	// replaced in place, the same; the rest is kept byte for byte
+	existing := "# Top\r\n<!-- kool:begin -->\r\nold\r\n<!-- kool:end -->\r\n# Bottom\r\n"
+	if got := string(UpsertSection([]byte(existing), []byte(testRules))); got != "# Top\r\n"+block+"\r\n# Bottom\r\n" {
+		t.Errorf("replace: got %q", got)
+	}
+
+	// CRLF rules into an LF file come out LF
+	if got := string(UpsertSection([]byte("# Mine\n"), []byte(strings.ReplaceAll(testRules, "\n", "\r\n")))); strings.Contains(got, "\r") {
+		t.Errorf("an LF file must stay LF: %q", got)
+	}
+}
+
+func TestInstallMCPDryRunMatchesRealRun(t *testing.T) {
+	// claude writes .mcp.json, which copilot then shares: a dry run must
+	// plan both in one pass and report what the real run does
+	plan := func(dryRun bool) []string {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, ".github/copilot-instructions.md"), "# Copilot\n")
+		results, err := (&Installer{Root: root, MCPURL: testMCPURL, DryRun: dryRun}).Install(testBundle(testRules), targetsByID(t, "copilot", "claude"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, r := range results {
+			out = append(out, r.Agent+":"+r.MCP.Path+":"+r.MCP.Action)
+		}
+		return out
+	}
+
+	dry, real := plan(true), plan(false)
+	if strings.Join(dry, " ") != strings.Join(real, " ") {
+		t.Errorf("dry run %v differs from the real run %v", dry, real)
+	}
+	if strings.Join(real, " ") != "copilot:.mcp.json:create claude:.mcp.json:unchanged" {
+		t.Errorf("unexpected plan: %v", real)
+	}
+}
+
+func TestSurvey(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "AGENTS.md"), "# Mine\n\n"+testRules)
+	writeTestFile(t, filepath.Join(root, ".claude/settings.json"), "{}")
+	writeTestFile(t, filepath.Join(root, ".cursor/rules/mine.mdc"), "x")
+	writeTestFile(t, filepath.Join(root, ".github/copilot-instructions.md"), "x")
+	if err := os.Symlink("AGENTS.md", filepath.Join(root, "CLAUDE.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	var got []string
+	for _, f := range Survey(root) {
+		line := f.Path + "|" + f.Agent + "|" + f.LinkTo
+		if f.Note != "" {
+			line += "|" + f.Note
+		}
+		got = append(got, line)
+	}
+
+	want := []string{
+		"AGENTS.md|||has a Kool section",
+		"CLAUDE.md|claude|AGENTS.md|a link to AGENTS.md: Claude Code reads the Kool rules through it",
+		".claude/|claude|",
+		".cursor/rules/|cursor|",
+		".github/copilot-instructions.md|copilot|",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("unexpected survey:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
@@ -390,14 +658,17 @@ func TestInstallRefusesSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// a symlinked rules file is neither read nor replaced
+	// a symlinked rules file is neither read nor replaced: skipped, with the reason
 	root := t.TempDir()
 	if err := os.Symlink(secret, filepath.Join(root, "AGENTS.md")); err != nil {
 		t.Fatal(err)
 	}
-	_, err := (&Installer{Root: root}).Install(testBundle(testRules), targetsByID(t, "agents"))
-	if err == nil || !strings.Contains(err.Error(), "is a symbolic link") {
-		t.Errorf("expected a symlink error for AGENTS.md, got %v", err)
+	results, err := (&Installer{Root: root}).Install(testBundle(testRules), targetsByID(t, "agents"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := results[0].Files[len(results[0].Files)-1]; last.Action != ActionSkipped || !strings.Contains(last.Detail, "is a symbolic link") {
+		t.Errorf("expected AGENTS.md skipped as a link, got %+v", last)
 	}
 
 	// a symlinked directory on the way is not followed
@@ -408,9 +679,14 @@ func TestInstallRefusesSymlinks(t *testing.T) {
 	if err = os.Symlink(outside, filepath.Join(root, ".claude/skills")); err != nil {
 		t.Fatal(err)
 	}
-	_, err = (&Installer{Root: root}).Install(testBundle(testRules), targetsByID(t, "claude"))
-	if err == nil || !strings.Contains(err.Error(), "is a symbolic link") {
-		t.Errorf("expected a symlink error for .claude/skills, got %v", err)
+	results, err = (&Installer{Root: root}).Install(testBundle(testRules), targetsByID(t, "claude"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range results[0].Files {
+		if strings.HasPrefix(f.Path, ".claude/skills/") && (f.Action != ActionSkipped || !strings.Contains(f.Detail, "is a symbolic link")) {
+			t.Errorf("expected %s skipped as a link, got %+v", f.Path, f)
+		}
 	}
 
 	entries, _ := os.ReadDir(outside)

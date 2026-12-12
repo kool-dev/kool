@@ -6,27 +6,17 @@ import (
 	"strings"
 )
 
-// RulesFormat tells how the rules are written to an agent's rules file
-type RulesFormat int
-
-const (
-	// RulesSection writes the rules between the kool:begin and kool:end
-	// markers of a Markdown file the user also edits (AGENTS.md, CLAUDE.md)
-	RulesSection RulesFormat = iota
-	// RulesCursorMDC writes a whole Cursor rule file that kool owns
-	RulesCursorMDC
-)
-
 // Target is a coding agent and where it reads skills and rules.
 // Paths are slash-separated; project paths are relative to the project
-// root and global paths relative to the user's home directory.
+// root and global paths relative to the user's home directory. In a
+// project, the rules of every agent go into AGENTS.md (ProjectRulesFile),
+// which they all read; Claude Code also gets an import of it in an
+// existing CLAUDE.md.
 type Target struct {
 	ID   string
 	Name string
 
-	SkillsDir   string
-	RulesFile   string
-	RulesFormat RulesFormat
+	SkillsDir string
 
 	GlobalSkillsDir string
 	// GlobalRulesFile is empty when the agent keeps user-level rules
@@ -71,14 +61,19 @@ func (t Target) GlobalPath(home, rel string, getenv func(string) string) (base, 
 // the user. Locations follow each agent's documentation:
 //   - Claude Code: https://code.claude.com/docs/en/skills and
 //     https://code.claude.com/docs/en/memory (skills are also /slash
-//     commands, so no separate command file is needed)
+//     commands, so no separate command file is needed). Since 2.1.277 it
+//     reads AGENTS.md when the project has no CLAUDE.md, .claude/CLAUDE.md
+//     or CLAUDE.local.md; with one, only the CLAUDE.md files, so an
+//     existing CLAUDE.md gets an @AGENTS.md import.
 //   - Cursor: https://cursor.com/docs/skills and https://cursor.com/docs/rules
-//     (user rules live in Cursor's settings, not in a file)
+//     (AGENTS.md in the project root and subdirectories; user rules live in
+//     Cursor's settings, not in a file)
 //   - Codex: https://developers.openai.com/codex/skills and
-//     https://developers.openai.com/codex/guides/agents-md ($CODEX_HOME)
-//   - GitHub Copilot: https://docs.github.com/en/copilot (repository custom
-//     instructions, agent skills, and the CLI's ~/.copilot directory,
-//     relocated by $COPILOT_HOME)
+//     https://developers.openai.com/codex/guides/agents-md (AGENTS.md from
+//     the git root down, AGENTS.override.md first; $CODEX_HOME)
+//   - GitHub Copilot: https://docs.github.com/en/copilot (the CLI combines
+//     AGENTS.md, CLAUDE.md and .github/copilot-instructions.md; agent
+//     skills; the CLI's ~/.copilot directory, relocated by $COPILOT_HOME)
 //   - Any agent that reads AGENTS.md and .agents/skills: https://agents.md
 //
 // The Kool MCP server is registered by URL only: each agent signs in with
@@ -98,10 +93,9 @@ var Targets = []Target{
 		ID:              "claude",
 		Name:            "Claude Code",
 		SkillsDir:       ".claude/skills",
-		RulesFile:       "CLAUDE.md",
 		GlobalSkillsDir: ".claude/skills",
 		GlobalRulesFile: ".claude/CLAUDE.md",
-		Detect:          []string{".claude", "CLAUDE.md"},
+		Detect:          []string{".claude", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json"},
 		GlobalDetect:    []string{".claude"},
 		MCP: MCPConfig{
 			File:          ".mcp.json",
@@ -116,8 +110,6 @@ var Targets = []Target{
 		ID:              "cursor",
 		Name:            "Cursor",
 		SkillsDir:       ".cursor/skills",
-		RulesFile:       ".cursor/rules/kool.mdc",
-		RulesFormat:     RulesCursorMDC,
 		GlobalSkillsDir: ".cursor/skills",
 		GlobalRulesNote: "Cursor keeps user rules in its settings, not in a file: only the skills were installed",
 		Detect:          []string{".cursor", ".cursorrules"},
@@ -133,10 +125,9 @@ var Targets = []Target{
 		ID:              "codex",
 		Name:            "OpenAI Codex",
 		SkillsDir:       ".agents/skills",
-		RulesFile:       "AGENTS.md",
 		GlobalSkillsDir: ".agents/skills",
 		GlobalRulesFile: ".codex/AGENTS.md",
-		Detect:          []string{".codex"},
+		Detect:          []string{".codex", "AGENTS.override.md"},
 		GlobalDetect:    []string{".codex"},
 		ConfigDir:       ".codex",
 		ConfigEnv:       "CODEX_HOME",
@@ -150,10 +141,9 @@ var Targets = []Target{
 		ID:              "copilot",
 		Name:            "GitHub Copilot",
 		SkillsDir:       ".github/skills",
-		RulesFile:       ".github/copilot-instructions.md",
 		GlobalSkillsDir: ".copilot/skills",
 		GlobalRulesFile: ".copilot/copilot-instructions.md",
-		Detect:          []string{".github/copilot-instructions.md", ".github/instructions", ".github/skills"},
+		Detect:          []string{".github/copilot-instructions.md", ".github/instructions", ".github/skills", ".github/mcp.json"},
 		GlobalDetect:    []string{".copilot"},
 		ConfigDir:       ".copilot",
 		ConfigEnv:       "COPILOT_HOME",
@@ -161,6 +151,7 @@ var Targets = []Target{
 			File:          ".github/mcp.json",
 			SharedFile:    ".mcp.json",
 			ServersKey:    "mcpServers",
+			AllowBare:     true,
 			Type:          "http",
 			Command:       "copilot mcp add --transport http kool %s",
 			GlobalCommand: "copilot mcp add --transport http kool %s",
@@ -171,7 +162,6 @@ var Targets = []Target{
 		ID:              "agents",
 		Name:            "Other agents (AGENTS.md)",
 		SkillsDir:       ".agents/skills",
-		RulesFile:       "AGENTS.md",
 		GlobalSkillsDir: ".agents/skills",
 		GlobalRulesNote: "there is no shared user-level AGENTS.md: only the skills were installed",
 		Detect:          []string{"AGENTS.md", ".agents"},
@@ -213,7 +203,7 @@ func Detect(dir string, global bool, getenv func(string) string) (found []Target
 			if global {
 				base, marker = t.GlobalPath(dir, marker, getenv)
 			}
-			if _, err := os.Stat(filepath.Join(base, filepath.FromSlash(marker))); err == nil {
+			if _, err := os.Lstat(filepath.Join(base, filepath.FromSlash(marker))); err == nil {
 				found = append(found, t)
 				break
 			}

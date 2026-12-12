@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"kool-dev/kool/core/builder"
 	"kool-dev/kool/core/environment"
 	"kool-dev/kool/core/shell"
 	"kool-dev/kool/services/agents"
@@ -12,6 +13,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/AlecAivazis/survey/v2"
@@ -29,9 +32,22 @@ type KoolAgentsInstallFlags struct {
 	NoMCP  bool
 }
 
-// agentsPrompter asks which agents to install for
+// agentsRoute is how the user sets the agent files up: kool writes them, or
+// the user's own coding agent merges them from a prompt
+type agentsRoute int
+
+const (
+	routeInstall agentsRoute = iota
+	routePrompt
+)
+
+// agentsPrompter asks the interactive questions of kool agents install
 type agentsPrompter interface {
 	SelectAgents(options []agents.Target, preselected []agents.Target) ([]agents.Target, error)
+	ChooseRoute() (agentsRoute, error)
+	// ConfirmLaunch asks whether to start an agent CLI with the merge
+	// prompt; the default answer is no
+	ConfirmLaunch(command string) (bool, error)
 }
 
 // agentsFetcher downloads the skills bundle
@@ -51,14 +67,20 @@ type KoolAgentsInstall struct {
 	fetcher  func(baseURL string, env environment.EnvStorage) agentsFetcher
 	workDir  func() (string, error)
 	homeDir  func() (string, error)
+	lookPath func(string) (string, error)
 }
 
 type agentsInstallOutputJSON struct {
-	Version string          `json:"version"`
+	Status  string          `json:"status"`
+	Error   string          `json:"error,omitempty"`
+	Version string          `json:"version,omitempty"`
 	Index   string          `json:"index"`
 	Scope   string          `json:"scope"`
+	Root    string          `json:"root"`
 	DryRun  bool            `json:"dry_run"`
+	Found   []agents.Found  `json:"found"`
 	Agents  []agents.Result `json:"agents"`
+	Notes   []string        `json:"notes,omitempty"`
 }
 
 // AddKoolAgents adds the kool agents command and its subcommands
@@ -66,7 +88,8 @@ func AddKoolAgents(root *cobra.Command) {
 	agentsCmd := &cobra.Command{
 		Use:   "agents",
 		Short: "Set up coding agents (Claude Code, Cursor, Codex, Copilot) to use Kool",
-		Long: `Install the Kool skills and rules where your coding agents read them.
+		Long: `Install the Kool skills and rules where your coding agents read them, or print
+a prompt for your coding agent to merge them into the files you already have.
 
 The skills and rules are served by https://kool.dev/skills.json.`,
 		Args:                  cobra.NoArgs,
@@ -77,6 +100,7 @@ The skills and rules are served by https://kool.dev/skills.json.`,
 	}
 
 	agentsCmd.AddCommand(NewAgentsInstallCommand(NewKoolAgentsInstall()))
+	agentsCmd.AddCommand(NewAgentsPromptCommand(NewKoolAgentsPrompt()))
 	root.AddCommand(agentsCmd)
 }
 
@@ -90,6 +114,7 @@ func NewKoolAgentsInstall() *KoolAgentsInstall {
 		newAgentsFetcher,
 		os.Getwd,
 		os.UserHomeDir,
+		exec.LookPath,
 	}
 }
 
@@ -99,47 +124,61 @@ func NewAgentsInstallCommand(install *KoolAgentsInstall) (cmd *cobra.Command) {
 		Use:   "install",
 		Short: "Install the Kool skills and rules for your coding agents",
 		Long: `Install the Kool skills (kool-cloud-deploy, kool-cli) and the Kool rules
-where each coding agent reads them. Re-running updates them in place: the skill
-files are rewritten, and the rules go between the kool:begin and kool:end
-markers, so the rest of the file is left as it is.
+where your coding agents read them. kool never replaces a file of yours: it
+only adds or updates its own section, between kool:begin and kool:end markers,
+and its own skill files.
 
-If you are a coding agent, run it with --agent and your ID, never without flags:
+In a project (run it anywhere inside it: kool finds the git root, or the folder
+with kool.yml or docker-compose.yml):
 
-- Claude Code: kool agents install --agent claude
-- Cursor: kool agents install --agent cursor
-- OpenAI Codex: kool agents install --agent codex
-- GitHub Copilot: kool agents install --agent copilot
-- Any other agent that reads AGENTS.md: kool agents install --agent agents
+- The rules go into AGENTS.md, which Claude Code (2.1.277 and later), Codex,
+  Cursor and GitHub Copilot all read: one marked section, appended after your
+  content or updated in place.
+- Claude Code reads AGENTS.md only when the project has no CLAUDE.md. An
+  existing CLAUDE.md (or .claude/CLAUDE.md) that does not import AGENTS.md gets
+  a marked section with the import @AGENTS.md; a CLAUDE.md that is a link to
+  AGENTS.md is left as it is. kool never creates CLAUDE.md, Cursor rules or
+  .github/copilot-instructions.md.
+- The skills go where each chosen agent reads skills:
+  claude: .claude/skills/, cursor: .cursor/skills/, codex and agents:
+  .agents/skills/, copilot: .github/skills/. A .kool-skills.json there lists
+  them, so a later install removes the files a new version drops (never a
+  file you changed).
+- A file kool must not change (a symbolic link, a read-only file, a broken
+  Kool section) is left alone and reported, with the reason.
 
-Add --dry-run first to see the files, and --output json to read the result.
-
-Where each agent's files go, in the project (with --global, under your home directory):
-
-- claude: .claude/skills/, a section in CLAUDE.md (--global: ~/.claude/skills/, ~/.claude/CLAUDE.md)
-- cursor: .cursor/skills/, .cursor/rules/kool.mdc (--global: ~/.cursor/skills/ only)
-- codex: .agents/skills/, a section in AGENTS.md (--global: ~/.agents/skills/, $CODEX_HOME/AGENTS.md or ~/.codex/AGENTS.md)
-- copilot: .github/skills/, a section in .github/copilot-instructions.md (--global: ~/.copilot/skills/, ~/.copilot/copilot-instructions.md, or under $COPILOT_HOME)
-- agents: .agents/skills/, a section in AGENTS.md (--global: ~/.agents/skills/ only)
-
-Claude Code and Cursor also offer each skill as a slash command (/kool-cloud-deploy).
+With --global, under your home directory: claude: ~/.claude/skills/ and a
+section in ~/.claude/CLAUDE.md; cursor: ~/.cursor/skills/; codex:
+~/.agents/skills/ and a section in $CODEX_HOME/AGENTS.md (or ~/.codex/AGENTS.md);
+copilot: ~/.copilot/skills/ and a section in ~/.copilot/copilot-instructions.md
+(or under $COPILOT_HOME); agents: ~/.agents/skills/.
 
 It also registers the Kool MCP server (https://kool.dev/mcp, streamable HTTP).
 Only its URL is written: your agent signs you in to kool.dev with OAuth, and no
-token is stored. Other servers and keys in the file are kept, in order (the file
-is re-indented with 2 spaces); a file that is not plain JSON, is a symbolic link,
-or has a "kool" server with another URL, is left alone and kool prints what to
-do instead. --no-mcp skips this.
+token is stored. The "kool" entry is inserted into the file as it is (its
+indentation and line endings kept); a file that is not plain JSON, is a
+symbolic link, or has a "kool" server with another URL, is left alone and kool
+prints what to do instead. --no-mcp skips this.
 
 - claude: .mcp.json (--global: prints 'claude mcp add --transport http --scope user kool https://kool.dev/mcp')
 - cursor: .cursor/mcp.json (--global: ~/.cursor/mcp.json)
 - codex: prints 'codex mcp add kool --url https://kool.dev/mcp' (Codex keeps it in its TOML config)
-- copilot: .mcp.json when the project has one (the Copilot CLI reads it first), else .github/mcp.json (--global: prints 'copilot mcp add --transport http kool https://kool.dev/mcp')
+- copilot: .mcp.json when the project has one or claude is installed too (the Copilot CLI reads it first), else .github/mcp.json (--global: prints 'copilot mcp add --transport http kool https://kool.dev/mcp')
 - agents: prints the server URL to add in your agent's MCP settings
 
-Without --agent or --all, kool asks which agents to set up in a terminal,
-pre-selecting the ones it finds (.claude, .cursor, .codex, AGENTS.md...);
---yes takes the ones it finds without asking. Without a terminal it never asks:
-it fails and lists these options.`,
+Which agents: --agent picks them, --all takes every one. Otherwise kool looks at
+what the project has (.claude, CLAUDE.md, .cursor, .codex, .github/copilot-*,
+AGENTS.md...) and at the agent running it. In a terminal it shows what it found
+and asks, pre-selecting those, then asks whether to write the files or to print
+a prompt for your agent to merge them (and, if claude or codex is installed,
+whether to start it with that prompt). Without a terminal, with --yes or with
+--output json, it never asks: it takes the agents it found, or "agents"
+(AGENTS.md and .agents/skills/) when it found none.
+
+If you are a coding agent, run it with --agent and your ID: claude, cursor,
+codex, copilot, or agents for any other agent that reads AGENTS.md. Add
+--dry-run first to see the files, and --output json to read the result. To merge
+the rules into the project's agent files yourself, read 'kool agents prompt'.`,
 		Example: `kool agents install --agent claude
 kool agents install --agent claude,cursor --dry-run
 kool agents install --all --global
@@ -152,7 +191,7 @@ kool agents install --yes --output json`,
 
 	cmd.Flags().StringSliceVar(&install.Flags.Agents, "agent", []string{}, "Agents to install for, comma-separated: "+strings.Join(agents.IDs(), ", "))
 	cmd.Flags().BoolVar(&install.Flags.All, "all", false, "Install for every supported agent")
-	cmd.Flags().BoolVarP(&install.Flags.Yes, "yes", "y", false, "Without --agent or --all, install for the agents found here without asking")
+	cmd.Flags().BoolVarP(&install.Flags.Yes, "yes", "y", false, "Don't ask: install for the agents found here (or for \"agents\" when none is)")
 	cmd.Flags().BoolVar(&install.Flags.DryRun, "dry-run", false, "Show which files would be written, and write nothing")
 	cmd.Flags().BoolVar(&install.Flags.Global, "global", false, "Install for your user (under your home directory) instead of this project")
 	cmd.Flags().BoolVar(&install.Flags.NoMCP, "no-mcp", false, "Don't register the Kool MCP server")
@@ -160,35 +199,54 @@ kool agents install --yes --output json`,
 	return
 }
 
+// interactive tells whether install may ask questions
+func (a *KoolAgentsInstall) interactive() bool {
+	return a.Shell().IsTerminal() && !a.Shell().IsJSONOutput() && !a.Flags.Yes && !a.Flags.All && len(a.Flags.Agents) == 0
+}
+
 // Execute runs the agents install logic
 func (a *KoolAgentsInstall) Execute(args []string) (err error) {
 	var (
 		root     string
+		rootHow  string
 		targets  []agents.Target
+		route    agentsRoute
 		bundle   *agents.Bundle
 		results  []agents.Result
 		site     agentsSite
+		found    []agents.Found
 		jsonMode = a.Shell().IsJSONOutput()
 	)
+
+	if a.Flags.All && len(a.Flags.Agents) > 0 {
+		return errors.New("pass either --agent or --all, not both")
+	}
 
 	if site, err = resolveAgentsSite(a.env, a.Shell()); err != nil {
 		return
 	}
+
+	if root, rootHow, err = a.installRoot(); err != nil {
+		return
+	}
+
+	if !a.Flags.Global {
+		found = agents.Survey(root)
+	}
+
+	if !jsonMode {
+		a.printFound(root, rootHow, found)
+	}
+
+	if targets, route, err = a.chooseTargets(root); err != nil || len(targets) == 0 {
+		return
+	}
+
+	if route == routePrompt {
+		return a.offerPrompt(site, found, targets)
+	}
+
 	fetcher := a.fetcher(site.BaseURL, a.env)
-
-	if a.Flags.Global {
-		root, err = a.homeDir()
-	} else {
-		root, err = a.workDir()
-	}
-	if err != nil {
-		return
-	}
-
-	if targets, err = a.chooseTargets(root, jsonMode); err != nil || len(targets) == 0 {
-		return
-	}
-
 	if bundle, err = fetcher.Fetch(context.Background()); err != nil {
 		return
 	}
@@ -203,27 +261,109 @@ func (a *KoolAgentsInstall) Execute(args []string) (err error) {
 		installer.MCPURL = mcpServerURL(site.BaseURL)
 	}
 
-	if results, err = installer.Install(bundle, targets); err != nil {
+	results, err = installer.Install(bundle, targets)
+
+	// what was done is reported even when something failed on the way
+	if jsonMode {
+		if printErr := a.printJSON(bundle, root, found, results, err); printErr != nil && err == nil {
+			err = printErr
+		}
 		return
 	}
 
-	if jsonMode {
-		return a.printJSON(bundle, results)
-	}
-
-	a.printText(bundle, results)
+	a.printText(bundle, results, err)
 	return
 }
 
-// chooseTargets resolves the agents to install for from the flags, the
-// interactive prompt, or the agents found in root
-func (a *KoolAgentsInstall) chooseTargets(root string, jsonMode bool) (targets []agents.Target, err error) {
-	if a.Flags.All && len(a.Flags.Agents) > 0 {
-		return nil, errors.New("pass either --agent or --all, not both")
+// installRoot is the home directory with --global, else the project root:
+// the git root, or the nearest folder with kool.yml or docker-compose.yml,
+// or the working directory. Project files are never written into the home
+// directory itself.
+func (a *KoolAgentsInstall) installRoot() (root, how string, err error) {
+	var home string
+	if home, err = a.homeDir(); err != nil {
+		return
 	}
 
+	if a.Flags.Global {
+		return home, "your home directory", nil
+	}
+
+	var cwd string
+	if cwd, err = a.workDir(); err != nil {
+		return
+	}
+
+	root, how = findProjectRoot(cwd, home)
+	if samePath(root, home) {
+		err = fmt.Errorf("%s is your home directory: kool agents install writes project files (AGENTS.md, skills) into the project root, so run it inside a project, or pass --global to install for your user", root)
+	}
+	return
+}
+
+// projectMarkers make a folder a project root when there is no git root
+var projectMarkers = []string{"kool.yml", "kool.yaml", "docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"}
+
+// findProjectRoot walks up from cwd to the project root: the git root (not
+// a git repository holding the home directory, such as a dotfiles one),
+// else the nearest folder below the home directory with kool.yml or a
+// docker-compose file, else cwd itself
+func findProjectRoot(cwd, home string) (root, how string) {
+	cwd = filepath.Clean(cwd)
+
+	for dir := cwd; ; dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			if !isHomeOrAbove(dir, home) {
+				return dir, "the git root"
+			}
+			break
+		}
+		if filepath.Dir(dir) == dir {
+			break
+		}
+	}
+
+	for dir := cwd; !isHomeOrAbove(dir, home); dir = filepath.Dir(dir) {
+		for _, marker := range projectMarkers {
+			if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
+				return dir, "the folder with " + marker
+			}
+		}
+		if filepath.Dir(dir) == dir {
+			break
+		}
+	}
+
+	return cwd, "the working directory"
+}
+
+// isHomeOrAbove tells whether dir is the home directory or one of its
+// parents
+func isHomeOrAbove(dir, home string) bool {
+	if home == "" {
+		return false
+	}
+	dir, home = canonicalPath(dir), canonicalPath(home)
+	rel, err := filepath.Rel(dir, home)
+	return err == nil && (rel == "." || !strings.HasPrefix(rel, ".."))
+}
+
+func samePath(a, b string) bool {
+	return canonicalPath(a) == canonicalPath(b)
+}
+
+func canonicalPath(p string) string {
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return resolved
+	}
+	return filepath.Clean(p)
+}
+
+// chooseTargets resolves the agents to install for, and how: from the
+// flags, the interactive questions, or what the project has
+func (a *KoolAgentsInstall) chooseTargets(root string) (targets []agents.Target, route agentsRoute, err error) {
 	if a.Flags.All {
-		return agents.Targets, nil
+		return agents.Targets, routeInstall, nil
 	}
 
 	if len(a.Flags.Agents) > 0 {
@@ -231,7 +371,7 @@ func (a *KoolAgentsInstall) chooseTargets(root string, jsonMode bool) (targets [
 		for _, id := range a.Flags.Agents {
 			t, ok := agents.Find(id)
 			if !ok {
-				return nil, fmt.Errorf("unknown agent %q: pick from %s, or pass --all", id, strings.Join(agents.IDs(), ", "))
+				return nil, routeInstall, fmt.Errorf("unknown agent %q: pick from %s, or pass --all", id, strings.Join(agents.IDs(), ", "))
 			}
 			if !seen[t.ID] {
 				seen[t.ID] = true
@@ -241,17 +381,14 @@ func (a *KoolAgentsInstall) chooseTargets(root string, jsonMode bool) (targets [
 		return
 	}
 
-	detected := agents.Detect(root, a.Flags.Global, a.env.Get)
+	detected := a.detected(root)
 
-	if a.Flags.Yes {
+	if !a.interactive() {
 		if len(detected) == 0 {
-			return nil, fmt.Errorf("no coding agent found here; %s", a.choices())
+			t, _ := agents.Find("agents")
+			detected = []agents.Target{t}
 		}
-		return detected, nil
-	}
-
-	if jsonMode || !a.Shell().IsTerminal() {
-		return nil, fmt.Errorf("no agent chosen, and kool only asks in a terminal; %s", a.choices())
+		return detected, routeInstall, nil
 	}
 
 	if targets, err = a.prompter.SelectAgents(agents.Targets, detected); err != nil {
@@ -260,38 +397,29 @@ func (a *KoolAgentsInstall) chooseTargets(root string, jsonMode bool) (targets [
 
 	if len(targets) == 0 {
 		a.Shell().Warning("No agent selected; nothing was installed.")
+		return
 	}
 
+	route, err = a.prompter.ChooseRoute()
 	return
 }
 
-// choices tells how to pick agents without a prompt
-func (a *KoolAgentsInstall) choices() string {
-	msg := fmt.Sprintf("pass --agent with one or more of %s (comma-separated), --all for every one, or --yes for the ones found here", strings.Join(agents.IDs(), ", "))
+// detected are the agents the project (or home directory) shows, and the
+// agent running kool, in the order of agents.Targets
+func (a *KoolAgentsInstall) detected(root string) (targets []agents.Target) {
+	running, _ := agents.Find(agentForClient(api.DetectClient(a.env)))
+	found := agents.Detect(root, a.Flags.Global, a.env.Get)
 
-	if found := agents.Detect(a.rootForHint(), a.Flags.Global, a.env.Get); len(found) > 0 {
-		var ids []string
-		for _, t := range found {
-			ids = append(ids, t.ID)
+	for _, t := range agents.Targets {
+		isFound := t.ID == running.ID
+		for _, f := range found {
+			isFound = isFound || f.ID == t.ID
 		}
-		msg += fmt.Sprintf(" (found: %s)", strings.Join(ids, ", "))
+		if isFound {
+			targets = append(targets, t)
+		}
 	}
-
-	if t, ok := agents.Find(agentForClient(api.DetectClient(a.env))); ok {
-		msg += fmt.Sprintf("; you seem to be %s: run 'kool agents install --agent %s'", t.Name, t.ID)
-	}
-
-	return msg
-}
-
-func (a *KoolAgentsInstall) rootForHint() string {
-	var root string
-	if a.Flags.Global {
-		root, _ = a.homeDir()
-	} else {
-		root, _ = a.workDir()
-	}
-	return root
+	return
 }
 
 // agentForClient maps the client the CLI reports to the API to an agent ID
@@ -307,20 +435,109 @@ func agentForClient(client string) string {
 	return ""
 }
 
-func (a *KoolAgentsInstall) printJSON(bundle *agents.Bundle, results []agents.Result) (err error) {
+// printFound says where kool installs and what it found there
+func (a *KoolAgentsInstall) printFound(root, how string, found []agents.Found) {
+	if a.Flags.Global {
+		a.Shell().Println("Installing for your user, under " + root)
+		return
+	}
+
+	a.Shell().Println(fmt.Sprintf("Project: %s (%s)", root, how))
+	if len(found) == 0 {
+		a.Shell().Println("Found no agent files yet.")
+		return
+	}
+
+	a.Shell().Println("Found:")
+	for _, f := range found {
+		a.Shell().Println("  " + describeFound(f))
+	}
+}
+
+func describeFound(f agents.Found) string {
+	line := f.Path
+	if f.LinkTo != "" {
+		line += " -> " + f.LinkTo
+	}
+	if f.Note != "" {
+		line += " (" + f.Note + ")"
+	}
+	return line
+}
+
+// offerPrompt prints the merge prompt and, when an agent CLI is on the PATH,
+// offers to start it with the prompt; it starts only on an explicit yes
+func (a *KoolAgentsInstall) offerPrompt(site agentsSite, found []agents.Found, targets []agents.Target) (err error) {
+	prompt := mergePrompt(site.BaseURL, found, targets)
+
+	a.Shell().Println("")
+	a.Shell().Println("Paste this into your coding agent (nothing was written):")
+	a.Shell().Println("")
+	a.Shell().Println(prompt)
+	a.Shell().Println("")
+
+	for _, cli := range launchableAgents(targets) {
+		if _, lookErr := a.lookPath(cli); lookErr != nil {
+			continue
+		}
+
+		var launch bool
+		if launch, err = a.prompter.ConfirmLaunch(cli); err != nil || !launch {
+			return
+		}
+
+		return a.Shell().Interactive(builder.NewCommand(cli), prompt)
+	}
+
+	return
+}
+
+// launchableAgents are the agent CLIs that take a first prompt as their
+// argument, for the chosen agents
+func launchableAgents(targets []agents.Target) (clis []string) {
+	for _, t := range targets {
+		switch t.ID {
+		case "claude":
+			clis = append(clis, "claude")
+		case "codex":
+			clis = append(clis, "codex")
+		}
+	}
+	return
+}
+
+func (a *KoolAgentsInstall) printJSON(bundle *agents.Bundle, root string, found []agents.Found, results []agents.Result, installErr error) (err error) {
 	scope := "project"
 	if a.Flags.Global {
 		scope = "global"
 	}
 
-	var payload []byte
-	if payload, err = json.Marshal(agentsInstallOutputJSON{
+	out := agentsInstallOutputJSON{
+		Status:  "installed",
 		Version: bundle.Index.Version,
 		Index:   bundle.IndexURL,
 		Scope:   scope,
+		Root:    root,
 		DryRun:  a.Flags.DryRun,
+		Found:   found,
 		Agents:  results,
-	}); err != nil {
+		Notes:   summaryNotes(results, a.Flags.Global),
+	}
+	if out.Found == nil {
+		out.Found = []agents.Found{}
+	}
+	if out.Agents == nil {
+		out.Agents = []agents.Result{}
+	}
+	if a.Flags.DryRun {
+		out.Status = "dry-run"
+	}
+	if installErr != nil {
+		out.Status, out.Error = "failed", installErr.Error()
+	}
+
+	var payload []byte
+	if payload, err = json.Marshal(out); err != nil {
 		return
 	}
 
@@ -328,21 +545,72 @@ func (a *KoolAgentsInstall) printJSON(bundle *agents.Bundle, results []agents.Re
 	return
 }
 
-func (a *KoolAgentsInstall) printText(bundle *agents.Bundle, results []agents.Result) {
+// summaryNotes are the notes about the install as a whole
+func summaryNotes(results []agents.Result, global bool) (notes []string) {
+	if global {
+		return
+	}
+
+	for _, r := range results {
+		for _, f := range r.Files {
+			if f.Kind == agents.KindRules && f.Path == agents.ProjectRulesFile && f.Action != agents.ActionSkipped {
+				notes = append(notes, "The Kool rules are in AGENTS.md, which Claude Code, Codex, Cursor and GitHub Copilot read. kool only changes its marked section.")
+				break
+			}
+		}
+		if len(notes) > 0 {
+			break
+		}
+	}
+
+	for _, r := range results {
+		for _, f := range r.Files {
+			if f.Action == agents.ActionSkipped {
+				return append(notes, "Some files were left alone. To have your coding agent merge the Kool rules into them instead, run: kool agents prompt")
+			}
+		}
+	}
+
+	return
+}
+
+func (a *KoolAgentsInstall) printText(bundle *agents.Bundle, results []agents.Result, installErr error) {
 	verbs := map[string]string{
 		agents.ActionCreate:    "created",
 		agents.ActionUpdate:    "updated",
 		agents.ActionUnchanged: "unchanged",
+		agents.ActionSkipped:   "skipped",
+		agents.ActionRemove:    "removed",
 	}
 	if a.Flags.DryRun {
 		verbs[agents.ActionCreate] = "would create"
 		verbs[agents.ActionUpdate] = "would update"
+		verbs[agents.ActionRemove] = "would remove"
 	}
+
+	line := func(fr agents.FileResult) string {
+		text := fmt.Sprintf("  %-12s %s", verbs[fr.Action], fr.Path)
+		if fr.Detail != "" {
+			text += ": " + fr.Detail
+		}
+		return text
+	}
+
+	// the project's rules files are shared by every agent: listed once
+	var shared []agents.FileResult
+	sharedSeen := map[string]bool{}
 
 	for _, result := range results {
 		a.Shell().Println(fmt.Sprintf("%s (%s):", result.Name, result.Agent))
 		for _, file := range result.Files {
-			a.Shell().Println(fmt.Sprintf("  %-12s %s", verbs[file.Action], file.Path))
+			if !a.Flags.Global && file.Kind == agents.KindRules {
+				if !sharedSeen[file.Path] {
+					sharedSeen[file.Path] = true
+					shared = append(shared, file)
+				}
+				continue
+			}
+			a.Shell().Println(line(file))
 		}
 		a.printMCP(result.MCP, verbs)
 		for _, note := range result.Notes {
@@ -350,12 +618,25 @@ func (a *KoolAgentsInstall) printText(bundle *agents.Bundle, results []agents.Re
 		}
 	}
 
-	if a.Flags.DryRun {
-		a.Shell().Info(fmt.Sprintf("Dry run: nothing was written (Kool skills %s).", bundle.Index.Version))
-		return
+	if len(shared) > 0 {
+		a.Shell().Println("Rules (every agent):")
+		for _, file := range shared {
+			a.Shell().Println(line(file))
+		}
 	}
 
-	a.Shell().Success(fmt.Sprintf("Kool skills %s installed. Ask your agent to deploy with the kool-cloud-deploy skill.", bundle.Index.Version))
+	for _, note := range summaryNotes(results, a.Flags.Global) {
+		a.Shell().Println(note)
+	}
+
+	switch {
+	case installErr != nil:
+		a.Shell().Warning("Stopped before the end: the files above were handled, the rest was not.")
+	case a.Flags.DryRun:
+		a.Shell().Info(fmt.Sprintf("Dry run: nothing was written (Kool skills %s).", bundle.Index.Version))
+	default:
+		a.Shell().Success(fmt.Sprintf("Kool skills %s installed. Ask your agent to deploy with the kool-cloud-deploy skill.", bundle.Index.Version))
+	}
 }
 
 // printMCP shows an agent's MCP registration: the file written, or the
@@ -445,7 +726,7 @@ func newAgentsFetcher(baseURL string, env environment.EnvStorage) agentsFetcher 
 	return agents.NewFetcher(baseURL, header)
 }
 
-// surveyAgentsPrompter asks with a terminal multi-select
+// surveyAgentsPrompter asks with terminal prompts
 type surveyAgentsPrompter struct{}
 
 func (p *surveyAgentsPrompter) SelectAgents(options []agents.Target, preselected []agents.Target) (selected []agents.Target, err error) {
@@ -468,16 +749,13 @@ func (p *surveyAgentsPrompter) SelectAgents(options []agents.Target, preselected
 	}
 
 	prompt := &survey.MultiSelect{
-		Message: "Install the Kool skills and rules for which agents?",
-		Help:    "Found here are pre-selected. Space toggles, Enter confirms.",
+		Message: "Set up the Kool skills and rules for which agents?",
+		Help:    "The ones found here are pre-selected. Space toggles, Enter confirms.",
 		Options: labels,
 		Default: defaults,
 	}
 
-	if err = survey.AskOne(prompt, &answers); err != nil {
-		if err == terminal.InterruptErr {
-			err = shell.ErrUserCancelled
-		}
+	if err = askOne(prompt, &answers); err != nil {
 		return
 	}
 
@@ -485,5 +763,46 @@ func (p *surveyAgentsPrompter) SelectAgents(options []agents.Target, preselected
 		selected = append(selected, byLabel[answer])
 	}
 
+	return
+}
+
+const (
+	routeInstallLabel = "kool writes them: a marked section in AGENTS.md (and an @AGENTS.md import in CLAUDE.md), and the skill files"
+	routePromptLabel  = "My coding agent merges them: print a prompt to paste (writes nothing)"
+)
+
+func (p *surveyAgentsPrompter) ChooseRoute() (route agentsRoute, err error) {
+	var answer string
+	prompt := &survey.Select{
+		Message: "How do you want to add them? kool never removes what is already in your files.",
+		Options: []string{routeInstallLabel, routePromptLabel},
+		Default: routeInstallLabel,
+	}
+
+	if err = askOne(prompt, &answer); err != nil {
+		return
+	}
+
+	if answer == routePromptLabel {
+		route = routePrompt
+	}
+	return
+}
+
+func (p *surveyAgentsPrompter) ConfirmLaunch(cli string) (launch bool, err error) {
+	no, yes := "No, I'll paste it myself", fmt.Sprintf("Yes, start %s with this prompt now", cli)
+
+	var answer string
+	if err = askOne(&survey.Select{Message: fmt.Sprintf("%s is installed. Start it with this prompt?", cli), Options: []string{no, yes}, Default: no}, &answer); err != nil {
+		return
+	}
+
+	return answer == yes, nil
+}
+
+func askOne(prompt survey.Prompt, answer interface{}) (err error) {
+	if err = survey.AskOne(prompt, answer); err == terminal.InterruptErr {
+		err = shell.ErrUserCancelled
+	}
 	return
 }

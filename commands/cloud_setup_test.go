@@ -52,7 +52,7 @@ func TestCloudSetupWritesAgentRules(t *testing.T) {
 	if len(rules.dirs) != 1 || rules.dirs[0] != dir {
 		t.Errorf("expected the rules written into %s, got %v", dir, rules.dirs)
 	}
-	if out := strings.Join(s.shell.(*shell.FakeShell).OutLines, "\n"); !strings.Contains(out, "Wrote the Kool rules for coding agents: AGENTS.md (created)") {
+	if out := strings.Join(s.shell.(*shell.FakeShell).OutLines, "\n"); !strings.Contains(out, "Kool rules for coding agents: AGENTS.md created") {
 		t.Errorf("missing the rules line in:\n%s", out)
 	}
 }

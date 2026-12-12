@@ -32,22 +32,57 @@ func TestMergeMCPServer(t *testing.T) {
 			want:     "{\n  \"mcpServers\": {\n    \"kool\": {\n      \"type\": \"http\",\n      \"url\": \"https://kool.dev/mcp\"\n    }\n  }\n}\n",
 		},
 		{
-			name:     "keeps other servers and keys, in order",
+			name:     "a one-line file stays on one line, every byte kept",
 			cfg:      MCPConfig{ServersKey: "mcpServers"},
 			existing: `{"z": 1, "mcpServers": {"b": {"command": "npx", "args": ["x"]}, "a": {"url": "https://a.example/mcp"}}, "a": "<b>"}`,
-			want:     "{\n  \"z\": 1,\n  \"mcpServers\": {\n    \"b\": {\n      \"command\": \"npx\",\n      \"args\": [\n        \"x\"\n      ]\n    },\n    \"a\": {\n      \"url\": \"https://a.example/mcp\"\n    },\n    \"kool\": {\n      \"url\": \"https://kool.dev/mcp\"\n    }\n  },\n  \"a\": \"<b>\"\n}\n",
+			want:     `{"z": 1, "mcpServers": {"b": {"command": "npx", "args": ["x"]}, "a": {"url": "https://a.example/mcp"}, "kool": {"url": "https://kool.dev/mcp"}}, "a": "<b>"}`,
 		},
 		{
-			name:     "adds the servers key when missing",
+			name:     "adds the servers key when missing, keeping CRLF",
 			cfg:      claude,
-			existing: "{\"inputs\": []}\r\n",
-			want:     "{\n  \"inputs\": [],\n  \"mcpServers\": {\n    \"kool\": {\n      \"type\": \"http\",\n      \"url\": \"https://kool.dev/mcp\"\n    }\n  }\n}\n",
+			existing: "{\r\n  \"inputs\": []\r\n}\r\n",
+			want:     "{\r\n  \"inputs\": [],\r\n  \"mcpServers\": {\r\n    \"kool\": {\r\n      \"type\": \"http\",\r\n      \"url\": \"https://kool.dev/mcp\"\r\n    }\r\n  }\r\n}\r\n",
 		},
 		{
 			name:     "keys are kept as written",
 			cfg:      MCPConfig{ServersKey: "mcpServers"},
-			existing: `{"caf\u00e9": "<b>", "ação": 1, "mcpServers": {}}`,
+			existing: "{\n  \"caf\\u00e9\": \"<b>\",\n  \"ação\": 1,\n  \"mcpServers\": {}\n}\n",
 			want:     "{\n  \"caf\\u00e9\": \"<b>\",\n  \"ação\": 1,\n  \"mcpServers\": {\n    \"kool\": {\n      \"url\": \"https://kool.dev/mcp\"\n    }\n  }\n}\n",
+		},
+		{
+			name:     "tabs are kept",
+			cfg:      claude,
+			existing: "{\n\t\"mcpServers\": {\n\t\t\"github\": {\"type\": \"http\", \"url\": \"https://api.githubcopilot.com/mcp/\"}\n\t}\n}\n",
+			want:     "{\n\t\"mcpServers\": {\n\t\t\"github\": {\"type\": \"http\", \"url\": \"https://api.githubcopilot.com/mcp/\"},\n\t\t\"kool\": {\n\t\t\t\"type\": \"http\",\n\t\t\t\"url\": \"https://kool.dev/mcp\"\n\t\t}\n\t}\n}\n",
+		},
+		{
+			name:     "four spaces are kept",
+			cfg:      MCPConfig{ServersKey: "mcpServers"},
+			existing: "{\n    \"mcpServers\": {\n        \"a\": {\n            \"command\": \"x\"\n        }\n    },\n    \"z\": true\n}",
+			want:     "{\n    \"mcpServers\": {\n        \"a\": {\n            \"command\": \"x\"\n        },\n        \"kool\": {\n            \"url\": \"https://kool.dev/mcp\"\n        }\n    },\n    \"z\": true\n}",
+		},
+		{
+			name:     "an empty object",
+			cfg:      MCPConfig{ServersKey: "mcpServers"},
+			existing: "{}\n",
+			want:     "{\n  \"mcpServers\": {\n    \"kool\": {\n      \"url\": \"https://kool.dev/mcp\"\n    }\n  }\n}\n",
+		},
+		{
+			name:     "Copilot's bare format gets kool at the top level",
+			cfg:      MCPConfig{ServersKey: "mcpServers", Type: "http", AllowBare: true},
+			existing: "{\n  \"github\": {\n    \"type\": \"http\",\n    \"url\": \"https://api.githubcopilot.com/mcp/\"\n  }\n}\n",
+			want:     "{\n  \"github\": {\n    \"type\": \"http\",\n    \"url\": \"https://api.githubcopilot.com/mcp/\"\n  },\n  \"kool\": {\n    \"type\": \"http\",\n    \"url\": \"https://kool.dev/mcp\"\n  }\n}\n",
+		},
+		{
+			name:     "the bare format with kool in it already",
+			cfg:      MCPConfig{ServersKey: "mcpServers", Type: "http", AllowBare: true},
+			existing: `{"kool": {"type": "http", "url": "https://kool.dev/mcp"}}`,
+		},
+		{
+			name:     "the bare format, for an agent that doesn't read it",
+			cfg:      claude,
+			existing: `{"github": {"type": "http", "url": "https://api.githubcopilot.com/mcp/"}}`,
+			err:      "bare",
 		},
 		{
 			name:     "a url-only kool server is fine where no type is needed",
@@ -145,9 +180,10 @@ func TestInstallRegistersMCPServer(t *testing.T) {
 
 	mcp := mcpByAgent(results)
 	for id, want := range map[string]struct{ path, action, command string }{
-		"claude":  {".mcp.json", ActionCreate, ""},
-		"cursor":  {".cursor/mcp.json", ActionCreate, ""},
-		"copilot": {".mcp.json", ActionCreate, ""},
+		"claude": {".mcp.json", ActionCreate, ""},
+		"cursor": {".cursor/mcp.json", ActionCreate, ""},
+		// claude wrote the shared .mcp.json first: the same in a dry run
+		"copilot": {".mcp.json", ActionUnchanged, ""},
 		"codex":   {"", ActionManual, "codex mcp add kool --url https://kool.dev/mcp"},
 		"agents":  {"", ActionManual, ""},
 	} {

@@ -34,6 +34,9 @@ type MCPConfig struct {
 	GlobalFile string
 	// ServersKey is the object that holds the servers (mcpServers)
 	ServersKey string
+	// AllowBare accepts a config whose top-level keys are the servers
+	// themselves, without ServersKey (Copilot)
+	AllowBare bool
 	// Type is the entry's "type" field ("http"), or empty when the agent
 	// tells a remote server by its url alone
 	Type string
@@ -64,6 +67,9 @@ type MCPResult struct {
 var (
 	errMCPConflict = errors.New("conflict")
 	errMCPType     = errors.New("type")
+	// errMCPBare: the config keeps its servers at the top level, and the
+	// agent reads them under its servers key only
+	errMCPBare = errors.New("bare")
 )
 
 // remoteTypes are the "type" values an agent reads as a streamable HTTP
@@ -89,7 +95,10 @@ func (in *Installer) installMCP(t Target) (result *MCPResult, err error) {
 	if in.Global {
 		file, command = t.MCP.GlobalFile, t.MCP.GlobalCommand
 	} else if t.MCP.SharedFile != "" {
-		if _, statErr := os.Lstat(filepath.Join(in.Root, filepath.FromSlash(t.MCP.SharedFile))); statErr == nil {
+		// the shared file wins when the project has it, or when another
+		// agent of this install writes it: planned up front, so a dry run
+		// picks the same file as the real run
+		if _, statErr := os.Lstat(filepath.Join(in.Root, filepath.FromSlash(t.MCP.SharedFile))); statErr == nil || in.mcpPlanned[t.MCP.SharedFile] {
 			file = t.MCP.SharedFile
 		}
 	}
@@ -112,14 +121,6 @@ func (in *Installer) installMCP(t Target) (result *MCPResult, err error) {
 	full := filepath.Join(base, filepath.FromSlash(rel))
 	result.Path = in.display(full)
 
-	if done, ok := in.mcpDone[full]; ok {
-		result.Action, result.Reason = done.Action, done.Reason
-		if result.Action == ActionSkipped {
-			result.Command = command
-		}
-		return
-	}
-
 	skip := func(reason string) (*MCPResult, error) {
 		result.Action = ActionSkipped
 		result.Reason = reason
@@ -127,7 +128,6 @@ func (in *Installer) installMCP(t Target) (result *MCPResult, err error) {
 		if command == "" {
 			result.Reason += fmt.Sprintf(": add %s under %q yourself", mcpEntryNamed(t.MCP, in.MCPURL), t.MCP.ServersKey)
 		}
-		in.mcpDone[full] = result
 		return result, nil
 	}
 
@@ -135,9 +135,15 @@ func (in *Installer) installMCP(t Target) (result *MCPResult, err error) {
 		return skip(linkErr.Error())
 	}
 
-	existing, readErr := os.ReadFile(full)
+	// a file another agent of this install already merged into is read as
+	// it will be, so a dry run reports what the real run does
+	existing, planned := in.mcpPlannedContent[full]
+	var readErr error
+	if !planned {
+		existing, readErr = os.ReadFile(full)
+	}
 	switch {
-	case os.IsNotExist(readErr):
+	case planned && existing == nil, !planned && os.IsNotExist(readErr):
 		result.Action = ActionCreate
 		existing = nil
 	case readErr != nil:
@@ -146,21 +152,28 @@ func (in *Installer) installMCP(t Target) (result *MCPResult, err error) {
 		result.Action = ActionUpdate
 	}
 
+	if info, statErr := os.Stat(full); statErr == nil && info.Mode().Perm()&0o200 == 0 {
+		return skip(fmt.Sprintf("%s is read-only; kool left it as it is", result.Path))
+	}
+
 	content, mergeErr := mergeMCPServer(existing, t.MCP, in.MCPURL)
 	switch {
 	case errors.Is(mergeErr, errMCPConflict):
 		return skip(fmt.Sprintf("%s already has a %q server with another URL; kool left it as it is", result.Path, MCPServerName))
+	case errors.Is(mergeErr, errMCPBare):
+		return skip(fmt.Sprintf("%s keeps its servers at the top level (the format some Copilot configs use), where %s doesn't read them; kool left it as it is", result.Path, t.Name))
 	case errors.Is(mergeErr, errMCPType):
 		return skip(fmt.Sprintf("%s has a %q server without \"type\": %q, which the agent won't read as a remote server; kool left it as it is", result.Path, MCPServerName, t.MCP.Type))
 	case mergeErr != nil:
 		return skip(fmt.Sprintf("%s is not plain JSON (%v); kool left it as it is", result.Path, mergeErr))
 	case content == nil:
 		result.Action = ActionUnchanged
+		return
 	}
 
-	in.mcpDone[full] = result
+	in.mcpPlannedContent[full] = content
 
-	if in.DryRun || result.Action == ActionUnchanged {
+	if in.DryRun {
 		return
 	}
 
@@ -199,78 +212,237 @@ func mcpEntry(cfg MCPConfig, url string) []byte {
 
 // mergeMCPServer adds the Kool server to the JSON config in existing, and
 // returns the new content, or nil when the config already has it (a kool
-// server with the same URL, whatever else the user set on it). Every other
-// key and server is kept, in its order, keys byte for byte. It fails with
-// errMCPConflict when a kool server points elsewhere, errMCPType when the
-// agent needs a type the kool server lacks, and with a parse error when
-// existing is not a JSON object (comments included: kool does not rewrite
-// JSONC). Of duplicate keys, the last counts, as JSON readers do.
+// server with the same URL, whatever else the user set on it). The entry
+// is inserted into the file as it is: every other byte is kept (keys,
+// values, their order, comments-free formatting), and the new lines take
+// the file's indentation (spaces or tabs, and their width) and line
+// endings (CRLF in a CRLF file). A file whose servers are its top-level
+// keys (the bare format some Copilot configs use, cfg.AllowBare) gets
+// "kool" at the top level, not a competing servers key.
+//
+// It fails with errMCPConflict when a kool server points elsewhere,
+// errMCPType when the agent needs a type the kool server lacks, and with a
+// parse error when existing is not a JSON object (comments included: kool
+// does not rewrite JSONC). Of duplicate keys, the last counts, as JSON
+// readers do.
 func mergeMCPServer(existing []byte, cfg MCPConfig, url string) (content []byte, err error) {
 	if bytes.HasPrefix(existing, []byte("\xef\xbb\xbf")) {
 		return nil, errors.New("it starts with a byte-order mark")
 	}
 
-	var top []member
-	if len(bytes.TrimSpace(existing)) > 0 {
-		if top, err = parseObject(existing); err != nil {
-			return
-		}
+	if len(bytes.TrimSpace(existing)) == 0 {
+		return freshMCPConfig(cfg, url), nil
 	}
 
-	serversAt := -1
-	for i, m := range top {
-		if m.key == cfg.ServersKey {
-			serversAt = i
-		}
+	var top *jsonObject
+	if top, err = parseObject(existing, 0); err != nil {
+		return
 	}
 
-	var servers []member
-	if serversAt >= 0 {
-		if servers, err = parseObject(top[serversAt].value); err != nil {
+	style := detectStyle(existing, top)
+
+	servers := top
+	serversAt := top.find(cfg.ServersKey)
+	switch {
+	case serversAt >= 0:
+		if servers, err = parseObject(existing[top.members[serversAt].valueStart:top.members[serversAt].valueEnd], top.members[serversAt].valueStart); err != nil {
 			return nil, fmt.Errorf("%q: %w", cfg.ServersKey, err)
 		}
+	case isBareServers(top):
+		if !cfg.AllowBare {
+			return nil, errMCPBare
+		}
+	default:
+		servers = nil
 	}
 
-	for i := len(servers) - 1; i >= 0; i-- {
-		if servers[i].key != MCPServerName {
-			continue
+	if servers != nil {
+		if at := servers.find(MCPServerName); at >= 0 {
+			var current struct {
+				Type string `json:"type"`
+				URL  string `json:"url"`
+			}
+			value := servers.members[at].value
+			if json.Unmarshal(value, &current) != nil || strings.TrimRight(current.URL, "/") != strings.TrimRight(url, "/") {
+				return nil, errMCPConflict
+			}
+			if cfg.Type != "" && !remoteTypes[current.Type] {
+				return nil, errMCPType
+			}
+			return nil, nil
 		}
 
-		var current struct {
-			Type string `json:"type"`
-			URL  string `json:"url"`
+		depth := 1
+		if servers != top {
+			depth = 2
 		}
-		if json.Unmarshal(servers[i].value, &current) != nil || strings.TrimRight(current.URL, "/") != strings.TrimRight(url, "/") {
-			return nil, errMCPConflict
-		}
-		if cfg.Type != "" && !remoteTypes[current.Type] {
-			return nil, errMCPType
-		}
-		return nil, nil
+		return insertMember(existing, servers, style, depth, jsonString(MCPServerName), mcpEntryIndented(cfg, url, style, depth)), nil
 	}
 
-	servers = append(servers, member{key: MCPServerName, value: mcpEntry(cfg, url)})
-	rendered := renderObject(servers, "  ")
-
-	if serversAt >= 0 {
-		top[serversAt].value = rendered
-	} else {
-		top = append(top, member{key: cfg.ServersKey, value: rendered})
+	// no servers key: add one with the kool server in it
+	nested := "{" + style.newline + strings.Repeat(style.unit, 2) + jsonString(MCPServerName) + ": " + mcpEntryIndented(cfg, url, style, 2) + style.newline + style.unit + "}"
+	if style.compact {
+		nested = "{" + jsonString(MCPServerName) + ": " + mcpEntryIndented(cfg, url, style, 2) + "}"
 	}
-
-	return append(renderObject(top, ""), '\n'), nil
+	return insertMember(existing, top, style, 1, jsonString(cfg.ServersKey), nested), nil
 }
 
-// member is one key of a JSON object, its value kept as raw JSON, and the
-// key as written (rawKey, with its quotes) when it was read from a file
+// freshMCPConfig is a new config file holding only the Kool server
+func freshMCPConfig(cfg MCPConfig, url string) []byte {
+	style := jsonStyle{unit: "  ", newline: "\n"}
+	return []byte("{\n  " + jsonString(cfg.ServersKey) + ": {\n    " + jsonString(MCPServerName) + ": " + mcpEntryIndented(cfg, url, style, 2) + "\n  }\n}\n")
+}
+
+// mcpEntryIndented is the Kool server's entry as a member value at depth
+func mcpEntryIndented(cfg MCPConfig, url string, style jsonStyle, depth int) string {
+	if style.compact {
+		return string(mcpEntry(cfg, url))
+	}
+
+	inner := strings.Repeat(style.unit, depth+1)
+	var fields []string
+	if cfg.Type != "" {
+		fields = append(fields, inner+`"type": `+jsonString(cfg.Type))
+	}
+	fields = append(fields, inner+`"url": `+jsonString(url))
+
+	return "{" + style.newline + strings.Join(fields, ","+style.newline) + style.newline + strings.Repeat(style.unit, depth) + "}"
+}
+
+// isBareServers tells whether a config's top-level keys are servers: every
+// value an object with a url, a command or a type
+func isBareServers(top *jsonObject) bool {
+	if len(top.members) == 0 {
+		return false
+	}
+
+	for _, m := range top.members {
+		var server map[string]json.RawMessage
+		if json.Unmarshal(m.value, &server) != nil {
+			return false
+		}
+		_, hasURL := server["url"]
+		_, hasCommand := server["command"]
+		_, hasType := server["type"]
+		if !hasURL && !hasCommand && !hasType {
+			return false
+		}
+	}
+	return true
+}
+
+// jsonStyle is how a JSON file is laid out: its indentation unit and line
+// ending, or compact (all on one line)
+type jsonStyle struct {
+	unit    string
+	newline string
+	compact bool
+}
+
+// detectStyle reads the layout of a config from its top-level members
+func detectStyle(data []byte, top *jsonObject) jsonStyle {
+	style := jsonStyle{unit: "  ", newline: "\n"}
+	if usesCRLF(data) {
+		style.newline = "\r\n"
+	}
+
+	if len(top.members) == 0 {
+		return style
+	}
+
+	first := top.members[0]
+	indent, onOwnLine := lineIndent(data, first.keyStart)
+	if !onOwnLine {
+		style.compact = true
+		return style
+	}
+	if indent != "" {
+		style.unit = indent
+	}
+	return style
+}
+
+// lineIndent is the whitespace before offset on its line, and whether only
+// whitespace precedes it there (the member starts its own line)
+func lineIndent(data []byte, offset int) (indent string, onOwnLine bool) {
+	lineStart := bytes.LastIndexByte(data[:offset], '\n') + 1
+	prefix := data[lineStart:offset]
+	if len(bytes.Trim(prefix, " \t")) != 0 {
+		return "", false
+	}
+	return string(prefix), true
+}
+
+// insertMember adds key: value as the last member of obj, at depth, laid
+// out like the file; everything else is kept byte for byte
+func insertMember(data []byte, obj *jsonObject, style jsonStyle, depth int, key, value string) []byte {
+	var (
+		at     int
+		insert string
+	)
+
+	switch {
+	case len(obj.members) == 0:
+		// an empty object: open it up between its braces
+		at = obj.openAt + 1
+		closeIndent := strings.Repeat(style.unit, depth-1)
+		if indent, onOwnLine := lineIndent(data, obj.openAt); onOwnLine && depth == 1 {
+			closeIndent = indent
+		}
+		insert = style.newline + strings.Repeat(style.unit, depth) + key + ": " + value + style.newline + closeIndent
+		if style.compact {
+			insert = key + ": " + value
+		}
+		// drop what was between the braces (blank space only)
+		return append(append(append([]byte{}, data[:at]...), insert...), data[obj.closeAt:]...)
+	default:
+		last := obj.members[len(obj.members)-1]
+		at = last.valueEnd
+		memberIndent, onOwnLine := lineIndent(data, last.keyStart)
+		if style.compact || !onOwnLine {
+			insert = ", " + key + ": " + value
+		} else {
+			insert = "," + style.newline + memberIndent + key + ": " + value
+		}
+	}
+
+	out := make([]byte, 0, len(data)+len(insert))
+	out = append(out, data[:at]...)
+	out = append(out, insert...)
+	return append(out, data[at:]...)
+}
+
+// jsonObject is a parsed JSON object: its members in order, with where
+// each key and value sits in the file, and where its braces are
+type jsonObject struct {
+	members []member
+	openAt  int
+	closeAt int
+}
+
+// find is the index of the last member named key, or -1
+func (o *jsonObject) find(key string) int {
+	for i := len(o.members) - 1; i >= 0; i-- {
+		if o.members[i].key == key {
+			return i
+		}
+	}
+	return -1
+}
+
+// member is one key of a JSON object, its value kept as raw JSON, with
+// offsets in the whole file
 type member struct {
-	key    string
-	rawKey []byte
-	value  json.RawMessage
+	key        string
+	value      json.RawMessage
+	keyStart   int
+	valueStart int
+	valueEnd   int
 }
 
-// parseObject reads a JSON object and keeps its keys in order
-func parseObject(data []byte) (members []member, err error) {
+// parseObject reads a JSON object and keeps its keys in order; offset is
+// where data starts in the whole file
+func parseObject(data []byte, offset int) (obj *jsonObject, err error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 
 	var tok json.Token
@@ -281,66 +453,39 @@ func parseObject(data []byte) (members []member, err error) {
 		return nil, errors.New("not a JSON object")
 	}
 
-	members = []member{}
+	obj = &jsonObject{openAt: offset + int(dec.InputOffset()) - 1}
 	for dec.More() {
-		before := dec.InputOffset()
+		before := int(dec.InputOffset())
 		if tok, err = dec.Token(); err != nil {
-			return
+			return nil, err
 		}
 		key, _ := tok.(string)
-
-		rawKey := bytes.Trim(data[before:dec.InputOffset()], " \t\r\n,:{")
-		if len(rawKey) < 2 || rawKey[0] != '"' || rawKey[len(rawKey)-1] != '"' {
-			rawKey = nil
-		}
+		keyStart := before + bytes.IndexByte(data[before:], '"')
 
 		var value json.RawMessage
 		if err = dec.Decode(&value); err != nil {
-			return
+			return nil, err
 		}
-		members = append(members, member{key: key, rawKey: rawKey, value: value})
+		end := int(dec.InputOffset())
+		obj.members = append(obj.members, member{
+			key:        key,
+			value:      value,
+			keyStart:   offset + keyStart,
+			valueStart: offset + end - len(value),
+			valueEnd:   offset + end,
+		})
 	}
 
 	if _, err = dec.Token(); err != nil {
-		return
+		return nil, err
 	}
+	obj.closeAt = offset + int(dec.InputOffset()) - 1
 
 	if _, err = dec.Token(); err != io.EOF {
 		return nil, errors.New("unexpected content after the JSON object")
 	}
 
-	return members, nil
-}
-
-// renderObject writes members as an indented JSON object, the nested
-// values re-indented by two spaces under prefix
-func renderObject(members []member, prefix string) []byte {
-	if len(members) == 0 {
-		return []byte("{}")
-	}
-
-	var b bytes.Buffer
-	b.WriteString("{\n")
-	for i, m := range members {
-		var value bytes.Buffer
-		if json.Indent(&value, m.value, prefix+"  ", "  ") != nil {
-			value.Reset()
-			value.Write(m.value)
-		}
-
-		key := jsonString(m.key)
-		if m.rawKey != nil {
-			key = string(m.rawKey)
-		}
-		b.WriteString(prefix + "  " + key + ": ")
-		b.Write(value.Bytes())
-		if i < len(members)-1 {
-			b.WriteString(",")
-		}
-		b.WriteString("\n")
-	}
-	b.WriteString(prefix + "}")
-	return b.Bytes()
+	return obj, nil
 }
 
 func jsonString(s string) string {

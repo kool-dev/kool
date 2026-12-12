@@ -186,8 +186,10 @@ fails if it has none, naming the --answer to pass). With --no-interaction alone,
 every question needs an answer.
 
 The new project gets the Kool rules for coding agents: a section between
-kool:begin and kool:end markers in AGENTS.md, and a CLAUDE.md that imports it
-(Claude Code reads CLAUDE.md). Skip them with --no-agents-md.`,
+kool:begin and kool:end markers in AGENTS.md, which Claude Code, Codex, Cursor
+and GitHub Copilot read, and an @AGENTS.md import in a CLAUDE.md the preset
+wrote (Claude Code reads AGENTS.md only when there is no CLAUDE.md). Nothing
+outside the marked sections changes. Skip them with --no-agents-md.`,
 		Args: cobra.MaximumNArgs(2),
 		RunE: DefaultCommandRunFunction(create),
 
