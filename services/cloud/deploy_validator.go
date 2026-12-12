@@ -137,7 +137,7 @@ func ParseCloudConfig(workingDir string, koolDeployFile string) (deployConfig *D
 		path = filepath.Join(workingDir, "kool.deploy.yml")
 
 		if _, err = os.Stat(path); err != nil {
-			err = fmt.Errorf("could not find required file '%s' on current working directory: %v\nRun kool cloud setup, or write it by hand: %s (coding agents: %s)", koolDeployFile, err, ConfigReferenceURL, DeploySkillURL)
+			err = fmt.Errorf("could not find required file '%s' on current working directory: %v\nWrite it by hand (reference: %s; for coding agents: %s), or run kool cloud setup in a terminal", koolDeployFile, err, ConfigReferenceURL, DeploySkillURL)
 			return
 		}
 	}

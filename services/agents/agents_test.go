@@ -503,7 +503,7 @@ func TestRepositorySources(t *testing.T) {
 // deploy skill whole: the skill exists, every reference it links exists and
 // every reference is linked, the rules and the kool-cli skill point at it,
 // and each file fits the download cap and each description the 1024
-// characters agents accept.
+// characters agents accept (counted in bytes, which is stricter).
 func TestDeploySkillContract(t *testing.T) {
 	const (
 		deploySkillURL = "https://kool.dev/skills/kool-cloud-deploy/SKILL.md"
@@ -521,7 +521,7 @@ func TestDeploySkillContract(t *testing.T) {
 		t.Error("the kool-cloud-deploy skill must point at the kool-cli skill")
 	}
 
-	link := regexp.MustCompile(`\]\(([^)#:]+\.md)\)`)
+	link := regexp.MustCompile(`\]\(([^)#:]+\.md)(#[^)]*)?\)`)
 
 	err := filepath.WalkDir("../../skills", func(path string, entry os.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
@@ -535,7 +535,7 @@ func TestDeploySkillContract(t *testing.T) {
 		if entry.Name() == "SKILL.md" {
 			for _, line := range strings.Split(content, "\n") {
 				if description, ok := strings.CutPrefix(line, "description: "); ok && len(description) > 1024 {
-					t.Errorf("%s: the description has %d characters; agents accept 1024", path, len(description))
+					t.Errorf("%s: the description has %d bytes; agents accept 1024 characters", path, len(description))
 				}
 			}
 		}

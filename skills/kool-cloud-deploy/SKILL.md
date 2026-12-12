@@ -23,7 +23,7 @@ services:
 - `build`: a directory, or `{context: ., dockerfile: Dockerfile.prod, args: {K: "v"}}`. The map form needs `context`, and `dockerfile` is relative to the repo root. `image: name:tag` instead of `build` deploys a prebuilt image.
 - `public: true` on one service. A list `[{port: 80}, {port: 3000, path: /ws}]` routes a path prefix to another port, and strips the prefix.
 - `environment`: a map (plain env vars) or an env-file name (stored as a Secret). `"{{VAR}}"` is replaced by the environment variable VAR set in the Kool panel. Always quote placeholders; an unknown VAR stays literal.
-- `size`: `micro` (the default: 128m CPU, 256Mi RAM), `small`, `medium`, `large`, `xlarge`, `2xlarge` (each doubles the one before), `3xlarge`, `4xlarge`. Trials cap at `medium`, and cron and hooks default to `medium`. `replicas: N` adds pods.
+- `size`: `micro` (the default: 125m CPU, 256Mi RAM), `small`, `medium`, `large`, `xlarge`, `2xlarge` (each doubles the one before), `3xlarge`, `4xlarge`. Trials cap at `medium`, and cron and hooks default to `medium`. `replicas: N` adds pods.
 - `persists: {size: 1Gi, paths: [{path: /app/data}]}` gives one disk per service. It makes every deploy stop-then-start (seconds of downtime) and pins the pods to one node. `sync: true` copies the image's copy of the path over the disk at **every pod start**: use it for skeleton folders, never for a database file. Relative paths need `root: /app`.
 - `daemons: [{command: [...], size: small}]` are long-running extra containers in the same pod (queue workers), named `daemon0`, `daemon1`. If one crash-loops, the deploy fails.
 - `cron: [{schedule: "*/5 * * * *", command: [...]}]` is a Kubernetes CronJob: a fresh pod per run, on the UTC clock.
@@ -43,7 +43,7 @@ services:
 - **Verify.** `Deploy finished` means the rollout finished, not that the app works. Run `curl -sS -o /dev/null -w '%{http_code}\n' https://<domain>/`, then a real page or API call, checking its content.
 
 ## When it fails
-A failed deploy prints the reason, a `Hint:` and `Error code: <code> (how to fix it: <url>)` (kool 3.10 and later); with `--output json` it is one object with `code`, `hint`, `docs_url` and `logs_url`. What to do for each code is the table in the kool-cli skill, and every fix page is Markdown at `https://kool.dev/errors/<code>.md`. The messages below come without a code, mostly before anything is built:
+A failed deploy prints the reason, a `Hint:` and `Error code: <code> (how to fix it: <url>)` (kool 3.10 and later); with `--output json` it is one object with `code`, `hint`, `docs_url` and `logs_url` (each when known). What to do for each code is the table in the kool-cli skill, and every fix page is Markdown at `https://kool.dev/errors/<code>.md`. The messages below come without a code, mostly before anything is built:
 
 | CLI prints | Do |
 |---|---|
@@ -62,6 +62,7 @@ A failed deploy prints the reason, a `Hint:` and `Error code: <code> (how to fix
 | `token > This token is scoped to environment 'X'` | Deploy to domain X. |
 | `environment > Token does not have permission for this environment.` | Another team owns the domain: pick another name. |
 | `deploy > Kool Cloud no longer builds images...` | Upgrade the kool CLI. |
+| `building images failed: ...` with no `Error code:` line | Fix the Dockerfile; reproduce with `docker build .`. |
 | `qemu: uncaught target signal 11`, `exec format error` during the build | Move that step into a `$BUILDPLATFORM` stage. |
 | `Cannot connect to the Docker daemon` | Ask the human to start Docker. |
 | `deploy failed` and nothing after it (kool 3.9 and older) | Read the reason from the API; see below. |
