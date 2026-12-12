@@ -14,8 +14,10 @@ fails if it has none, naming the --answer to pass). With --no-interaction alone,
 every question needs an answer.
 
 The new project gets the Kool rules for coding agents: a section between
-kool:begin and kool:end markers in AGENTS.md, and a CLAUDE.md that imports it
-(Claude Code reads CLAUDE.md). Skip them with --no-agents-md.
+kool:begin and kool:end markers in AGENTS.md, which Claude Code, Codex, Cursor
+and GitHub Copilot read, and an @AGENTS.md import in a CLAUDE.md the preset
+wrote (Claude Code reads AGENTS.md only when there is no CLAUDE.md). Nothing
+outside the marked sections changes. Skip them with --no-agents-md.
 
 ```
 kool create PRESET FOLDER
@@ -26,7 +28,7 @@ kool create PRESET FOLDER
 ```
   -a, --answer stringArray   Answer to a preset question as REF=value (repeatable; comma separate multiple choices)
   -h, --help                 help for create
-      --no-agents-md         Don't write the Kool rules for coding agents into AGENTS.md and CLAUDE.md
+      --no-agents-md         Don't write the Kool rules for coding agents (a section in AGENTS.md, and an @AGENTS.md import in an existing CLAUDE.md)
   -n, --no-interaction       Fail on any preset question without an answer instead of prompting
   -y, --yes                  Don't ask: take each question's default answer (a question without a default still needs --answer)
 ```

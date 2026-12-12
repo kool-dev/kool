@@ -17,13 +17,23 @@ takes the flags, and a default for the rest:
   does (--public picks it);
 - a service that maps several ports exposes the first one (--port SERVICE=PORT);
 - no Dockerfile is written for a service that runs an image with bind-mounted
-  folders (--create-dockerfile writes a basic one).
+  folders. --create-dockerfile writes a basic one for one service: the one that
+  mounts the project root, else the public one, else app. No other service
+  gets build: . for it.
+
+Kool.dev Cloud deploys every docker-compose service unless kool.cloud.yml sets
+deploy: false on it, so setup writes deploy: false on each service it does not
+deploy. Databases and caches deployed as containers have no disk: the notes
+say so.
 
 --dry-run prints the kool.cloud.yml without writing any file.
 
 It also writes the Kool rules for coding agents: a section between kool:begin
-and kool:end markers in AGENTS.md, and a CLAUDE.md that imports it (Claude Code
-reads CLAUDE.md). Skip them with --no-agents-md.
+and kool:end markers in AGENTS.md, which Claude Code, Codex, Cursor and GitHub
+Copilot read (an AGENTS.md that already has one is left as it is). An existing
+CLAUDE.md gets an @AGENTS.md import, since Claude Code reads AGENTS.md only
+when there is no CLAUDE.md; none is created, and nothing outside the marked
+sections changes. Skip them with --no-agents-md.
 
 ```
 kool cloud setup
@@ -40,10 +50,10 @@ kool cloud setup --service app --service worker --public app --port app=80 --dry
 ### Options
 
 ```
-      --create-dockerfile     Write a basic Dockerfile for a service that runs an image with bind-mounted folders, copying them in
+      --create-dockerfile     Write a basic Dockerfile, copying in the bind-mounted folders, for the service that mounts the project root (else the public one, else app)
       --dry-run               Print the kool.cloud.yml instead of writing any file
   -h, --help                  help for setup
-      --no-agents-md          Don't write the Kool rules for coding agents into AGENTS.md and CLAUDE.md
+      --no-agents-md          Don't write the Kool rules for coding agents (a section in AGENTS.md, and an @AGENTS.md import in an existing CLAUDE.md)
       --port stringToString   The port a service exposes, as SERVICE=PORT (repeatable; default: the first port it maps) (default [])
       --public string         The service the domain routes to (default without a terminal: app, else the first service that exposes a port)
       --service strings       A docker-compose service to deploy (repeatable, or comma separated; default: every service that builds or names an image)

@@ -4,7 +4,8 @@ Set up coding agents (Claude Code, Cursor, Codex, Copilot) to use Kool
 
 ### Synopsis
 
-Install the Kool skills and rules where your coding agents read them.
+Install the Kool skills and rules where your coding agents read them, or print
+a prompt for your coding agent to merge them into the files you already have.
 
 The skills and rules are served by https://kool.dev/skills.json.
 
@@ -30,4 +31,5 @@ kool agents
 
 * [kool](kool)	 - Cloud native environments made easy
 * [kool agents install](kool_agents_install)	 - Install the Kool skills and rules for your coding agents
+* [kool agents prompt](kool_agents_prompt)	 - Print a prompt for your coding agent to merge the Kool rules and skills into your agent files
 
