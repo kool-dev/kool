@@ -41,24 +41,26 @@ type InfoTarget struct {
 	RemotePort int    `json:"remote_port"`
 }
 
-// hostFor tells the host to print: Host when it resolves to 127.0.0.1,
-// otherwise 127.0.0.1 itself
+// hostFor tells the host to print: Host when it resolves to 127.0.0.1 and
+// nothing else, otherwise 127.0.0.1 itself
 func hostFor(ctx context.Context, resolve Resolver) (string, bool) {
 	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
 	defer cancel()
 
 	addresses, err := resolve(ctx, Host)
-	if err != nil {
+	if err != nil || len(addresses) == 0 {
 		return loopback, false
 	}
 
+	// every address must be 127.0.0.1, the only one the tunnel listens
+	// on: any other, ::1 included, could send a client elsewhere
 	for _, address := range addresses {
-		if address == loopback {
-			return Host, true
+		if address != loopback {
+			return loopback, false
 		}
 	}
 
-	return loopback, false
+	return Host, true
 }
 
 // connectionURL builds {scheme}://{user}:{password}@{host}:{port}/{database},

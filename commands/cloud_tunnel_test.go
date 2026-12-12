@@ -3,11 +3,18 @@ package commands
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"kool-dev/kool/core/environment"
 	"kool-dev/kool/services/cloud/api"
 	"kool-dev/kool/services/cloud/tunnel"
+	"math/big"
 	"net"
 	"strings"
 	"sync"
@@ -16,6 +23,21 @@ import (
 
 	"github.com/spf13/cobra"
 )
+
+// tunnelTestCA is a valid CA certificate, as the tunnel requires one
+var tunnelTestCA = func() string {
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test-ca"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		panic(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}()
 
 // fakeTunnelAPI is an in-memory tunnel sessions API
 type fakeTunnelAPI struct {
@@ -30,7 +52,7 @@ func (f *fakeTunnelAPI) session() *api.TunnelSession {
 		ID: "sess-1", Status: api.TunnelStatusReady, ExpiresAt: "2030-01-01T08:00:00Z", PingInterval: 30,
 		Target:     api.TunnelTarget{Kind: "database", Name: "database", Engine: "mysql", RemotePort: 3306},
 		Connection: &api.TunnelConnection{Scheme: "mysql", Username: "app", Password: "pw-123", Database: "app"},
-		Kube:       &api.TunnelKube{Server: "https://cluster.example.com:6443", CA: "ca", Token: "kube-token", Namespace: "ns", Pod: "pod", Port: 3306},
+		Kube:       &api.TunnelKube{Server: "https://cluster.example.com:6443", CA: tunnelTestCA, Token: "kube-token", Namespace: "ns", Pod: "pod", Port: 3306},
 	}
 }
 

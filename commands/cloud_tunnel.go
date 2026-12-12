@@ -168,6 +168,7 @@ func (t *KoolCloudTunnel) Execute(args []string) (err error) {
 		Forwarder:    t.newForwarder(),
 		Dialer:       t.dialer,
 		Resolve:      t.resolve,
+		Verbose:      t.env.IsTrue("KOOL_VERBOSE"),
 	}
 	if t.tune != nil {
 		t.tune(&options)

@@ -28,6 +28,30 @@ import (
 	streamspdy "k8s.io/streaming/pkg/httpstream/spdy"
 )
 
+// testCA is a valid CA certificate no test server is signed by
+var testCA = generateCA()
+
+// generateCA creates a self-signed CA certificate, in PEM
+func generateCA() string {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test-ca"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		panic(err)
+	}
+
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
 // fakeKubeAPI is a cluster API serving port-forward for one pod: it echoes
 // what each data stream gets, prefixed with the port it was asked for
 type fakeKubeAPI struct {
@@ -224,19 +248,8 @@ func TestKubeForwarderUntrustedServer(t *testing.T) {
 	k := newFakeKubeAPI(t, testToken)
 
 	// a CA of its own (all httptest servers share one certificate)
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "other-ca"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
-		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	target := k.target(testToken)
-	target.CA = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	target.CA = generateCA()
 
 	if _, err := NewKubeForwarder().Connect(context.Background(), target); err == nil {
 		t.Fatal("expected a server not signed by the given CA to be refused")
@@ -300,5 +313,59 @@ func TestPortForwardURL(t *testing.T) {
 
 	if _, err := portForwardURL(Target{Server: "not a url"}); err == nil {
 		t.Error("expected a bad server to fail")
+	}
+}
+
+func TestKubeForwarderNeverFollowsRedirects(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		received []string
+	)
+	elsewhere := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		received = append(received, r.Header.Get("Authorization"))
+		mu.Unlock()
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer elsewhere.Close()
+
+	redirecting := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer redirecting.Close()
+
+	ca := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: redirecting.Certificate().Raw}))
+	target := Target{Server: redirecting.URL, CA: ca, Token: testToken, Namespace: "ns", Pod: "pod-1", Port: 3306}
+
+	if _, err := NewKubeForwarder().Connect(context.Background(), target); err == nil {
+		t.Error("expected a redirect to fail the connection")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(received) != 0 {
+		t.Errorf("the redirect was followed, sending %d requests elsewhere", len(received))
+	}
+}
+
+func TestKubeForwarderRefusesUnsafeTargets(t *testing.T) {
+	k := newFakeKubeAPI(t, testToken)
+
+	plain := k.target(testToken)
+	plain.Server = strings.Replace(plain.Server, "https://", "http://", 1)
+
+	noCA := k.target(testToken)
+	noCA.CA = ""
+
+	for name, target := range map[string]Target{"http": plain, "no CA": noCA} {
+		if _, err := NewKubeForwarder().Connect(context.Background(), target); err == nil || !strings.Contains(err.Error(), "refusing to connect") {
+			t.Errorf("%s: expected the target to be refused, got %v", name, err)
+		}
+	}
+
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if len(k.auths) != 0 {
+		t.Errorf("an unsafe target must get no request, got %d", len(k.auths))
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -44,6 +45,13 @@ type fakePanel struct {
 
 	pod, token string
 	expiresAt  string
+	// server and ca are the cluster API handed out
+	server, ca string
+	// refreshAnswer, when set, answers the n-th refresh with an error
+	// status and body instead of the session (status 0: the session)
+	refreshAnswer func(n int) (int, string)
+	// openGate, when set, holds the open answer until it is closed
+	openGate   chan struct{}
 	connection *api.TunnelConnection
 	target     api.TunnelTarget
 
@@ -57,6 +65,8 @@ func newFakePanel() *fakePanel {
 		pod:       "pod-1",
 		token:     testToken,
 		expiresAt: "2030-01-01T08:00:00Z",
+		server:    testServer,
+		ca:        testCA,
 		connection: &api.TunnelConnection{
 			Scheme: "mysql", Username: "app", Password: testPassword, Database: "app",
 		},
@@ -89,7 +99,7 @@ func (p *fakePanel) session(ready bool) api.TunnelSession {
 	if ready {
 		session.Status = api.TunnelStatusReady
 		session.Kube = &api.TunnelKube{
-			Server: testServer, CA: "ca-pem", Token: p.token, TokenExpiresAt: "2030-01-01T01:00:00Z",
+			Server: p.server, CA: p.ca, Token: p.token, TokenExpiresAt: "2030-01-01T01:00:00Z",
 			Namespace: "ns", Pod: p.pod, Port: 3306,
 		}
 	}
@@ -98,6 +108,10 @@ func (p *fakePanel) session(ready bool) api.TunnelSession {
 }
 
 func (p *fakePanel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == "POST" && r.URL.Path == "/tunnel" && p.openGate != nil {
+		<-p.openGate
+	}
+
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -123,6 +137,13 @@ func (p *fakePanel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusGone)
 			_, _ = io.WriteString(w, `{"message":"The tunnel session expired."}`)
 			return
+		}
+		if p.refreshAnswer != nil {
+			if status, body := p.refreshAnswer(p.refreshes); status != 0 {
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, body)
+				return
+			}
 		}
 		ready := p.startingRefreshes <= 0
 		p.startingRefreshes--
@@ -380,7 +401,7 @@ func TestRunPollsStartingSessionUntilReady(t *testing.T) {
 	}
 
 	target := h.forwarder.connects()[0]
-	if target.Server != testServer || target.Token != testToken || target.Namespace != "ns" || target.Pod != "pod-1" || target.Port != 3306 || target.CA != "ca-pem" {
+	if target.Server != testServer || target.Token != testToken || target.Namespace != "ns" || target.Pod != "pod-1" || target.Port != 3306 || target.CA != testCA {
 		t.Errorf("unexpected target: %+v", target)
 	}
 
@@ -965,5 +986,286 @@ func TestSafeErrorKeepsClusterIDs(t *testing.T) {
 		if strings.Contains(msg, secret) {
 			t.Errorf("a credential leaked (%q): %q", secret, msg)
 		}
+	}
+}
+
+func TestRunRefusesUnsafeClusterAPI(t *testing.T) {
+	for name, tc := range map[string]struct {
+		server, ca, expected string
+	}{
+		"http":      {"http://cluster.example.com:6443", testCA, "is not https"},
+		"no host":   {"https:///api", testCA, "has no host"},
+		"no CA":     {testServer, "", "no valid CA certificate"},
+		"CA no PEM": {testServer, "not a certificate", "no valid CA certificate"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.panel.server, h.panel.ca = tc.server, tc.ca
+			h.start()
+
+			err := h.wait(t)
+			if err == nil || !strings.Contains(err.Error(), tc.expected) || !strings.Contains(err.Error(), "refusing to connect") {
+				t.Errorf("expected %q, got %v", tc.expected, err)
+			}
+
+			if strings.Contains(err.Error()+h.err.String(), testToken) {
+				t.Errorf("the token leaked: %v", err)
+			}
+
+			if n := len(h.forwarder.connects()); n != 0 {
+				t.Errorf("an unsafe cluster API must never be connected to, got %d", n)
+			}
+
+			if len(h.dialer.addresses) != 0 {
+				t.Errorf("an unsafe cluster API must not even be probed")
+			}
+
+			if _, _, deletes := h.panel.counts(); deletes != 1 {
+				t.Errorf("expected the session to be closed, got %d deletes", deletes)
+			}
+		})
+	}
+}
+
+func TestRunRefusesUnsafeClusterAPIOnReconnect(t *testing.T) {
+	h := newHarness(t)
+	h.start()
+	port := localPort(t, h.out.waitFor(t, "Ctrl-C closes it."))
+	h.forwarder.waitConnect(t)
+
+	h.panel.set(func(p *fakePanel) { p.server = "http://cluster.example.com:6443" })
+	h.forwarder.drop()
+
+	if err := h.wait(t); err == nil || !strings.Contains(err.Error(), "is not https") {
+		t.Errorf("expected the reconnection to be refused, got %v", err)
+	}
+
+	if n := len(h.forwarder.connects()); n != 1 {
+		t.Errorf("expected no connection to the unsafe cluster API, got %d connects", n)
+	}
+
+	assertReleased(t, h, port)
+}
+
+func TestRunEndsOnRefreshRefusal(t *testing.T) {
+	for _, status := range []int{401, 403, 404} {
+		for _, phase := range []string{"start", "ping", "reconnect"} {
+			t.Run(fmt.Sprintf("%d %s", status, phase), func(t *testing.T) {
+				h := newHarness(t)
+				status := status
+				h.panel.refreshAnswer = func(int) (int, string) {
+					return status, `{"message":"No such tunnel session."}`
+				}
+
+				switch phase {
+				case "start":
+					h.panel.openReady = false
+				case "ping":
+					h.options.PingInterval = 5 * time.Millisecond
+				}
+				h.start()
+
+				if phase == "reconnect" {
+					h.out.waitFor(t, "Ctrl-C closes it.")
+					h.forwarder.waitConnect(t)
+					h.forwarder.drop()
+				}
+
+				err := h.wait(t)
+				if err == nil || !strings.Contains(err.Error(), "No such tunnel session.") || !errors.Is(err, ErrSessionEnded) {
+					t.Errorf("expected the session to end with the API's message, got %v", err)
+				}
+
+				h.forwarder.mu.Lock()
+				closed := h.forwarder.closed
+				h.forwarder.mu.Unlock()
+				if !closed {
+					t.Error("expected the teardown to close the connection to the pod")
+				}
+			})
+		}
+	}
+}
+
+func TestRunRetriesTransientRefreshFailures(t *testing.T) {
+	h := newHarness(t)
+	h.options.PingInterval = 5 * time.Millisecond
+	h.panel.refreshAnswer = func(n int) (int, string) {
+		switch {
+		case n <= 2:
+			return 500, `{"message":"Server Error"}`
+		case n <= 4:
+			return 429, `{"message":"Too Many Attempts."}`
+		}
+		return 0, ""
+	}
+	h.start()
+	h.out.waitFor(t, "Ctrl-C closes it.")
+
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if _, refreshes, _ := h.panel.counts(); refreshes > 6 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("expected the tunnel to keep pinging")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if err := h.stop(t); err != nil {
+		t.Errorf("transient failures must not end the tunnel, got %v", err)
+	}
+}
+
+func TestRunDeadlineIsAtMostMaxDuration(t *testing.T) {
+	for name, tc := range map[string]struct {
+		expiresAt string
+		expected  time.Duration
+	}{
+		"session end":     {"2030-01-01T06:00:00Z", 6 * time.Hour},
+		"later than 8h":   {"2030-01-01T10:00:00Z", 8 * time.Hour},
+		"missing":         {"", 8 * time.Hour},
+		"not a timestamp": {"tomorrow", 8 * time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			clock := newFakeClock("2030-01-01T00:00:00Z")
+			h.options.Clock = clock
+			h.panel.expiresAt = tc.expiresAt
+			h.start()
+			h.out.waitFor(t, "Ctrl-C closes it.")
+
+			if waits := clock.waits(); len(waits) != 1 || waits[0] != tc.expected {
+				t.Errorf("expected to wait %s, got %v", tc.expected, waits)
+			}
+
+			clock.fire <- clock.Now()
+			err := h.wait(t)
+			if !errors.Is(err, ErrSessionExpired) {
+				t.Fatalf("expected the tunnel to expire, got %v", err)
+			}
+			if hours := fmt.Sprintf("(%dh)", int(tc.expected.Hours())); !strings.Contains(err.Error(), hours) {
+				t.Errorf("expected %s in %q", hours, err.Error())
+			}
+		})
+	}
+}
+
+func TestRunRefreshNeverPushesDeadlineLater(t *testing.T) {
+	h := newHarness(t)
+	clock := newFakeClock("2030-01-01T00:00:00Z")
+	h.options.Clock = clock
+	h.options.PingInterval = 5 * time.Millisecond
+	h.start()
+	h.out.waitFor(t, "Ctrl-C closes it.")
+
+	h.panel.set(func(p *fakePanel) { p.expiresAt = "2030-01-02T00:00:00Z" })
+	_, before, _ := h.panel.counts()
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if _, refreshes, _ := h.panel.counts(); refreshes > before+3 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("expected the session to be pinged")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if waits := clock.waits(); len(waits) != 1 || waits[0] != 8*time.Hour {
+		t.Errorf("a later session end must not move the deadline, got %v", waits)
+	}
+
+	_ = h.stop(t)
+}
+
+func TestRunSkipsProbeThroughProxy(t *testing.T) {
+	h := newHarness(t)
+	h.options.Dialer = failDialer{}
+	h.options.Verbose = true
+	h.options.Proxy = func(r *http.Request) (*url.URL, error) {
+		if r.URL.Host != "cluster.example.com:6443" {
+			t.Errorf("unexpected proxy lookup for %v", r.URL)
+		}
+		return url.Parse("http://proxy.example.com:3128")
+	}
+	h.start()
+	h.out.waitFor(t, "Ctrl-C closes it.")
+
+	if !strings.Contains(h.err.String(), "skipping the direct reachability probe") {
+		t.Errorf("expected a verbose note, got %q", h.err.String())
+	}
+
+	if err := h.stop(t); err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestRunProbesWithoutProxy(t *testing.T) {
+	h := newHarness(t)
+	h.options.Dialer = failDialer{}
+	h.options.Proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
+	h.start()
+
+	if err := h.wait(t); err == nil || !strings.Contains(err.Error(), "Can't reach the cluster API") {
+		t.Errorf("expected the probe to run, got %v", err)
+	}
+}
+
+func TestPingIntervalIsBounded(t *testing.T) {
+	for seconds, expected := range map[int]time.Duration{
+		0:    30 * time.Second,
+		1:    5 * time.Second,
+		30:   30 * time.Second,
+		600:  60 * time.Second,
+		3600: 60 * time.Second,
+	} {
+		r := &runner{session: &api.TunnelSession{PingInterval: seconds}}
+		if got := r.pingInterval(); got != expected {
+			t.Errorf("ping_interval %d: expected %s, got %s", seconds, expected, got)
+		}
+	}
+}
+
+func TestHostForRequiresOnlyLoopback(t *testing.T) {
+	for name, tc := range map[string]struct {
+		addresses []string
+		expected  string
+	}{
+		"loopback":       {[]string{"127.0.0.1"}, Host},
+		"loopback twice": {[]string{"127.0.0.1", "127.0.0.1"}, Host},
+		"with ::1":       {[]string{"127.0.0.1", "::1"}, loopback},
+		"only ::1":       {[]string{"::1"}, loopback},
+		"with public":    {[]string{"127.0.0.1", "203.0.113.7"}, loopback},
+		"other loopback": {[]string{"127.0.0.2"}, loopback},
+		"none":           {nil, loopback},
+	} {
+		t.Run(name, func(t *testing.T) {
+			host, _ := hostFor(context.Background(), func(context.Context, string) ([]string, error) {
+				return tc.addresses, nil
+			})
+			if host != tc.expected {
+				t.Errorf("expected %s, got %s", tc.expected, host)
+			}
+		})
+	}
+}
+
+func TestRunCtrlCWhileOpeningClosesTheSession(t *testing.T) {
+	h := newHarness(t)
+	h.panel.openGate = make(chan struct{})
+	h.start()
+	h.err.waitFor(t, "Opening a tunnel")
+
+	// Ctrl-C while the open request is on its way, which then answers
+	h.cancel()
+	time.Sleep(20 * time.Millisecond)
+	close(h.panel.openGate)
+
+	if err := h.wait(t); err != nil {
+		t.Errorf("expected no error on Ctrl-C, got %v", err)
+	}
+
+	if opens, _, deletes := h.panel.counts(); opens != 1 || deletes != 1 {
+		t.Errorf("expected the session opened meanwhile to be closed, got %d opens, %d deletes", opens, deletes)
 	}
 }

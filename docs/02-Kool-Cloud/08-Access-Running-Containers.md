@@ -18,7 +18,7 @@ For more details how to use [check out the command documentation](/docs/commands
 kool cloud tunnel app --domain app.example.com
 ```
 
-It prints the local address to use - `localhost.kool.cloud:<port>`, a name that points to `127.0.0.1` - and stays open until you press Ctrl-C:
+It prints the local address to use - `localhost.kool.cloud:<port>`, a name that points to `127.0.0.1`, or `127.0.0.1` itself where the name doesn't resolve there - and stays open until you press Ctrl-C:
 
 - The local port listens on `127.0.0.1` only. A free port is picked unless you pass `--local-port 8080`.
 - A service listening on several ports needs `--port` to pick one; the error lists the ports it found.

@@ -49,7 +49,7 @@ kool cloud tunnel database --domain app.example.com
 kool cloud tunnel --database 42
 ```
 
-The command prints a ready-to-use URL, such as `mysql://app:****@localhost.kool.cloud:54321/app`, and keeps the tunnel open until you press Ctrl-C. The password is masked unless you pass `--show-password`; `--json` prints the connection details as one JSON object, for scripts and coding agents. `localhost.kool.cloud` points to `127.0.0.1`: the tunnel listens on your machine only. A tunnel lasts at most 8 hours, then closes itself (exit status 1); run the command again to reopen it.
+The command prints a ready-to-use URL, such as `mysql://app:****@localhost.kool.cloud:54321/app`, and keeps the tunnel open until you press Ctrl-C. The password is masked unless you pass `--show-password`; `--json` prints the connection details as one JSON object, for scripts and coding agents. `localhost.kool.cloud` points to `127.0.0.1`: the tunnel listens on your machine only (where the name doesn't resolve to `127.0.0.1` alone, the command prints `127.0.0.1` instead). A tunnel lasts at most 8 hours, then closes itself (exit status 1); run the command again to reopen it.
 
 TLS works through the tunnel, but the server certificate won't match `localhost`: use `ssl-mode=REQUIRED` (MySQL) or `sslmode=require` (PostgreSQL) rather than `VERIFY_IDENTITY` / `verify-full`.
 

@@ -21,6 +21,16 @@ import (
 // resolving to 127.0.0.1
 const Host = "localhost.kool.cloud"
 
+// MaxDuration is the longest a tunnel session lasts
+const MaxDuration = 8 * time.Hour
+
+// minPingInterval and maxPingInterval bound the session's ping interval, so
+// a session is always pinged well within the time it is reaped without one
+const (
+	minPingInterval = 5 * time.Second
+	maxPingInterval = 60 * time.Second
+)
+
 // loopback is the address tunnels listen on, and the fallback host
 const loopback = "127.0.0.1"
 
@@ -62,6 +72,14 @@ type Options struct {
 	Resolve Resolver
 	// Clock tells the time the session's maximum duration is enforced by
 	Clock Clock
+	// Proxy tells the proxy for a request, as http.ProxyFromEnvironment
+	// (the default) does; the reachability probe is skipped through one
+	Proxy func(*http.Request) (*url.URL, error)
+	// Verbose prints details, such as the probe being skipped
+	Verbose bool
+	// MaxDuration is the longest a tunnel stays open (8h), whatever the
+	// session tells
+	MaxDuration time.Duration
 
 	// PollInterval is how often a starting session is polled (2s)
 	PollInterval time.Duration
@@ -97,6 +115,10 @@ func (o *Options) defaults() {
 	if o.Clock == nil {
 		o.Clock = realClock{}
 	}
+	if o.Proxy == nil {
+		o.Proxy = http.ProxyFromEnvironment
+	}
+	setDefault(&o.MaxDuration, MaxDuration)
 	setDefault(&o.PollInterval, 2*time.Second)
 	setDefault(&o.StartTimeout, 3*time.Minute)
 	setDefault(&o.ProbeTimeout, 5*time.Second)
@@ -154,6 +176,9 @@ type runner struct {
 
 	// openedAt is when the session was opened
 	openedAt time.Time
+	// deadline is when the tunnel closes: the session's end, at most
+	// MaxDuration after the opening
+	deadline time.Time
 
 	// stop stops serving: no more local connections, the listener and
 	// the connection to the pod closed. Safe to call more than once.
@@ -180,56 +205,8 @@ func Run(ctx context.Context, o Options) (err error) {
 	if err != nil {
 		return fmt.Errorf("can't listen on %s:%d: %v", loopback, o.LocalPort, err)
 	}
-	defer func() { _ = listener.Close() }()
 
 	r := &runner{o: o, changed: make(chan struct{})}
-	defer func() {
-		if err != nil {
-			err = r.safeError(err)
-		}
-	}()
-
-	r.progress("Opening a tunnel to %s...", describeRequest(o.Request))
-
-	if r.session, err = o.API.Open(ctx, o.Request); err != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
-		return openError(err, o.Request)
-	}
-	r.openedAt = o.Clock.Now()
-	r.learn(r.session)
-
-	if err = r.waitReady(ctx); err != nil {
-		if ctx.Err() != nil {
-			r.closeSession()
-			return nil
-		}
-		if !errors.Is(err, ErrSessionEnded) {
-			r.closeSession()
-		}
-		return
-	}
-
-	if err = r.probe(ctx); err != nil {
-		r.closeSession()
-		if ctx.Err() != nil {
-			return nil
-		}
-		return
-	}
-
-	lost, err := r.connect(ctx, false)
-	if err != nil {
-		if ctx.Err() != nil {
-			r.closeSession()
-			return nil
-		}
-		if !errors.Is(err, ErrSessionEnded) {
-			r.closeSession()
-		}
-		return
-	}
 
 	serving, stopServing := context.WithCancel(ctx)
 	var stopOnce sync.Once
@@ -240,13 +217,89 @@ func Run(ctx context.Context, o Options) (err error) {
 			_ = o.Forwarder.Close()
 		})
 	}
+	// whatever ends the run, nothing is left open
 	defer r.stop()
+
+	defer func() {
+		if err != nil {
+			err = r.safeError(err)
+		}
+	}()
+
+	r.progress("Opening a tunnel to %s...", describeRequest(o.Request))
+
+	if err = r.open(ctx); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return openError(err, o.Request)
+	}
+	if ctx.Err() != nil {
+		// Ctrl-C while opening: the session was opened all the same
+		r.closeSession()
+		return nil
+	}
+
+	lost, err := r.start(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			r.stop()
+			r.closeSession()
+			return nil
+		}
+		r.stop()
+		if !errors.Is(err, ErrSessionEnded) {
+			r.closeSession()
+		}
+		return
+	}
 
 	r.printReady(ctx, listener.Addr().(*net.TCPAddr).Port)
 
 	go r.accept(serving, listener)
 
 	return r.serve(ctx, lost)
+}
+
+// open opens the session. A Ctrl-C while the request is on its way lets it
+// finish for a while longer, so the session it opens can be closed rather
+// than left behind.
+func (r *runner) open(ctx context.Context) (err error) {
+	openCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+
+	stopAfter := context.AfterFunc(ctx, func() {
+		time.AfterFunc(r.o.CloseTimeout, cancel)
+	})
+	defer stopAfter()
+
+	if r.session, err = r.o.API.Open(openCtx, r.o.Request); err != nil {
+		return
+	}
+
+	r.openedAt = r.o.Clock.Now()
+	r.deadline = r.openedAt.Add(r.o.MaxDuration)
+	r.learn(r.session)
+
+	return nil
+}
+
+// start waits for the session to be ready, checks its target and opens the
+// connection to the pod
+func (r *runner) start(ctx context.Context) (lost <-chan struct{}, err error) {
+	if err = r.waitReady(ctx); err != nil {
+		return
+	}
+
+	if err = validateTarget(r.target); err != nil {
+		return
+	}
+
+	if err = r.probe(ctx); err != nil {
+		return
+	}
+
+	return r.connect(ctx, false)
 }
 
 // serve keeps the session alive and the connection to the pod up until ctx
@@ -258,7 +311,7 @@ func (r *runner) serve(ctx context.Context, lost <-chan struct{}) (err error) {
 	ping := time.NewTicker(r.pingInterval())
 	defer ping.Stop()
 
-	expiresAt, expiry := r.expiry()
+	expiry := r.expiry()
 
 	for {
 		select {
@@ -273,10 +326,10 @@ func (r *runner) serve(ctx context.Context, lost <-chan struct{}) (err error) {
 			// credentials, so the maximum duration is enforced here too
 			r.stop()
 			r.closeSession()
-			return &expiredError{duration: expiresAt.Sub(r.openedAt)}
+			return &expiredError{duration: r.deadline.Sub(r.openedAt)}
 
 		case <-ping.C:
-			previous, previousExpiry := r.target, r.session.ExpiresAt
+			previous, previousDeadline := r.target, r.deadline
 			if err = r.refresh(ctx); err != nil {
 				if errors.Is(err, ErrSessionEnded) {
 					return
@@ -287,8 +340,8 @@ func (r *runner) serve(ctx context.Context, lost <-chan struct{}) (err error) {
 				continue
 			}
 
-			if r.session.ExpiresAt != previousExpiry {
-				expiresAt, expiry = r.expiry()
+			if !r.deadline.Equal(previousDeadline) {
+				expiry = r.expiry()
 			}
 
 			if r.target.samePod(previous) {
@@ -302,7 +355,7 @@ func (r *runner) serve(ctx context.Context, lost <-chan struct{}) (err error) {
 				if ctx.Err() != nil {
 					continue
 				}
-				return
+				return r.fail(err)
 			}
 
 		case <-lost:
@@ -315,27 +368,32 @@ func (r *runner) serve(ctx context.Context, lost <-chan struct{}) (err error) {
 				if ctx.Err() != nil {
 					continue
 				}
-				return
+				return r.fail(err)
 			}
 			r.progress("Reconnected.")
 		}
 	}
 }
 
-// expiry tells when the session reaches its maximum duration, and a
-// channel that gets a value then; nil when the session tells no end
-func (r *runner) expiry() (time.Time, <-chan time.Time) {
-	expiresAt, err := time.Parse(time.RFC3339, r.session.ExpiresAt)
-	if err != nil {
-		return time.Time{}, nil
+// fail stops serving for good on err, closing the session unless it is
+// already over
+func (r *runner) fail(err error) error {
+	r.stop()
+	if !errors.Is(err, ErrSessionEnded) {
+		r.closeSession()
 	}
 
-	wait := expiresAt.Sub(r.o.Clock.Now())
+	return err
+}
+
+// expiry is a channel that gets a value at the session's deadline
+func (r *runner) expiry() <-chan time.Time {
+	wait := r.deadline.Sub(r.o.Clock.Now())
 	if wait < 0 {
 		wait = 0
 	}
 
-	return expiresAt, r.o.Clock.After(wait)
+	return r.o.Clock.After(wait)
 }
 
 // waitReady polls a starting session until it is ready to connect to
@@ -373,12 +431,22 @@ func (r *runner) ready() bool {
 	return r.session.Status != api.TunnelStatusStarting && r.session.Kube != nil
 }
 
+// sessionEndStatuses are the refresh answers that end the session for good:
+// it is over, or this token can no longer reach it. Anything else (network
+// errors, 5xx, 429) is retried.
+var sessionEndStatuses = map[int]bool{
+	http.StatusUnauthorized: true,
+	http.StatusForbidden:    true,
+	http.StatusNotFound:     true,
+	http.StatusGone:         true,
+}
+
 // refresh pings the session, taking in its latest state
 func (r *runner) refresh(ctx context.Context) error {
 	session, err := r.o.API.Refresh(ctx, r.session.ID)
 	if err != nil {
 		var apiErr *api.ErrAPI
-		if errors.As(err, &apiErr) && apiErr.Status == http.StatusGone {
+		if errors.As(err, &apiErr) && sessionEndStatuses[apiErr.Status] {
 			return fmt.Errorf("%w: %s", ErrSessionEnded, apiMessage(apiErr))
 		}
 		return err
@@ -390,7 +458,7 @@ func (r *runner) refresh(ctx context.Context) error {
 	return nil
 }
 
-// learn takes the target and credentials of a session
+// learn takes the target, credentials and end of a session
 func (r *runner) learn(session *api.TunnelSession) {
 	if session.Connection != nil && session.Connection.Password != "" {
 		r.addSecret(session.Connection.Password)
@@ -406,6 +474,12 @@ func (r *runner) learn(session *api.TunnelSession) {
 			Pod:       kube.Pod,
 			Port:      kube.Port,
 		}
+	}
+
+	// the session's end may bring the deadline closer, never push it past
+	// the maximum duration from the opening
+	if expiresAt, err := time.Parse(time.RFC3339, session.ExpiresAt); err == nil && expiresAt.Before(r.deadline) {
+		r.deadline = expiresAt
 	}
 }
 
@@ -424,11 +498,19 @@ func (r *runner) addSecret(secret string) {
 }
 
 // probe checks the cluster API is reachable from here at all, which some
-// networks block
+// networks block. Through a proxy, the cluster API is reached by the
+// proxy, so there is nothing to probe from here.
 func (r *runner) probe(ctx context.Context) error {
 	address, err := apiAddress(r.target.Server)
 	if err != nil {
 		return err
+	}
+
+	if serverURL, err := url.Parse(r.target.Server); err == nil {
+		if proxy, err := r.o.Proxy(&http.Request{URL: serverURL}); err == nil && proxy != nil {
+			r.verbose("[Kool.dev Cloud] A proxy is set for the cluster API (HTTPS_PROXY): skipping the direct reachability probe.")
+			return nil
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, r.o.ProbeTimeout)
@@ -453,9 +535,6 @@ func apiAddress(server string) (string, error) {
 	port := u.Port()
 	if port == "" {
 		port = "443"
-		if u.Scheme == "http" {
-			port = "80"
-		}
 	}
 
 	return net.JoinHostPort(u.Hostname(), port), nil
@@ -474,7 +553,8 @@ func (e *unreachableError) Error() string {
 
 // connect (re)opens the connection to the pod. On a reconnect it refreshes
 // the session first, for fresh credentials and the current pod, and keeps
-// trying until it works, the session ends or ctx is done.
+// trying until it works, the session ends or ctx is done. A target that
+// fails validation is never connected to, nor retried.
 func (r *runner) connect(ctx context.Context, reconnect bool) (lost <-chan struct{}, err error) {
 	var (
 		delay    = r.o.ReconnectDelay
@@ -493,6 +573,10 @@ func (r *runner) connect(ctx context.Context, reconnect bool) (lost <-chan struc
 		}
 
 		if err == nil {
+			if err = validateTarget(r.target); err != nil {
+				return nil, err
+			}
+
 			if lost, err = r.o.Forwarder.Connect(ctx, r.target); err == nil {
 				r.setConnected(true)
 				return lost, nil
@@ -604,10 +688,18 @@ func (r *runner) pingInterval() time.Duration {
 	if r.o.PingInterval > 0 {
 		return r.o.PingInterval
 	}
-	if r.session.PingInterval > 0 {
-		return time.Duration(r.session.PingInterval) * time.Second
+
+	interval := time.Duration(r.session.PingInterval) * time.Second
+	switch {
+	case r.session.PingInterval <= 0:
+		return 30 * time.Second
+	case interval < minPingInterval:
+		return minPingInterval
+	case interval > maxPingInterval:
+		return maxPingInterval
 	}
-	return 30 * time.Second
+
+	return interval
 }
 
 // closeSession closes the session, best effort, within CloseTimeout
@@ -617,6 +709,13 @@ func (r *runner) closeSession() {
 
 	if err := r.o.API.Close(ctx, r.session.ID); err != nil {
 		r.progress("Couldn't close the tunnel session (it expires on its own): %v", r.safeError(err))
+	}
+}
+
+// verbose prints a line on Err with Verbose only
+func (r *runner) verbose(line string) {
+	if r.o.Verbose {
+		r.progress("%s", line)
 	}
 }
 

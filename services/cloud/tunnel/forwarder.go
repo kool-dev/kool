@@ -10,6 +10,7 @@ package tunnel
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -117,6 +118,41 @@ func NewKubeForwarder() Forwarder {
 	return &kubeForwarder{}
 }
 
+// badTargetError is a cluster API address or CA the tunnel refuses: the
+// token is only ever sent over TLS verified against the session's CA
+type badTargetError struct {
+	reason string
+}
+
+func (e *badTargetError) Error() string {
+	return "refusing to connect to the cluster API: " + e.reason
+}
+
+// validateTarget checks the target is reached over https, at a host, and
+// verified against a CA holding at least one certificate - so the token is
+// never sent in clear text, nor to a server the system trust store vouches
+// for instead
+func validateTarget(target Target) error {
+	u, err := url.Parse(target.Server)
+	if err != nil {
+		return &badTargetError{reason: "its address can't be parsed"}
+	}
+
+	if u.Scheme != "https" {
+		return &badTargetError{reason: fmt.Sprintf("its address %s is not https", u.Redacted())}
+	}
+
+	if u.Hostname() == "" {
+		return &badTargetError{reason: "its address has no host"}
+	}
+
+	if !x509.NewCertPool().AppendCertsFromPEM([]byte(target.CA)) {
+		return &badTargetError{reason: "the session has no valid CA certificate for it"}
+	}
+
+	return nil
+}
+
 // restConfig builds the client configuration for the target, in memory,
 // from the target alone: no kubeconfig file or environment is looked at
 func restConfig(target Target) *rest.Config {
@@ -169,6 +205,10 @@ func (f *kubeForwarder) Connect(ctx context.Context, target Target) (<-chan stru
 
 // dialPod opens a port-forward connection to the target pod
 func dialPod(ctx context.Context, target Target) (httpstream.Connection, error) {
+	if err := validateTarget(target); err != nil {
+		return nil, err
+	}
+
 	pfURL, err := portForwardURL(target)
 	if err != nil {
 		return nil, err
@@ -187,7 +227,16 @@ func dialPod(ctx context.Context, target Target) (httpstream.Connection, error) 
 		return nil, err
 	}
 
-	conn, protocol, err := spdy.NegotiateStreaming(upgrader, &http.Client{Transport: transport}, req, portForwardProtocol)
+	client := &http.Client{
+		Transport: transport,
+		// never follow a redirect: the transport would send the bearer
+		// token along to wherever it points
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	conn, protocol, err := spdy.NegotiateStreaming(upgrader, client, req, portForwardProtocol)
 	if err != nil {
 		return nil, fmt.Errorf("can't connect to the pod: %v", err)
 	}
@@ -280,7 +329,9 @@ func (f *kubeForwarder) Forward(local net.Conn) error {
 	_ = dataStream.Reset()
 
 	if err := <-remoteErr; err != nil {
-		// as kubectl does: the connection is not trusted after an error
+		// as kubectl does: the connection is not trusted after an error, so
+		// it is closed - taking along the other local connections sharing
+		// it, which then reconnect
 		_ = conn.Close()
 		return fmt.Errorf("forwarding to port %d: %v", port, err)
 	}
