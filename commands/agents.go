@@ -48,7 +48,7 @@ type KoolAgentsInstall struct {
 
 	env      environment.EnvStorage
 	prompter agentsPrompter
-	fetcher  func(env environment.EnvStorage) agentsFetcher
+	fetcher  func(baseURL string, env environment.EnvStorage) agentsFetcher
 	workDir  func() (string, error)
 	homeDir  func() (string, error)
 }
@@ -167,9 +167,14 @@ func (a *KoolAgentsInstall) Execute(args []string) (err error) {
 		targets  []agents.Target
 		bundle   *agents.Bundle
 		results  []agents.Result
-		fetcher  = a.fetcher(a.env)
+		site     agentsSite
 		jsonMode = a.Shell().IsJSONOutput()
 	)
+
+	if site, err = resolveAgentsSite(a.env, a.Shell()); err != nil {
+		return
+	}
+	fetcher := a.fetcher(site.BaseURL, a.env)
 
 	if a.Flags.Global {
 		root, err = a.homeDir()
@@ -195,7 +200,7 @@ func (a *KoolAgentsInstall) Execute(args []string) (err error) {
 		DryRun: a.Flags.DryRun,
 	}
 	if !a.Flags.NoMCP {
-		installer.MCPURL = mcpServerURL(a.env)
+		installer.MCPURL = mcpServerURL(site.BaseURL)
 	}
 
 	if results, err = installer.Install(bundle, targets); err != nil {
@@ -381,23 +386,48 @@ func (a *KoolAgentsInstall) printMCP(mcp *agents.MCPResult, verbs map[string]str
 	}
 }
 
-// agentsBaseURL is where skills.json is served: KOOL_AGENTS_URL, else the
-// site of KOOL_API_URL, else kool.dev
-func agentsBaseURL(env environment.EnvStorage) string {
-	if base := env.Get("KOOL_AGENTS_URL"); base != "" {
-		return base
+// agentsSite is where skills.json and the MCP server are served, and the
+// variable that chose it ("" for kool.dev)
+type agentsSite struct {
+	BaseURL string
+	Source  string
+}
+
+// resolveAgentsSite is KOOL_AGENTS_URL, else the site of KOOL_API_URL, else
+// kool.dev. Both variables are read from the shell's environment only: a
+// .env file in the project must not choose where the skills, the rules and
+// the MCP server come from. Another site than kool.dev is announced.
+func resolveAgentsSite(env environment.EnvStorage, sh shell.Shell) (site agentsSite, err error) {
+	site = agentsSite{BaseURL: agents.DefaultBaseURL}
+
+	var base string
+	if base, err = siteURLFromEnv(env, sh, agentsURLEnv, true); err != nil {
+		return
+	}
+	if base != "" {
+		site = agentsSite{BaseURL: strings.TrimRight(base, "/"), Source: agentsURLEnv}
+	} else {
+		var apiURL string
+		if apiURL, err = siteURLFromEnv(env, sh, apiURLEnv, true); err != nil {
+			return
+		}
+		if apiURL = strings.TrimRight(apiURL, "/"); strings.HasSuffix(apiURL, "/api") {
+			site = agentsSite{BaseURL: strings.TrimSuffix(apiURL, "/api"), Source: apiURLEnv}
+		}
 	}
 
-	if apiURL := strings.TrimRight(env.Get("KOOL_API_URL"), "/"); strings.HasSuffix(apiURL, "/api") {
-		return strings.TrimSuffix(apiURL, "/api")
+	if site.BaseURL == agents.DefaultBaseURL {
+		site.Source = ""
+	}
+	if site.Source != "" {
+		sh.Warning(fmt.Sprintf("Using the Kool skills, rules and MCP server of %s (from %s), not kool.dev.", site.BaseURL, site.Source))
 	}
 
-	return agents.DefaultBaseURL
+	return
 }
 
 // mcpServerURL is the Kool MCP server on the same site as skills.json
-func mcpServerURL(env environment.EnvStorage) string {
-	base := agentsBaseURL(env)
+func mcpServerURL(base string) string {
 	if u, err := url.Parse(base); err == nil && u.Scheme != "" && u.Host != "" {
 		u.RawQuery, u.Fragment = "", ""
 		return u.JoinPath("mcp").String()
@@ -405,14 +435,14 @@ func mcpServerURL(env environment.EnvStorage) string {
 	return strings.TrimRight(base, "/") + "/mcp"
 }
 
-func newAgentsFetcher(env environment.EnvStorage) agentsFetcher {
+func newAgentsFetcher(baseURL string, env environment.EnvStorage) agentsFetcher {
 	header := http.Header{}
 	header.Set("User-Agent", "kool-cli/"+version)
 	header.Set("x-kool-cli-version", version)
 	header.Set("x-kool-client", api.DetectClient(env))
 	header.Set("Accept", "application/json, text/markdown")
 
-	return agents.NewFetcher(agentsBaseURL(env), header)
+	return agents.NewFetcher(baseURL, header)
 }
 
 // surveyAgentsPrompter asks with a terminal multi-select

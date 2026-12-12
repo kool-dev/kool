@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -96,7 +97,7 @@ func (in *Installer) installMCP(t Target) (result *MCPResult, err error) {
 		command = fmt.Sprintf(command, shellQuote(in.MCPURL))
 	}
 
-	result = &MCPResult{Server: MCPServerName, URL: in.MCPURL, SignIn: t.MCP.SignIn}
+	result = &MCPResult{Server: MCPServerName, URL: in.MCPURL, SignIn: strings.ReplaceAll(t.MCP.SignIn, "{site}", siteHost(in.MCPURL))}
 
 	if file == "" {
 		result.Action = ActionManual
@@ -169,6 +170,14 @@ func (in *Installer) installMCP(t Target) (result *MCPResult, err error) {
 
 	err = writeFile(full, content)
 	return
+}
+
+// siteHost is the host of the MCP server, as the user signs in to it
+func siteHost(serverURL string) string {
+	if u, err := url.Parse(serverURL); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return serverURL
 }
 
 // mcpEntryNamed is the entry with its name, as a user adds it by hand

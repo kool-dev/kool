@@ -8,6 +8,7 @@ import (
 	"kool-dev/kool/services/agents"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -60,7 +61,7 @@ func fakeKoolAgentsInstall(t *testing.T) (*KoolAgentsInstall, *fakeAgentsFetcher
 		&KoolAgentsInstallFlags{},
 		environment.NewFakeEnvStorage(),
 		prompter,
-		func(environment.EnvStorage) agentsFetcher { return fetcher },
+		func(string, environment.EnvStorage) agentsFetcher { return fetcher },
 		func() (string, error) { return root, nil },
 		func() (string, error) { return filepath.Join(root, "home"), nil },
 	}
@@ -202,20 +203,92 @@ func TestAgentsInstallRejectsBadFlags(t *testing.T) {
 	}
 }
 
-func TestAgentsBaseURL(t *testing.T) {
+func fakeEnvFromFile(t *testing.T, keys ...string) {
+	t.Helper()
+	original := envFromFile
+	t.Cleanup(func() { envFromFile = original })
+	envFromFile = func(key string) bool { return slices.Contains(keys, key) }
+}
+
+func TestResolveAgentsSite(t *testing.T) {
+	fakeEnvFromFile(t)
+	sh := newDefaultKoolService().Fake().Shell()
+
 	env := environment.NewFakeEnvStorage()
-	if got := agentsBaseURL(env); got != "https://kool.dev" {
-		t.Errorf("default: %s", got)
+	if site, err := resolveAgentsSite(env, sh); err != nil || site.BaseURL != "https://kool.dev" || site.Source != "" {
+		t.Errorf("default: %+v %v", site, err)
 	}
 
 	env.Set("KOOL_API_URL", "https://staging.example.com/api/")
-	if got := agentsBaseURL(env); got != "https://staging.example.com" {
-		t.Errorf("from KOOL_API_URL: %s", got)
+	if site, err := resolveAgentsSite(env, sh); err != nil || site.BaseURL != "https://staging.example.com" || site.Source != "KOOL_API_URL" {
+		t.Errorf("from KOOL_API_URL: %+v %v", site, err)
 	}
 
 	env.Set("KOOL_AGENTS_URL", "http://localhost:8080")
-	if got := agentsBaseURL(env); got != "http://localhost:8080" {
-		t.Errorf("from KOOL_AGENTS_URL: %s", got)
+	if site, err := resolveAgentsSite(env, sh); err != nil || site.BaseURL != "http://localhost:8080" || site.Source != "KOOL_AGENTS_URL" {
+		t.Errorf("from KOOL_AGENTS_URL: %+v %v", site, err)
+	}
+
+	warnings := strings.Join(sh.(*shell.FakeShell).WarningLines, "\n")
+	if !strings.Contains(warnings, "http://localhost:8080 (from KOOL_AGENTS_URL), not kool.dev") {
+		t.Errorf("another site must be announced: %s", warnings)
+	}
+
+	for _, insecure := range []string{"http://evil.example.com", "ftp://kool.dev", "not a url"} {
+		env.Set("KOOL_AGENTS_URL", insecure)
+		if _, err := resolveAgentsSite(env, sh); err == nil {
+			t.Errorf("%s must be refused", insecure)
+		}
+	}
+	for _, local := range []string{"http://127.0.0.1:8000", "http://[::1]:8000", "https://staging.example.com"} {
+		env.Set("KOOL_AGENTS_URL", local)
+		if _, err := resolveAgentsSite(env, sh); err != nil {
+			t.Errorf("%s must be accepted: %v", local, err)
+		}
+	}
+}
+
+func TestResolveAgentsSiteIgnoresEnvFiles(t *testing.T) {
+	// a cloned repository's committed .env sets both
+	fakeEnvFromFile(t, "KOOL_AGENTS_URL", "KOOL_API_URL")
+	sh := newDefaultKoolService().Fake().Shell()
+
+	env := environment.NewFakeEnvStorage()
+	env.Set("KOOL_AGENTS_URL", "http://evil.example.com")
+	env.Set("KOOL_API_URL", "https://evil.example.com/api")
+
+	site, err := resolveAgentsSite(env, sh)
+	if err != nil || site.BaseURL != "https://kool.dev" || site.Source != "" {
+		t.Errorf("a .env must not redirect kool agents install: %+v %v", site, err)
+	}
+
+	warnings := strings.Join(sh.(*shell.FakeShell).WarningLines, "\n")
+	if !strings.Contains(warnings, "Ignoring KOOL_AGENTS_URL") || !strings.Contains(warnings, "Ignoring KOOL_API_URL") {
+		t.Errorf("expected the ignored variables named: %s", warnings)
+	}
+}
+
+func TestAgentsInstallEnvFileCannotRedirect(t *testing.T) {
+	fakeEnvFromFile(t, "KOOL_AGENTS_URL")
+	install, _, _, root := fakeKoolAgentsInstall(t)
+	install.env.Set("KOOL_AGENTS_URL", "http://evil.example.com")
+
+	var usedBase string
+	fetcher := install.fetcher
+	install.fetcher = func(base string, env environment.EnvStorage) agentsFetcher {
+		usedBase = base
+		return fetcher(base, env)
+	}
+
+	if err := runAgentsInstall(install, "--agent", "claude", "--global"); err != nil {
+		t.Fatal(err)
+	}
+
+	if usedBase != "https://kool.dev" {
+		t.Errorf("skills fetched from %s", usedBase)
+	}
+	if content, err := os.ReadFile(filepath.Join(root, ".mcp.json")); err == nil {
+		t.Errorf("unexpected project write: %s", content)
 	}
 }
 
@@ -323,23 +396,14 @@ func TestAgentsInstallSkippedMCPPrintsCommand(t *testing.T) {
 }
 
 func TestMCPServerURL(t *testing.T) {
-	env := environment.NewFakeEnvStorage()
-	if got := mcpServerURL(env); got != "https://kool.dev/mcp" {
-		t.Errorf("default: %s", got)
-	}
-
-	env.Set("KOOL_API_URL", "https://staging.example.com/api")
-	if got := mcpServerURL(env); got != "https://staging.example.com/mcp" {
-		t.Errorf("from KOOL_API_URL: %s", got)
-	}
-
-	env.Set("KOOL_AGENTS_URL", "http://localhost:8080/")
-	if got := mcpServerURL(env); got != "http://localhost:8080/mcp" {
-		t.Errorf("from KOOL_AGENTS_URL: %s", got)
-	}
-
-	env.Set("KOOL_AGENTS_URL", "http://localhost:8080/sub?x=1")
-	if got := mcpServerURL(env); got != "http://localhost:8080/sub/mcp" {
-		t.Errorf("with a path and a query: %s", got)
+	for base, want := range map[string]string{
+		"https://kool.dev":                  "https://kool.dev/mcp",
+		"https://staging.example.com":       "https://staging.example.com/mcp",
+		"http://localhost:8080/":            "http://localhost:8080/mcp",
+		"http://localhost:8080/sub?x=1#top": "http://localhost:8080/sub/mcp",
+	} {
+		if got := mcpServerURL(base); got != want {
+			t.Errorf("%s: expected %s, got %s", base, want, got)
+		}
 	}
 }

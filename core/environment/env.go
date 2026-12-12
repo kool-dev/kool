@@ -5,11 +5,17 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
 var envFiles = []string{".env.local", ".env"}
 var loadedEnvKeys = make(map[string][]string)
+
+// EnvFileKeysVar lists, for kool processes started from this one (a kool.yml
+// script running kool), the variables kool loaded from .env files: they are
+// in the child's process environment, but still came from a project file
+const EnvFileKeysVar = "KOOL_ENV_FILE_KEYS"
 
 // InitEnvironmentVariables handles the reading of .env files and
 // setting up important environment variables necessary for kool
@@ -58,6 +64,16 @@ func InitEnvironmentVariables(envStorage EnvStorage) {
 		}
 	}
 
+	if keys := loadedEnvKeys[envDirectory]; len(keys) > 0 {
+		inherited := envStorage.Get(EnvFileKeysVar)
+		for _, key := range keys {
+			if !slices.Contains(strings.Split(inherited, ","), key) {
+				inherited = strings.TrimPrefix(inherited+","+key, ",")
+			}
+		}
+		envStorage.Set(EnvFileKeysVar, inherited)
+	}
+
 	config := loadKoolConfig(workDir)
 	if config != nil && len(config.Workspaces) > 0 {
 		envStorage.Set("KOOL_WORKSPACES_ENABLED", "true")
@@ -83,6 +99,21 @@ func InitEnvironmentVariables(envStorage EnvStorage) {
 	}
 
 	initAsuser(envStorage)
+}
+
+// FromEnvFile tells whether key's value came from a .env or .env.local file
+// (of any directory kool loaded, or of the kool process that started this
+// one) instead of the environment of the shell that runs kool. Variables
+// that send kool's requests elsewhere are only trusted from the latter: a
+// repository's committed .env must not redirect them.
+func FromEnvFile(key string) bool {
+	for _, keys := range loadedEnvKeys {
+		if slices.Contains(keys, key) {
+			return true
+		}
+	}
+
+	return slices.Contains(strings.Split(os.Getenv(EnvFileKeysVar), ","), key)
 }
 
 // LoadedEnvKeys returns variables introduced from a directory's environment files.

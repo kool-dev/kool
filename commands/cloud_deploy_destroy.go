@@ -44,8 +44,8 @@ func (d *KoolDeployDestroy) Execute(args []string) (err error) {
 		resp   *api.DeployDestroyResponse
 	)
 
-	if url := d.env.Get("KOOL_API_URL"); url != "" {
-		api.SetBaseURL(url)
+	if err = applyCloudAPIURL(d.env, d.Shell(), false); err != nil {
+		return
 	}
 
 	if domain = d.env.Get("KOOL_DEPLOY_DOMAIN"); domain == "" {

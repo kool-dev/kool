@@ -456,3 +456,18 @@ func TestTargetsMCPConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallMCPSignInNamesTheSite(t *testing.T) {
+	in := &Installer{Root: t.TempDir(), MCPURL: "https://staging.example.com/mcp", DryRun: true}
+
+	results, err := in.Install(testBundle(testRules), targetsByID(t, "claude", "cursor", "codex", "copilot"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for id, got := range mcpByAgent(results) {
+		if strings.Contains(got.SignIn, "sign in to kool.dev") || !strings.Contains(got.SignIn, "staging.example.com") {
+			t.Errorf("%s: the sign-in hint must name the server's site: %q", id, got.SignIn)
+		}
+	}
+}

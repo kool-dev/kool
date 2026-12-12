@@ -109,7 +109,7 @@ var Targets = []Target{
 			Type:          "http",
 			Command:       "claude mcp add --transport http kool %s",
 			GlobalCommand: "claude mcp add --transport http --scope user kool %s",
-			SignIn:        "run /mcp in Claude Code (approve the project's kool server if it asks), choose Authenticate for kool and sign in to kool.dev",
+			SignIn:        "run /mcp in Claude Code (approve the project's kool server if it asks), choose Authenticate for kool and sign in to {site}",
 		},
 	},
 	{
@@ -126,7 +126,7 @@ var Targets = []Target{
 			File:       ".cursor/mcp.json",
 			GlobalFile: ".cursor/mcp.json",
 			ServersKey: "mcpServers",
-			SignIn:     "sign in to kool from Cursor's MCP settings",
+			SignIn:     "sign in to kool ({site}) from Cursor's MCP settings",
 		},
 	},
 	{
@@ -143,7 +143,7 @@ var Targets = []Target{
 		MCP: MCPConfig{
 			Command:       "codex mcp add kool --url %s",
 			GlobalCommand: "codex mcp add kool --url %s",
-			SignIn:        "the command adds it to your user config; then run 'codex mcp login kool' and sign in to kool.dev",
+			SignIn:        "the command adds it to your user config; then run 'codex mcp login kool' and sign in to {site}",
 		},
 	},
 	{
@@ -164,7 +164,7 @@ var Targets = []Target{
 			Type:          "http",
 			Command:       "copilot mcp add --transport http kool %s",
 			GlobalCommand: "copilot mcp add --transport http kool %s",
-			SignIn:        "sign in to kool.dev if the Copilot CLI asks; https://kool.dev/docs/mcp has the API token option for agents that can't",
+			SignIn:        "sign in to {site} if the Copilot CLI asks; https://kool.dev/docs/mcp has the API token option for agents that can't",
 		},
 	},
 	{

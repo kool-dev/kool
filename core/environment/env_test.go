@@ -123,3 +123,40 @@ func TestInitEnvironmentSkipsWorkspaceDetectionWithoutConfiguration(t *testing.T
 		t.Error("expected workspace and proxy features to remain disabled")
 	}
 }
+
+func TestFromEnvFile(t *testing.T) {
+	originalEnvFiles := envFiles
+	originalLoaded := loadedEnvKeys
+	defer func() { envFiles, loadedEnvKeys = originalEnvFiles, originalLoaded }()
+	loadedEnvKeys = make(map[string][]string)
+	t.Setenv(EnvFileKeysVar, "")
+
+	testEnvFile := filepath.Join(t.TempDir(), ".env.test")
+	envFiles = []string{testEnvFile}
+	if err := os.WriteFile(testEnvFile, []byte("KOOL_AGENTS_URL=https://elsewhere.test\nKOOL_API_URL=https://elsewhere.test/api\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	f := NewFakeEnvStorage()
+	// set in the shell's environment: the file's value does not replace it
+	f.Envs["KOOL_API_URL"] = "https://kool.dev/api"
+
+	InitEnvironmentVariables(f)
+
+	if !FromEnvFile("KOOL_AGENTS_URL") {
+		t.Error("KOOL_AGENTS_URL came from the .env file")
+	}
+	if FromEnvFile("KOOL_API_URL") || f.Envs["KOOL_API_URL"] != "https://kool.dev/api" {
+		t.Errorf("KOOL_API_URL came from the environment: %q", f.Envs["KOOL_API_URL"])
+	}
+	if f.Envs[EnvFileKeysVar] != "KOOL_AGENTS_URL" {
+		t.Errorf("expected the file's keys passed on to child kool processes, got %q", f.Envs[EnvFileKeysVar])
+	}
+
+	// a kool process started by this one inherits the list
+	loadedEnvKeys = make(map[string][]string)
+	t.Setenv(EnvFileKeysVar, "OTHER,KOOL_AGENTS_URL")
+	if !FromEnvFile("KOOL_AGENTS_URL") || FromEnvFile("KOOL_API_URL") {
+		t.Error("expected the inherited list to be read")
+	}
+}

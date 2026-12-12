@@ -3,7 +3,6 @@ package commands
 import (
 	"fmt"
 	"kool-dev/kool/core/environment"
-	"kool-dev/kool/services/cloud/api"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -81,8 +80,8 @@ Prefer it over the --token flag, whose value shows up in the process list (ps) a
 				return
 			}
 
-			if url := cloud.env.Get("KOOL_API_URL"); url != "" {
-				api.SetBaseURL(url)
+			if err = applyCloudAPIURL(cloud.env, cloud.Shell(), true); err != nil {
+				return
 			}
 
 			// if no domain is set, we try to get it from the environment
