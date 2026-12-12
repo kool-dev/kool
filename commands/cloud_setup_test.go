@@ -4,6 +4,7 @@ import (
 	"kool-dev/kool/core/environment"
 	"kool-dev/kool/core/shell"
 	"kool-dev/kool/services/agents"
+	"kool-dev/kool/services/cloud"
 	"kool-dev/kool/services/cloud/setup"
 	"os"
 	"path/filepath"
@@ -122,6 +123,8 @@ func TestCloudSetupWritesNoRulesWhenItStops(t *testing.T) {
 	cmd.SetArgs([]string{})
 	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "non-interactive") {
 		t.Errorf("expected the non-interactive error, got %v", err)
+	} else if !strings.Contains(err.Error(), cloud.DeploySkillURL) {
+		t.Errorf("the non-interactive error should point at the deploy skill, got %v", err)
 	}
 
 	if len(rules.dirs) != 0 {

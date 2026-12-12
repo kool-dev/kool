@@ -2,7 +2,7 @@
 
 Kool ships two agent skills and a short set of rules, so a coding agent (Claude Code, Cursor, OpenAI Codex, GitHub Copilot, or any agent that reads `AGENTS.md`) knows how to use **kool** and deploy to Kool Cloud without guessing:
 
-- **`kool-cloud-deploy`**: how to write `kool.cloud.yml`, a production `Dockerfile` and a `.dockerignore`, deploy headless with `kool cloud deploy`, read a failure and verify the app. It has one reference per stack (Laravel, static HTML, Vite/React SPA, Next.js, Node APIs).
+- **`kool-cloud-deploy`**: how to write `kool.cloud.yml`, a production `Dockerfile` and a `.dockerignore`, deploy headless with `kool cloud deploy`, read a failure and verify the app. It has one reference per stack (Laravel, Laravel Octane, static HTML, Vite/React SPA, Next.js, Node APIs).
 - **`kool-cli`**: local Docker work with `kool start`, `kool exec`, `kool logs` and `kool run`, plus the `kool cloud` commands (deploy, logs, exec, destroy), with what to do for each deploy error code.
 - **The Kool rules**: a short section, meant for `AGENTS.md`, `CLAUDE.md` and the like, with the rules an agent should follow on every task.
 

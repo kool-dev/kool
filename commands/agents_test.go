@@ -218,3 +218,12 @@ func TestAgentsBaseURL(t *testing.T) {
 		t.Errorf("from KOOL_AGENTS_URL: %s", got)
 	}
 }
+
+func TestAgentsInstallHelpNamesTheSkills(t *testing.T) {
+	cmd := NewAgentsInstallCommand(NewKoolAgentsInstall())
+	for _, skill := range []string{"kool-cloud-deploy", "kool-cli"} {
+		if !strings.Contains(cmd.Long, skill) {
+			t.Errorf("kool agents install --help should name the %s skill", skill)
+		}
+	}
+}
