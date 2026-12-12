@@ -32,7 +32,7 @@ func assertActions(t *testing.T, results []FileResult, want ...string) {
 func TestWriteProjectRulesFreshProject(t *testing.T) {
 	dir := t.TempDir()
 
-	results, err := WriteProjectRules(dir, []byte(testRules), false)
+	results, err := WriteProjectRules(dir, []byte(testRules))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestWriteProjectRulesFreshProject(t *testing.T) {
 	}
 
 	// a second run changes nothing
-	results, err = WriteProjectRules(dir, []byte(testRules), false)
+	results, err = WriteProjectRules(dir, []byte(testRules))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestWriteProjectRulesKeepsUserContent(t *testing.T) {
 	writeTestFile(t, filepath.Join(dir, "AGENTS.md"), "# My project\n\nRun the tests with make test.\n")
 	writeTestFile(t, filepath.Join(dir, "CLAUDE.md"), "# Claude\n\nBe brief.\n")
 
-	results, err := WriteProjectRules(dir, []byte(testRules), false)
+	results, err := WriteProjectRules(dir, []byte(testRules))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,15 +71,16 @@ func TestWriteProjectRulesKeepsUserContent(t *testing.T) {
 		t.Errorf("pointer not appended after the user's content:\n%s", got)
 	}
 
-	// newer rules replace the section in place, and only it
-	writeTestFile(t, filepath.Join(dir, "AGENTS.md"), "# My project\n\n"+testRules+"\n## Mine, after\n")
-	v2 := strings.Replace(testRules, "rules v1", "rules v2", 1)
-	if results, err = WriteProjectRules(dir, []byte(v2), false); err != nil {
+	// an existing section is kept as it is, even when the binary's rules
+	// differ: they may be older than what kool agents install downloaded
+	existing := "# My project\n\n" + strings.Replace(testRules, "rules v1", "rules v9", 1) + "\n## Mine, after\n"
+	writeTestFile(t, filepath.Join(dir, "AGENTS.md"), existing)
+	if results, err = WriteProjectRules(dir, []byte(testRules)); err != nil {
 		t.Fatal(err)
 	}
-	assertActions(t, results, "AGENTS.md:update", "CLAUDE.md:unchanged")
-	if got := readFile(t, filepath.Join(dir, "AGENTS.md")); got != "# My project\n\n"+v2+"\n## Mine, after\n" {
-		t.Errorf("section not replaced in place:\n%s", got)
+	assertActions(t, results, "AGENTS.md:unchanged", "CLAUDE.md:unchanged")
+	if got := readFile(t, filepath.Join(dir, "AGENTS.md")); got != existing {
+		t.Errorf("existing section changed:\n%s", got)
 	}
 }
 
@@ -93,7 +94,7 @@ func TestWriteProjectRulesClaudeAlreadyPointed(t *testing.T) {
 			dir := t.TempDir()
 			writeTestFile(t, filepath.Join(dir, "CLAUDE.md"), content)
 
-			results, err := WriteProjectRules(dir, []byte(testRules), false)
+			results, err := WriteProjectRules(dir, []byte(testRules))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -104,14 +105,21 @@ func TestWriteProjectRulesClaudeAlreadyPointed(t *testing.T) {
 		})
 	}
 
-	// a mention that is not an import still gets the pointer
-	dir := t.TempDir()
-	writeTestFile(t, filepath.Join(dir, "CLAUDE.md"), "See AGENTS.md and @AGENTS.mdx.\n")
-	results, err := WriteProjectRules(dir, []byte(testRules), false)
-	if err != nil {
-		t.Fatal(err)
+	// mentions that are not imports still get the pointer
+	for _, content := range []string{
+		"See AGENTS.md and @AGENTS.mdx.\n",
+		"Example:\n\n```\n@AGENTS.md\n```\n",
+		"Write `@AGENTS.md` to import it.\n",
+		"<!-- @AGENTS.md -->\n",
+	} {
+		dir := t.TempDir()
+		writeTestFile(t, filepath.Join(dir, "CLAUDE.md"), content)
+		results, err := WriteProjectRules(dir, []byte(testRules))
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertActions(t, results, "AGENTS.md:create", "CLAUDE.md:update")
 	}
-	assertActions(t, results, "AGENTS.md:create", "CLAUDE.md:update")
 }
 
 func TestWriteProjectRulesSymlinks(t *testing.T) {
@@ -124,7 +132,7 @@ func TestWriteProjectRulesSymlinks(t *testing.T) {
 	if err := os.Symlink(secret, filepath.Join(dir, "AGENTS.md")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := WriteProjectRules(dir, []byte(testRules), false); err == nil || !strings.Contains(err.Error(), "is a symbolic link") {
+	if _, err := WriteProjectRules(dir, []byte(testRules)); err == nil || !strings.Contains(err.Error(), "is a symbolic link") {
 		t.Errorf("expected a symlink error, got %v", err)
 	}
 	if got := readFile(t, secret); got != "not mine to change\n" {
@@ -139,7 +147,7 @@ func TestWriteProjectRulesSymlinks(t *testing.T) {
 	if err := os.Symlink("AGENTS.md", filepath.Join(dir, "CLAUDE.md")); err != nil {
 		t.Fatal(err)
 	}
-	results, err := WriteProjectRules(dir, []byte(testRules), false)
+	results, err := WriteProjectRules(dir, []byte(testRules))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,27 +162,27 @@ func TestWriteProjectRulesRefusesBrokenSection(t *testing.T) {
 	broken := "# Mine\n<!-- kool:begin -->\nno end marker\n"
 	writeTestFile(t, filepath.Join(dir, "AGENTS.md"), broken)
 
-	if _, err := WriteProjectRules(dir, []byte(testRules), false); err == nil || !strings.Contains(err.Error(), "marker without") {
+	if _, err := WriteProjectRules(dir, []byte(testRules)); err == nil || !strings.Contains(err.Error(), "marker without") {
 		t.Errorf("expected a broken section error, got %v", err)
 	}
 	if got := readFile(t, filepath.Join(dir, "AGENTS.md")); got != broken {
 		t.Errorf("AGENTS.md changed: %s", got)
 	}
 
-	if _, err := WriteProjectRules(t.TempDir(), []byte("no markers"), false); err == nil {
+	if _, err := WriteProjectRules(t.TempDir(), []byte("no markers")); err == nil {
 		t.Error("rules without markers must be refused")
 	}
 }
 
-func TestWriteProjectRulesDryRun(t *testing.T) {
+func TestWriteProjectRulesBrokenClaudeWritesNothing(t *testing.T) {
 	dir := t.TempDir()
-	results, err := WriteProjectRules(dir, []byte(testRules), true)
-	if err != nil {
-		t.Fatal(err)
+	writeTestFile(t, filepath.Join(dir, "CLAUDE.md"), "<!-- kool:begin -->\nno end marker\n")
+
+	if _, err := WriteProjectRules(dir, []byte(testRules)); err == nil || !strings.Contains(err.Error(), "CLAUDE.md has a") {
+		t.Errorf("expected a broken CLAUDE.md error, got %v", err)
 	}
-	assertActions(t, results, "AGENTS.md:create", "CLAUDE.md:create")
-	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
-		t.Errorf("dry run wrote %v", entries)
+	if _, err := os.Stat(filepath.Join(dir, "AGENTS.md")); !os.IsNotExist(err) {
+		t.Errorf("AGENTS.md written although CLAUDE.md is broken: %v", err)
 	}
 }
 

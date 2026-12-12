@@ -56,6 +56,34 @@ func TestCloudSetupWritesAgentRules(t *testing.T) {
 	}
 }
 
+func TestCloudSetupUsesWorkingDirectoryAtRunTime(t *testing.T) {
+	// the default setup builds its parser in Execute, from PWD as the root
+	// command left it (-w), not as it was when the command was registered
+	dir := t.TempDir()
+	rules := &fakeAgentRules{}
+	s := newFakeKoolCloudSetup(t, dir, rules)
+	s.setupParser = nil
+	s.env.Set("PWD", t.TempDir())
+	if err := os.WriteFile(filepath.Join(s.env.Get("PWD"), "docker-compose.yml"), []byte("services:\n  app:\n    image: nginx:alpine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "kool.cloud.yml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := NewSetupCommand(s)
+	cmd.SetArgs([]string{})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(s.env.Get("PWD"), "kool.cloud.yml")); err != nil {
+		t.Errorf("kool.cloud.yml not written to PWD: %v", err)
+	}
+	if len(rules.dirs) != 1 || rules.dirs[0] != s.env.Get("PWD") {
+		t.Errorf("expected the rules in %s, got %v", s.env.Get("PWD"), rules.dirs)
+	}
+}
+
 func TestCloudSetupNoAgentsMD(t *testing.T) {
 	dir := t.TempDir()
 	rules := &fakeAgentRules{}

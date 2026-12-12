@@ -1,6 +1,6 @@
 ---
 name: kool-cli
-description: The kool CLI - local Docker development (start/stop/restart containers, exec into services, logs, kool.yml scripts) and the kool cloud commands (deploy, logs, exec, destroy on Kool Cloud). Use for any kool command. Writing kool.cloud.yml and a production Dockerfile is the kool-cloud-deploy skill.
+description: The kool CLI - local Docker development (start/stop/restart containers, exec into services, logs, kool.yml scripts) and the kool cloud commands (deploy, logs, exec, destroy on Kool Cloud). Use when running kool commands. Writing kool.cloud.yml and a production Dockerfile is the kool-cloud-deploy skill.
 ---
 
 # Kool CLI
@@ -120,7 +120,7 @@ kool cloud setup                                     # Wizard writing kool.cloud
 | `image-pull-failed` | Check the `image:` name and tag, or that the build pushed it. |
 | `crash-loop` | The container exits: run the image locally (`docker run`), fix its start command (`CMD`). |
 | `out-of-memory` | Raise `size:` on the service (`micro` is the default). |
-| `not-ready` | The app must listen on 0.0.0.0 at `expose` within about 40 seconds; check the port, env vars, database. |
+| `not-ready` | The new pods were not ready within the deploy's 5 minutes: the app must listen on 0.0.0.0 at `expose`, soon after it starts; check the port, env vars, database. |
 | `hook-failed` | A `before`/`after` command failed: run it locally, read `kool cloud logs`. |
 | `unschedulable` | The cluster has no room: lower `size`/`replicas`, or ask the human. |
 | `platform-timeout`, `cluster-unreachable`, `unknown-failure` | Not your code: deploy again once; if it repeats, tell the human with the logs URL. |

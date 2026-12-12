@@ -59,7 +59,7 @@ func NewKoolCloudSetup() *KoolCloudSetup {
 	return &KoolCloudSetup{
 		*newDefaultKoolService(),
 
-		setup.NewDefaultCloudSetupParser(env.Get("PWD")),
+		nil, // built in Execute, once PWD is the working directory (-w)
 		shell.NewPromptSelect(),
 		env,
 		false,
@@ -80,6 +80,10 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 
 		postInstructions []func()
 	)
+
+	if s.setupParser == nil {
+		s.setupParser = setup.NewDefaultCloudSetupParser(s.env.Get("PWD"))
+	}
 
 	if s.setupParser.HasDeployConfig() {
 		err = fmt.Errorf("you already have a %s file - if you want to create a new one using the setup wizard rename/remove the existing file", setup.KoolDeployFile)

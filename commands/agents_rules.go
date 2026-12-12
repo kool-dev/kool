@@ -22,7 +22,7 @@ func writeEmbeddedAgentRules(dir string) (results []agents.FileResult, err error
 		return
 	}
 
-	return agents.WriteProjectRules(dir, rules, false)
+	return agents.WriteProjectRules(dir, rules)
 }
 
 // addNoAgentsMDFlag adds the flag that skips writing the rules
@@ -35,7 +35,7 @@ func addNoAgentsMDFlag(cmd *cobra.Command, skip *bool) {
 func writeProjectAgentRules(sh shell.Shell, dir string, write agentRulesWriter) {
 	results, err := write(dir)
 	if err != nil {
-		sh.Warning(fmt.Sprintf("Did not write the Kool rules for coding agents: %v", err))
+		sh.Warning(fmt.Sprintf("Did not write the Kool rules for coding agents: %v. To add them later, run kool agents install.", err))
 		return
 	}
 
