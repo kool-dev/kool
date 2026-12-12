@@ -64,7 +64,7 @@ func checkSiteURL(key, value string) error {
 		}
 	}
 
-	return fmt.Errorf("%s=%s: kool only sends requests to https URLs (http only to localhost or 127.0.0.1)", key, value)
+	return fmt.Errorf("%s=%s: kool only sends requests to https URLs (http only to localhost, 127.0.0.1 or ::1)", key, value)
 }
 
 func isLoopbackHost(host string) bool {

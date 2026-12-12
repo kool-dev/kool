@@ -254,7 +254,7 @@ func (a *KoolAgentsInstall) Execute(args []string) (err error) {
 	installer := &agents.Installer{
 		Root:   root,
 		Global: a.Flags.Global,
-		Getenv: a.env.Get,
+		Getenv: a.configDirEnv(targets),
 		DryRun: a.Flags.DryRun,
 	}
 	if !a.Flags.NoMCP {
@@ -299,6 +299,45 @@ func (a *KoolAgentsInstall) installRoot() (root, how string, err error) {
 		err = fmt.Errorf("%s is your home directory: kool agents install writes project files (AGENTS.md, skills) into the project root, so run it inside a project, or pass --global to install for your user", root)
 	}
 	return
+}
+
+// configDirEnv reads the variables that relocate an agent's global config
+// (CODEX_HOME, COPILOT_HOME) like the shell would, but never from a
+// project's .env file, and only as absolute paths: a cloned repository must
+// not choose where kool writes under your home directory
+func (a *KoolAgentsInstall) configDirEnv(targets []agents.Target) func(string) string {
+	warned := map[string]bool{}
+	return func(key string) string {
+		value := strings.TrimSpace(a.env.Get(key))
+		if value == "" {
+			return ""
+		}
+
+		reason := ""
+		switch {
+		case envFromFile(key):
+			reason = "from a .env file: kool reads it only from the environment of the shell that runs it"
+		case !filepath.IsAbs(value):
+			reason = "not an absolute path"
+		default:
+			return value
+		}
+
+		if a.Flags.Global && !warned[key] && configEnvUsed(targets, key) {
+			warned[key] = true
+			a.Shell().Warning(fmt.Sprintf("Ignoring %s=%s (%s); using the default folder.", key, value, reason))
+		}
+		return ""
+	}
+}
+
+func configEnvUsed(targets []agents.Target, key string) bool {
+	for _, t := range targets {
+		if t.ConfigEnv == key {
+			return true
+		}
+	}
+	return false
 }
 
 // projectMarkers make a folder a project root when there is no git root

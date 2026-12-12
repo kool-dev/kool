@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -52,13 +53,14 @@ func InitEnvironmentVariables(envStorage EnvStorage) {
 			continue
 		}
 
-		before := envKeySet(envStorage.All())
+		before := envValues(envStorage.All())
 		err = envStorage.Load(envFile)
 		if err != nil {
 			log.Fatal("Failure loading environment file ", envFile, " error: '", err, "'")
 		}
+		restoreOverwritten(envStorage, before)
 		for key := range envKeySet(envStorage.All()) {
-			if !before[key] {
+			if _, existed := before[key]; !existed {
 				loadedEnvKeys[envDirectory] = append(loadedEnvKeys[envDirectory], key)
 			}
 		}
@@ -108,12 +110,49 @@ func InitEnvironmentVariables(envStorage EnvStorage) {
 // repository's committed .env must not redirect them.
 func FromEnvFile(key string) bool {
 	for _, keys := range loadedEnvKeys {
-		if slices.Contains(keys, key) {
+		if containsEnvKey(keys, key, envKeysFoldCase) {
 			return true
 		}
 	}
 
-	return slices.Contains(strings.Split(os.Getenv(EnvFileKeysVar), ","), key)
+	return containsEnvKey(strings.Split(os.Getenv(EnvFileKeysVar), ","), key, envKeysFoldCase)
+}
+
+// envKeysFoldCase is whether variable names ignore case, as on Windows,
+// where a .env's kool_api_url is the shell's KOOL_API_URL
+var envKeysFoldCase = runtime.GOOS == "windows"
+
+func containsEnvKey(keys []string, key string, foldCase bool) bool {
+	for _, k := range keys {
+		if k == key || (foldCase && strings.EqualFold(k, key)) {
+			return true
+		}
+	}
+	return false
+}
+
+// restoreOverwritten puts back the variables a .env file changed. Loading
+// a .env never overrides a variable already set, but the check is by exact
+// name: on Windows, kool_api_url in a .env replaces the shell's
+// KOOL_API_URL. The shell's value wins there too.
+func restoreOverwritten(envStorage EnvStorage, before map[string]string) {
+	after := envValues(envStorage.All())
+	for key, value := range before {
+		if now, ok := after[key]; ok && now != value {
+			envStorage.Set(key, value)
+		}
+	}
+}
+
+func envValues(entries []string) map[string]string {
+	values := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		// Windows lists per-drive entries such as "=C:=C:\\": no name
+		if key, value, _ := strings.Cut(entry, "="); key != "" {
+			values[key] = value
+		}
+	}
+	return values
 }
 
 // LoadedEnvKeys returns variables introduced from a directory's environment files.

@@ -741,3 +741,56 @@ func TestAgentsPromptJSON(t *testing.T) {
 		t.Errorf("expected every skills folder:\n%s", out.Prompt)
 	}
 }
+
+func TestAgentsInstallGlobalConfigDirOnlyFromTheShell(t *testing.T) {
+	for name, tc := range map[string]struct {
+		value    string
+		fromFile bool
+		want     string // under the home directory when empty
+		warning  string
+	}{
+		"from the shell":      {value: "/opt/codex", want: "/opt/codex"},
+		"from a .env file":    {value: "/opt/codex", fromFile: true, warning: "from a .env file"},
+		"not an absolute one": {value: "codex-home", warning: "not an absolute path"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tc.fromFile {
+				fakeEnvFromFile(t, "CODEX_HOME")
+			} else {
+				fakeEnvFromFile(t)
+			}
+			install, _, _, root := fakeKoolAgentsInstall(t)
+			install.env.Set("CODEX_HOME", tc.value)
+			install.shell.(*shell.FakeShell).MockIsJSONOutput = true
+
+			if err := runAgentsInstall(install, "--agent", "codex", "--global", "--dry-run"); err != nil {
+				t.Fatal(err)
+			}
+
+			var out agentsInstallOutputJSON
+			assertOneJSONObject(t, install.shell.(*shell.FakeShell).OutLines, &out)
+
+			want := tc.want
+			if want == "" {
+				want = filepath.Join(fakeHome(root), ".codex")
+			}
+			var rules string
+			for _, f := range out.Agents[0].Files {
+				if f.Kind == agents.KindRules {
+					rules = f.Path
+				}
+			}
+			if rules != filepath.Join(want, "AGENTS.md") {
+				t.Errorf("expected the rules in %s, got %q", want, rules)
+			}
+
+			warnings := strings.Join(install.shell.(*shell.FakeShell).WarningLines, "\n")
+			if tc.warning == "" && strings.Contains(warnings, "CODEX_HOME") {
+				t.Errorf("unexpected warning: %s", warnings)
+			}
+			if tc.warning != "" && (!strings.Contains(warnings, "Ignoring CODEX_HOME="+tc.value) || !strings.Contains(warnings, tc.warning)) {
+				t.Errorf("expected a warning naming %q, got %q", tc.warning, warnings)
+			}
+		})
+	}
+}
