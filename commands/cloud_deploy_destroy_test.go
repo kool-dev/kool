@@ -29,7 +29,8 @@ func TestDeployDestroyExec(t *testing.T) {
 	}
 
 	destroy.env.Set("KOOL_API_TOKEN", "fake token")
-	destroy.env.Set("KOOL_API_URL", "fake-url")
+	restoreAPIBaseURL(t)
+	destroy.env.Set("KOOL_API_URL", "http://127.0.0.1:1/api")
 
 	args := []string{}
 

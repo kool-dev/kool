@@ -59,6 +59,7 @@ type setupResultJSON struct {
 	Status      string              `json:"status"`
 	ConfigFile  string              `json:"config_file"`
 	Services    []string            `json:"services"`
+	NotDeployed []string            `json:"not_deployed,omitempty"`
 	Public      string              `json:"public,omitempty"`
 	Dockerfiles []string            `json:"dockerfiles,omitempty"`
 	AgentRules  []agents.FileResult `json:"agent_rules,omitempty"`
@@ -89,7 +90,14 @@ takes the flags, and a default for the rest:
   does (--public picks it);
 - a service that maps several ports exposes the first one (--port SERVICE=PORT);
 - no Dockerfile is written for a service that runs an image with bind-mounted
-  folders (--create-dockerfile writes a basic one).
+  folders. --create-dockerfile writes a basic one for one service: the one that
+  mounts the project root, else the public one, else app. No other service
+  gets build: . for it.
+
+Kool.dev Cloud deploys every docker-compose service unless kool.cloud.yml sets
+deploy: false on it, so setup writes deploy: false on each service it does not
+deploy. Databases and caches deployed as containers have no disk: the notes
+say so.
 
 --dry-run prints the kool.cloud.yml without writing any file.
 
@@ -109,7 +117,7 @@ kool cloud setup --service app --service worker --public app --port app=80 --dry
 	cmd.Flags().StringSliceVar(&setup.Flags.Services, "service", nil, "A docker-compose service to deploy (repeatable, or comma separated; default: every service that builds or names an image)")
 	cmd.Flags().StringVar(&setup.Flags.Public, "public", "", "The service the domain routes to (default without a terminal: app, else the first service that exposes a port)")
 	cmd.Flags().StringToStringVar(&setup.Flags.Ports, "port", nil, "The port a service exposes, as SERVICE=PORT (repeatable; default: the first port it maps)")
-	cmd.Flags().BoolVar(&setup.Flags.CreateDockerfile, "create-dockerfile", false, "Write a basic Dockerfile for a service that runs an image with bind-mounted folders, copying them in")
+	cmd.Flags().BoolVar(&setup.Flags.CreateDockerfile, "create-dockerfile", false, "Write a basic Dockerfile, copying in the bind-mounted folders, for the service that mounts the project root (else the public one, else app)")
 	cmd.Flags().BoolVar(&setup.Flags.DryRun, "dry-run", false, "Print the kool.cloud.yml instead of writing any file")
 	addNoAgentsMDFlag(cmd, &setup.NoAgentsMD)
 
@@ -259,7 +267,21 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 		s.Shell().Info("Docker compose configuration loaded. Setting up without questions: flags, then defaults (see kool cloud setup --help).")
 	}
 
-	var hasPublicPort = false
+	var (
+		hasPublicPort = false
+
+		// the project root holds one Dockerfile: --create-dockerfile writes
+		// it for one service only, and never sets build on a service for a
+		// Dockerfile kool didn't write for it
+		dockerfilePath    = filepath.Join(projectDir, "Dockerfile")
+		dockerfileService = pickDockerfileService(composeConfig, serviceNames, s.Flags.Public)
+		dockerfileWritten string
+		dockerfileExists  bool
+		notDeployed       []string
+	)
+	if _, statErr := os.Stat(dockerfilePath); statErr == nil {
+		dockerfileExists = true
+	}
 
 	for _, serviceName = range serviceNames {
 		var (
@@ -284,6 +306,7 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 		}
 
 		if !confirmed {
+			notDeployed = append(notDeployed, serviceName)
 			if !deployable && selected == nil && !s.interactive() {
 				s.Shell().Warning(fmt.Sprintf("SKIP - not deploying service container '%s': it defines no image or build", serviceName))
 			} else {
@@ -338,63 +361,78 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 		} else {
 			s.Shell().Info(fmt.Sprintf("Service container '%s' uses image '%v'", serviceName, *composeService.Image))
 
-			// no build config, so we'll need to build
-			if len(composeService.Volumes) > 0 {
-				if s.Flags.CreateDockerfile {
-					confirmed = true
-				} else if confirmed, err = s.confirm(false, "Do you want to create a new Dockerfile to build service '%s'?", serviceName); err != nil {
-					return
+			// no build config: an image with bind-mounted folders runs local
+			// files that the image doesn't have
+			if hasBindMounts(composeService.Volumes) {
+				var write bool
+				switch {
+				case dockerfileWritten != "":
+					postInstructions = append(postInstructions, otherDockerfileNote(serviceName, composeService, dockerfileWritten))
+				case s.Flags.CreateDockerfile && serviceName != dockerfileService:
+					postInstructions = append(postInstructions, fmt.Sprintf("⇒ Service '%s' runs image '%v' with bind-mounted folders. --create-dockerfile only writes the Dockerfile of the app service (%s), so write one for '%s' yourself if it needs those files.", serviceName, *composeService.Image, dockerfileServiceOrNone(dockerfileService), serviceName))
+				case dockerfileExists:
+					postInstructions = append(postInstructions, fmt.Sprintf("⇒ Service '%s' runs image '%v' with bind-mounted folders, and the project already has a Dockerfile, which kool left alone. If it builds '%s', set build: . on the service in %s.", serviceName, *composeService.Image, serviceName, setup.KoolDeployFile))
+				case s.Flags.CreateDockerfile:
+					write = true
+				default:
+					if write, err = s.confirm(false, "Do you want to create a new Dockerfile to build service '%s'?", serviceName); err != nil {
+						return
+					}
+					if !write {
+						postInstructions = append(postInstructions, fmt.Sprintf("⇒ Service '%s' uses volumes. Make sure to create the necessary Dockerfile and build it to deploy if necessary (or run setup with --create-dockerfile).", serviceName))
+					}
 				}
 
-				if confirmed {
-					s.Shell().Info(fmt.Sprintf("Going to create Dockerfile for service '%s'", serviceName))
+				if write {
+					progress(s.Shell(), fmt.Sprintf("Going to create Dockerfile for service '%s'", serviceName))
 
-					// so here we should build the basic/simplest Dockerfile
-					var strPtr interface{} = new(string)
-					deployConfig.Services[serviceName].Build = &strPtr
-					(*deployConfig.Services[serviceName].Build) = "."
+					var content bytes.Buffer
+					fmt.Fprintf(&content, "FROM %v\n", *composeService.Image)
 
-					dockerfilePath := filepath.Join(projectDir, "Dockerfile")
-					if _, errStat := os.Stat(dockerfilePath); os.IsNotExist(errStat) {
-						// we don't have a Dockerfile, let's make a basic one!
-						var content bytes.Buffer
+					for _, vol := range composeService.Volumes {
+						volParts := strings.Split(vol, ":")
 
-						fmt.Fprintf(&content, "FROM %v\n", *composeService.Image)
-
-						for _, vol := range composeService.Volumes {
-							volParts := strings.Split(vol, ":")
-
-							if !strings.HasPrefix(volParts[0], ".") && !strings.HasPrefix(volParts[0], "/") {
-								s.Shell().Println(fmt.Sprintf("Skipping named volume '%s'", volParts[0]))
-								continue
-							}
-
-							if len(volParts) < 2 {
-								continue
-							}
-
-							if s.Flags.CreateDockerfile {
-								confirmed = true
-							} else if confirmed, err = s.confirm(true, "Do you want to add folder '%s' onto '%s' in the Dockerfile for service '%s'?", volParts[0], volParts[1], serviceName); err != nil {
-								return
-							}
-
-							if confirmed {
-								fmt.Fprintf(&content, "\nCOPY %s %s\n", volParts[0], volParts[1])
-							}
+						if !isBindMount(volParts[0]) {
+							progress(s.Shell(), fmt.Sprintf("Skipping named volume '%s'", volParts[0]))
+							continue
 						}
 
-						if !s.Flags.DryRun {
-							if err = os.WriteFile(dockerfilePath, content.Bytes(), 0644); err != nil {
+						if len(volParts) < 2 {
+							continue
+						}
+
+						if strings.HasPrefix(volParts[0], "/") {
+							progress(s.Shell(), fmt.Sprintf("Skipping host path '%s': a Dockerfile copies files from the project only", volParts[0]))
+							continue
+						}
+
+						add := true
+						if !s.Flags.CreateDockerfile {
+							if add, err = s.confirm(true, "Do you want to add folder '%s' onto '%s' in the Dockerfile for service '%s'?", volParts[0], volParts[1], serviceName); err != nil {
 								return
 							}
 						}
-						dockerfiles = append(dockerfiles, dockerfilePath)
 
-						postInstructions = append(postInstructions, fmt.Sprintf("⇒ New Dockerfile was created to build service '%s' for deploy. Review and make sure it has all the required steps. ", serviceName))
+						if add {
+							fmt.Fprintf(&content, "\nCOPY %s %s\n", volParts[0], volParts[1])
+						}
 					}
-				} else {
-					postInstructions = append(postInstructions, fmt.Sprintf("⇒ Service '%s' uses volumes. Make sure to create the necessary Dockerfile and build it to deploy if necessary (or run setup with --create-dockerfile).", serviceName))
+
+					if !s.Flags.DryRun {
+						if err = os.WriteFile(dockerfilePath, content.Bytes(), 0644); err != nil {
+							return
+						}
+					}
+
+					// the service builds the Dockerfile written for it, and
+					// only that one
+					var buildDir interface{} = "."
+					deployConfig.Services[serviceName].Build = &buildDir
+
+					dockerfiles = append(dockerfiles, dockerfilePath)
+					dockerfileWritten = serviceName
+
+					postInstructions = append(postInstructions, fmt.Sprintf("⇒ New Dockerfile was created to build service '%s' for deploy. Review and make sure it has all the required steps. ", serviceName))
 				}
 			}
 		}
@@ -475,8 +513,13 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 		}
 	}
 
+	postInstructions = append(postInstructions, statefulServiceNotes(composeConfig, deployed, notDeployed)...)
+	if len(notDeployed) > 0 {
+		progress(s.Shell(), fmt.Sprintf("Not deploying %s: %s sets deploy: false on them, since Kool.dev Cloud deploys every docker-compose service otherwise.", strings.Join(notDeployed, ", "), setup.KoolDeployFile))
+	}
+
 	var yaml []byte
-	if yaml, err = yaml3.Marshal(deployConfig); err != nil {
+	if yaml, err = yaml3.Marshal(setupConfigYAML(deployConfig, notDeployed)); err != nil {
 		return
 	}
 
@@ -484,6 +527,7 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 		Status:      "created",
 		ConfigFile:  s.setupParser.ConfigFilePath(),
 		Services:    deployed,
+		NotDeployed: notDeployed,
 		Public:      publicService,
 		Dockerfiles: dockerfiles,
 		Notes:       postInstructions,
@@ -557,4 +601,180 @@ func defaultPublicService(config *cloud.CloudConfig) string {
 	}
 
 	return names[0]
+}
+
+// isBindMount tells whether a docker-compose volume source is a folder of the
+// host (./src, ../shared, /data) rather than a named volume
+func isBindMount(source string) bool {
+	return strings.HasPrefix(source, ".") || strings.HasPrefix(source, "/")
+}
+
+// hasBindMounts tells whether a service mounts folders of the host
+func hasBindMounts(volumes []string) bool {
+	for _, vol := range volumes {
+		if isBindMount(strings.Split(vol, ":")[0]) {
+			return true
+		}
+	}
+	return false
+}
+
+// mountsProjectRoot tells whether a service bind-mounts the project itself
+func mountsProjectRoot(volumes []string) bool {
+	for _, vol := range volumes {
+		switch strings.TrimRight(strings.Split(vol, ":")[0], "/") {
+		case ".", "":
+			return true
+		}
+	}
+	return false
+}
+
+// pickDockerfileService is the one service --create-dockerfile writes the
+// project's Dockerfile for, among the services that run an image with
+// bind-mounted folders: the one that mounts the project root, else the
+// public one (--public), else app, else the only one there is. "" when
+// none of those applies: the other services' Dockerfiles are left to the
+// user, so no service builds a Dockerfile that was written for another.
+func pickDockerfileService(config *compose.DockerComposeConfig, names []string, public string) string {
+	var candidates []string
+	for _, name := range names {
+		service := config.Services[name]
+		if service.Build == nil && service.Image != nil && hasBindMounts(service.Volumes) {
+			candidates = append(candidates, name)
+		}
+	}
+
+	for _, name := range candidates {
+		if mountsProjectRoot(config.Services[name].Volumes) {
+			return name
+		}
+	}
+
+	for _, preferred := range []string{public, "app"} {
+		if preferred != "" && slices.Contains(candidates, preferred) {
+			return preferred
+		}
+	}
+
+	if len(candidates) == 1 {
+		return candidates[0]
+	}
+
+	return ""
+}
+
+// otherDockerfileNote tells what to do for a service with bind-mounted
+// folders once the project's Dockerfile was written for another one
+func otherDockerfileNote(name string, service *compose.DockerComposeService, builtFor string) string {
+	if mountsProjectRoot(service.Volumes) {
+		return fmt.Sprintf("⇒ Service '%s' runs image '%v' on the project's files, and the Dockerfile kool wrote builds '%s'. If it runs the same code, set imageFrom: %s on it in %s; otherwise write a Dockerfile for it (build: {context: ., dockerfile: Dockerfile.%s}).", name, *service.Image, builtFor, builtFor, setup.KoolDeployFile, name)
+	}
+	return fmt.Sprintf("⇒ Service '%s' runs image '%v' with bind-mounted folders, and the Dockerfile kool wrote builds '%s'. Write a Dockerfile for '%s' yourself if it needs those files (build: {context: ., dockerfile: Dockerfile.%s}).", name, *service.Image, builtFor, name, name)
+}
+
+func dockerfileServiceOrNone(name string) string {
+	if name == "" {
+		return "none here: pass --public <service>"
+	}
+	return "'" + name + "'"
+}
+
+// statefulImages are images that keep data a pod restart loses: databases,
+// and caches or queues
+var statefulImages = map[string]string{
+	"mysql": "database", "mariadb": "database", "postgres": "database", "postgis": "database",
+	"mongo": "database", "mongodb": "database", "percona": "database", "mssql": "database",
+	"elasticsearch": "database", "opensearch": "database", "clickhouse": "database",
+	"redis": "cache", "valkey": "cache", "memcached": "cache", "keydb": "cache", "dragonfly": "cache",
+	"rabbitmq": "cache",
+}
+
+// statefulKind tells whether a service runs a database or a cache image
+func statefulKind(service *compose.DockerComposeService) string {
+	if service == nil || service.Image == nil {
+		return ""
+	}
+
+	image := strings.ToLower(fmt.Sprint(*service.Image))
+	if i := strings.LastIndex(image, "/"); i >= 0 {
+		image = image[i+1:]
+	}
+	image, _, _ = strings.Cut(image, ":")
+	image, _, _ = strings.Cut(image, "@")
+
+	for name, kind := range statefulImages {
+		if image == name || strings.HasPrefix(image, name+"-") || strings.HasSuffix(image, "-"+name) {
+			return kind
+		}
+	}
+	return ""
+}
+
+// statefulServiceNotes tells what happens to the data of the database and
+// cache services: deployed, they are containers without a disk; not
+// deployed, the app needs another one
+func statefulServiceNotes(config *compose.DockerComposeConfig, deployed, notDeployed []string) (notes []string) {
+	for _, name := range deployed {
+		service := config.Services[name]
+		switch statefulKind(service) {
+		case "database":
+			notes = append(notes, fmt.Sprintf("⇒ Service '%s' (%v) deploys as a container without a disk: its data is lost whenever its pod restarts or moves. Add persists to it in %s, or use a managed database and set deploy: false on it.", name, *service.Image, setup.KoolDeployFile))
+		case "cache":
+			notes = append(notes, fmt.Sprintf("⇒ Service '%s' (%v) deploys as a container without a disk: what it holds is lost whenever its pod restarts, which suits a cache, not data you can't lose.", name, *service.Image))
+		}
+	}
+
+	for _, name := range notDeployed {
+		service := config.Services[name]
+		if kind := statefulKind(service); kind != "" {
+			notes = append(notes, fmt.Sprintf("⇒ Service '%s' (%v) is not deployed (deploy: false): point the app at another %s (the environment's variables), or deploy it with --service %s.", name, *service.Image, kind, name))
+		}
+	}
+
+	return
+}
+
+// setupServiceYAML is a service as kool cloud setup writes it
+type setupServiceYAML struct {
+	Deploy      *bool              `yaml:"deploy,omitempty"`
+	Image       *string            `yaml:"image,omitempty"`
+	Build       *interface{}       `yaml:"build,omitempty"`
+	Expose      *int               `yaml:"expose,omitempty"`
+	Public      interface{}        `yaml:"public,omitempty"`
+	Environment *map[string]string `yaml:"environment,omitempty"`
+}
+
+type setupCloudYAML struct {
+	Version  string                       `yaml:"version"`
+	Services map[string]*setupServiceYAML `yaml:"services"`
+}
+
+// setupConfigYAML is the kool.cloud.yml setup writes: the deployed services,
+// and deploy: false on the docker-compose services that are not, since
+// Kool.dev Cloud deploys every docker-compose service unless told otherwise
+func setupConfigYAML(config *cloud.CloudConfig, notDeployed []string) *setupCloudYAML {
+	out := &setupCloudYAML{Version: config.Version, Services: map[string]*setupServiceYAML{}}
+
+	for name, service := range config.Services {
+		environment := map[string]string{}
+		if env, ok := service.Environment.(map[string]string); ok {
+			environment = env
+		}
+
+		out.Services[name] = &setupServiceYAML{
+			Image:       service.Image,
+			Build:       service.Build,
+			Expose:      service.Expose,
+			Public:      service.Public,
+			Environment: &environment,
+		}
+	}
+
+	for _, name := range notDeployed {
+		no := false
+		out.Services[name] = &setupServiceYAML{Deploy: &no}
+	}
+
+	return out
 }

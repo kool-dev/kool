@@ -92,8 +92,8 @@ func TestCloudSetupWithoutTerminalTakesDefaults(t *testing.T) {
 			t.Errorf("expected %q in kool.cloud.yml:\n%s", want, config)
 		}
 	}
-	if strings.Contains(config, "tooling") {
-		t.Errorf("a service with no image or build must be skipped:\n%s", config)
+	if !strings.Contains(config, "tooling:\n        deploy: false\n") {
+		t.Errorf("a service with no image or build must be skipped, with deploy: false:\n%s", config)
 	}
 	if strings.Count(config, "public: true") != 1 {
 		t.Errorf("expected exactly one public service:\n%s", config)
@@ -117,8 +117,14 @@ func TestCloudSetupFlags(t *testing.T) {
 	}
 
 	config := readCloudYml(t, dir)
-	if strings.Contains(config, "static") {
-		t.Errorf("only the --service ones must deploy:\n%s", config)
+	// Kool.dev Cloud deploys every docker-compose service without deploy: false
+	for _, name := range []string{"static", "tooling"} {
+		if !strings.Contains(config, name+":\n        deploy: false\n") {
+			t.Errorf("only the --service ones must deploy: %s needs deploy: false:\n%s", name, config)
+		}
+	}
+	if strings.Count(config, "deploy: false") != 2 {
+		t.Errorf("app and cache are deployed:\n%s", config)
 	}
 	if !strings.Contains(config, "expose: 9000") {
 		t.Errorf("expected --port app=9000:\n%s", config)
@@ -253,7 +259,7 @@ func TestCloudSetupJSON(t *testing.T) {
 		t.Fatalf("invalid JSON %q: %v", lines[0], err)
 	}
 	if result.Status != "created" || result.Public != "app" || strings.Join(result.Services, ",") != "app,cache,static" ||
-		result.ConfigFile != filepath.Join(dir, "kool.cloud.yml") || len(result.Notes) != 1 {
+		result.ConfigFile != filepath.Join(dir, "kool.cloud.yml") || len(result.Notes) != 2 || strings.Join(result.NotDeployed, ",") != "tooling" {
 		t.Errorf("unexpected result: %+v", result)
 	}
 }
@@ -336,8 +342,12 @@ func TestCloudSetupInteractiveStillAsks(t *testing.T) {
 	if strings.Contains(joined, "deploy the service container") {
 		t.Errorf("--service must answer the deploy question, asked:\n%s", joined)
 	}
-	if !strings.Contains(joined, "publicly accessible") || !strings.Contains(joined, "create a new Dockerfile") {
+	if !strings.Contains(joined, "publicly accessible") {
 		t.Errorf("expected the other questions asked in a terminal, asked:\n%s", joined)
+	}
+	// the project already has a Dockerfile (app builds it): no other is offered
+	if strings.Contains(joined, "create a new Dockerfile") {
+		t.Errorf("a Dockerfile can't be written over the project's, asked:\n%s", joined)
 	}
 	if !prompts.CalledAsk {
 		t.Error("expected the port question for app's two ports")
@@ -352,5 +362,165 @@ func TestContainerPort(t *testing.T) {
 		if got := containerPort(mapping); got != want {
 			t.Errorf("containerPort(%q) = %q, want %q", mapping, got, want)
 		}
+	}
+}
+
+const multiServiceCompose = `services:
+  app:
+    image: kooldev/php:8.4-nginx
+    ports: ["80:80"]
+    volumes:
+      - .:/app:delegated
+  worker:
+    image: kooldev/php:8.4
+    volumes:
+      - .:/app
+  database:
+    image: mysql/mysql-server:8.0
+    volumes:
+      - ./docker/mysql:/docker-entrypoint-initdb.d
+      - database:/var/lib/mysql
+  cache:
+    image: redis:7-alpine
+    volumes:
+      - cache:/data
+`
+
+// newSetupIn runs kool cloud setup without a terminal in a project with the
+// given docker-compose.yml and no Dockerfile
+func newSetupIn(t *testing.T, composeYml string, jsonOutput bool, args ...string) (s *KoolCloudSetup, dir string, err error) {
+	t.Helper()
+	t.Setenv("COMPOSE_FILE", "")
+
+	dir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "docker-compose.yml"), []byte(composeYml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	env := environment.NewFakeEnvStorage()
+	env.Set("PWD", dir)
+	s = &KoolCloudSetup{*(newDefaultKoolService().Fake()), setup.NewDefaultCloudSetupParser(dir), &shell.FakePromptSelect{}, env, false, (&fakeAgentRules{}).write, &KoolCloudSetupFlags{}}
+	s.shell.(*shell.FakeShell).MockIsTerminal = false
+	s.shell.(*shell.FakeShell).MockIsJSONOutput = jsonOutput
+
+	cmd := NewSetupCommand(s)
+	cmd.SetArgs(args)
+	err = cmd.Execute()
+	return
+}
+
+func TestCloudSetupCreateDockerfileOnlyForTheAppService(t *testing.T) {
+	s, dir, err := newSetupIn(t, multiServiceCompose, true, "--create-dockerfile")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	var result setupResultJSON
+	assertOneJSONObject(t, s.shell.(*shell.FakeShell).OutLines, &result)
+
+	dockerfile, err := os.ReadFile(filepath.Join(dir, "Dockerfile"))
+	if err != nil {
+		t.Fatalf("expected the app's Dockerfile: %v", err)
+	}
+	if string(dockerfile) != "FROM kooldev/php:8.4-nginx\n\nCOPY . /app\n" {
+		t.Errorf("the Dockerfile must be the app's:\n%s", dockerfile)
+	}
+
+	config := readCloudYml(t, dir)
+	if strings.Count(config, "build: .") != 1 || !strings.Contains(config, "app:\n        build: .\n") {
+		t.Errorf("only app builds the Dockerfile written for it:\n%s", config)
+	}
+	if len(result.Dockerfiles) != 1 {
+		t.Errorf("expected one Dockerfile in the result: %+v", result)
+	}
+
+	notes := strings.Join(result.Notes, "\n")
+	for _, want := range []string{
+		"Service 'worker' runs image 'kooldev/php:8.4' on the project's files, and the Dockerfile kool wrote builds 'app'. If it runs the same code, set imageFrom: app",
+		"Service 'database' runs image 'mysql/mysql-server:8.0' with bind-mounted folders, and the Dockerfile kool wrote builds 'app'",
+		"Service 'database' (mysql/mysql-server:8.0) deploys as a container without a disk",
+		"Service 'cache' (redis:7-alpine) deploys as a container without a disk",
+	} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("expected the note %q in:\n%s", want, notes)
+		}
+	}
+
+	// the named volumes were reported on stderr, not on stdout
+	info := strings.Join(s.shell.(*shell.FakeShell).InfoLines, "\n")
+	if !strings.Contains(info, "Skipping named volume") && !strings.Contains(info, "Going to create Dockerfile for service 'app'") {
+		t.Errorf("expected the progress on stderr, got:\n%s", info)
+	}
+}
+
+func TestCloudSetupCreateDockerfileWithoutAnAppService(t *testing.T) {
+	compose := "services:\n  web:\n    image: nginx\n    ports: [\"80\"]\n    volumes: [\"./public:/usr/share/nginx/html\"]\n  docs:\n    image: nginx\n    ports: [\"8080:80\"]\n    volumes: [\"./docs:/usr/share/nginx/html\"]\n"
+
+	_, dir, err := newSetupIn(t, compose, false, "--create-dockerfile")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "Dockerfile")); statErr == nil {
+		t.Error("two candidates and no app or --public: no Dockerfile may be written")
+	}
+	if config := readCloudYml(t, dir); strings.Contains(config, "build:") {
+		t.Errorf("no service may build a Dockerfile that wasn't written for it:\n%s", config)
+	}
+
+	// --public picks the service it is written for
+	_, dir, err = newSetupIn(t, compose, false, "--create-dockerfile", "--public", "web")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dockerfile, _ := os.ReadFile(filepath.Join(dir, "Dockerfile")); string(dockerfile) != "FROM nginx\n\nCOPY ./public /usr/share/nginx/html\n" {
+		t.Errorf("expected the Dockerfile of web:\n%s", dockerfile)
+	}
+	if config := readCloudYml(t, dir); strings.Count(config, "build: .") != 1 || !strings.Contains(config, "web:\n        build: .\n") {
+		t.Errorf("only web builds:\n%s", config)
+	}
+}
+
+func TestCloudSetupServiceFlagSetsDeployFalse(t *testing.T) {
+	s, dir, err := newSetupIn(t, multiServiceCompose, true, "--service", "app")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	var result setupResultJSON
+	assertOneJSONObject(t, s.shell.(*shell.FakeShell).OutLines, &result)
+
+	config := readCloudYml(t, dir)
+	for _, name := range []string{"cache", "database", "worker"} {
+		if !strings.Contains(config, "    "+name+":\n        deploy: false\n") {
+			t.Errorf("%s is not selected: it needs deploy: false, or Kool.dev Cloud deploys it:\n%s", name, config)
+		}
+	}
+	if strings.Contains(config, "app:\n        deploy:") {
+		t.Errorf("app is deployed:\n%s", config)
+	}
+	if strings.Join(result.Services, ",") != "app" || strings.Join(result.NotDeployed, ",") != "cache,database,worker" {
+		t.Errorf("unexpected result: %+v", result)
+	}
+
+	notes := strings.Join(result.Notes, "\n")
+	if !strings.Contains(notes, "Service 'database' (mysql/mysql-server:8.0) is not deployed (deploy: false): point the app at another database") {
+		t.Errorf("expected a note on the database that is not deployed:\n%s", notes)
+	}
+}
+
+func TestCloudSetupJSONStdoutIsOneObject(t *testing.T) {
+	for name, args := range map[string][]string{
+		"defaults":          {},
+		"dry run":           {"--dry-run"},
+		"create dockerfile": {"--create-dockerfile", "--dry-run"},
+		"flags":             {"--service", "app,cache", "--public", "app", "--port", "app=80"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _, err := newSetupIn(t, multiServiceCompose, true, args...)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			assertOneJSONObject(t, s.shell.(*shell.FakeShell).OutLines, nil)
+		})
 	}
 }
