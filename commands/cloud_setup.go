@@ -567,6 +567,11 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 	}
 
 	if err = writeNewFile(s.setupParser.ConfigFilePath(), yaml); err != nil {
+		if dockerfileContent != nil {
+			// the Dockerfile goes with the config: a rerun must not take
+			// it for the project's own
+			_ = os.Remove(dockerfilePath)
+		}
 		return
 	}
 
@@ -681,11 +686,16 @@ func writeNewFile(path string, content []byte) (err error) {
 		return
 	}
 
-	if _, err = f.Write(content); err != nil {
+	if _, err = f.Write(content); err == nil {
+		err = f.Close()
+	} else {
 		_ = f.Close()
-		return
 	}
-	return f.Close()
+	if err != nil {
+		// no half-written file left behind for a later run to keep
+		_ = os.Remove(path)
+	}
+	return
 }
 
 func pickDockerfileService(config *compose.DockerComposeConfig, names []string, public string) string {

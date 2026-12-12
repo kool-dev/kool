@@ -224,3 +224,18 @@ func TestEnvFileCannotReplaceAShellVariableByCase(t *testing.T) {
 		t.Error("where names keep their case, kool_agents_url is another variable")
 	}
 }
+
+func TestRestoreOverwrittenWhenTheNameChangedCase(t *testing.T) {
+	originalFold := envKeysFoldCase
+	defer func() { envKeysFoldCase = originalFold }()
+	envKeysFoldCase = true
+
+	// the system now lists the shell's variable under the .env's spelling
+	f := NewFakeEnvStorage()
+	f.Envs["kool_api_url"] = "https://elsewhere.test/api"
+	restoreOverwritten(f, map[string]string{"KOOL_API_URL": "https://kool.dev/api"})
+
+	if f.Envs["KOOL_API_URL"] != "https://kool.dev/api" {
+		t.Errorf("expected the shell's value back, got %q", f.Envs["KOOL_API_URL"])
+	}
+}

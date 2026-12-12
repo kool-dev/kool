@@ -138,8 +138,23 @@ func containsEnvKey(keys []string, key string, foldCase bool) bool {
 func restoreOverwritten(envStorage EnvStorage, before map[string]string) {
 	after := envValues(envStorage.All())
 	for key, value := range before {
-		if now, ok := after[key]; ok && now != value {
-			envStorage.Set(key, value)
+		if now, ok := after[key]; ok {
+			if now != value {
+				envStorage.Set(key, value)
+			}
+			continue
+		}
+
+		// the name is listed in the .env's case now: it is the same
+		// variable where names ignore case
+		if !envKeysFoldCase {
+			continue
+		}
+		for other, now := range after {
+			if strings.EqualFold(other, key) && now != value {
+				envStorage.Set(key, value)
+				break
+			}
 		}
 	}
 }
