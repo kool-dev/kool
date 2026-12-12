@@ -23,7 +23,7 @@ services:
 - `build`: a directory, or `{context: ., dockerfile: Dockerfile.prod, args: {K: "v"}}`. The map form needs `context`, and `dockerfile` is relative to the repo root. `image: name:tag` instead of `build` deploys a prebuilt image.
 - `public: true` on one service. A list `[{port: 80}, {port: 3000, path: /ws}]` routes a path prefix to another port, and strips the prefix.
 - `environment`: a map (plain env vars) or an env-file name (stored as a Secret). `"{{VAR}}"` is replaced by the environment variable VAR set in the Kool panel. Always quote placeholders; an unknown VAR stays literal.
-- `size`: `micro` (the default: 125m CPU, 256Mi RAM), `small`, `medium`, `large`, `xlarge`, `2xlarge` (each doubles the one before), `3xlarge`, `4xlarge`. Trials cap at `medium`, and cron and hooks default to `medium`. `replicas: N` adds pods.
+- `size`: `micro` (the default: 128m CPU, 256Mi RAM), then multiples of it: `small` ×2, `medium` ×4, `large` ×8, `xlarge` ×16, `2xlarge` ×32, `3xlarge` ×48, `4xlarge` ×64. Trials cap at `medium`, and cron and hooks default to `medium`. `replicas: N` adds pods.
 - `persists: {size: 1Gi, paths: [{path: /app/data}]}` gives one disk per service. It makes every deploy stop-then-start (seconds of downtime) and pins the pods to one node. `sync: true` copies the image's copy of the path over the disk at **every pod start**: use it for skeleton folders, never for a database file. Relative paths need `root: /app`.
 - `daemons: [{command: [...], size: small}]` are long-running extra containers in the same pod (queue workers), named `daemon0`, `daemon1`. If one crash-loops, the deploy fails.
 - `cron: [{schedule: "*/5 * * * *", command: [...]}]` is a Kubernetes CronJob: a fresh pod per run, on the UTC clock.

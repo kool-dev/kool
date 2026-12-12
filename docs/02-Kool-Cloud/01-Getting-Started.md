@@ -16,7 +16,7 @@ The Kool.dev Cloud API was designed with the best developer experience in mind f
 
 Having your application in a container helps isolating its resources and allocate them more efficiently, while scaling up and down seamlessly.
 
-Currently the sizing of containers go by a simple scale: `micro`, `small`, `medium`, `large`, `xlarge`, `xxlarge`. The `micro` size starts with **128 millicores** of CPU and **256Mbi** of memory limits. Each size then doubles the previous size limits.
+Currently the sizing of containers go by a simple scale: `micro`, `small`, `medium`, `large`, `xlarge`, `2xlarge`, `3xlarge`, `4xlarge`. The `micro` size starts with **128 millicores** of CPU and **256Mi** of memory limits. Each size up to `2xlarge` doubles the previous size limits; `3xlarge` and `4xlarge` are 48 and 64 times `micro`.
 
 ## Persistent Storage
 
