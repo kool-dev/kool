@@ -77,6 +77,17 @@ Commit the files to share them with your team.
 kool agents install --agent claude --output json
 ```
 
+## Kool Cloud commands without a terminal
+
+Every `kool cloud` command takes `--json` (the same as `--output json`): the result is one line of JSON on stdout, progress goes to stderr, and a failure is one JSON object on stderr, with `error` and, when known, `code`, `hint`, `docs_url` and `logs_url`. `kool cloud logs` and `kool cloud exec` stream the container's output as it is; only their failures are JSON.
+
+Nothing asks a question without a terminal:
+
+- `kool cloud setup` takes its flags (`--service`, `--public`, `--port <service>=<port>`, `--create-dockerfile`, `--dry-run`), and a default for everything else: every service that builds or names an image, `app` (or the first service that exposes a port) as the public one, and each service's first port. `--yes` does the same in a terminal.
+- `kool preset` and `kool create` take each question's default; `--answer REF=value` answers one, and a question without a default fails, naming the `--answer` to pass. `--no-interaction` requires every answer.
+
+When Kool Cloud needs a newer CLI, it answers HTTP 426, and the CLI prints the version it needs and how to upgrade (`code` `cli-too-old` and `min_version` in JSON).
+
 ## `kool create` and `kool cloud setup` write the rules
 
 A project made with `kool create`, or set up for Kool Cloud with `kool cloud setup`, gets the Kool rules without another command:

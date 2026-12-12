@@ -9,7 +9,9 @@ Create a new project using the specified PRESET in a directory named FOLDER.
 Questions asked by the preset can be answered beforehand with --answer REF=value,
 where REF is the question ref (or the question text when it has no ref). Options
 can be given by value or label, and multiple choices are comma separated. Without
-a terminal, or with --no-interaction, a question without an answer fails.
+a terminal, or with --yes, a question without an answer takes its default (and
+fails if it has none, naming the --answer to pass). With --no-interaction alone,
+every question needs an answer.
 
 The new project gets the Kool rules for coding agents: a section between
 kool:begin and kool:end markers in AGENTS.md, and a CLAUDE.md that imports it
@@ -26,6 +28,7 @@ kool create PRESET FOLDER
   -h, --help                 help for create
       --no-agents-md         Don't write the Kool rules for coding agents into AGENTS.md and CLAUDE.md
   -n, --no-interaction       Fail on any preset question without an answer instead of prompting
+  -y, --yes                  Don't ask: take each question's default answer (a question without a default still needs --answer)
 ```
 
 ### Options inherited from parent commands

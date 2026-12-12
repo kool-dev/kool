@@ -676,3 +676,46 @@ func TestBuildFailedErrorWithoutError(t *testing.T) {
 		t.Errorf("unexpected error: %v", err)
 	}
 }
+
+func TestWaitDeploySuccessJSON(t *testing.T) {
+	fake := fakeKoolDeploy("")
+	fake.shell.(*shell.FakeShell).MockIsJSONOutput = true
+	finishes := make(chan deployWaitResult, 1)
+	finishes <- deployWaitResult{status: &api.DeployStatusResponse{Status: "success"}}
+
+	if err := fake.waitDeploy(fakeStartedDeploy(), finishes, make(chan time.Time), make(chan os.Signal), func(bool) {}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	lines := fake.shell.(*shell.FakeShell).OutLines
+	expected := `{"status":"success","deploy_id":44417,"environment":"app","url":"https://app.example.com","logs_url":"https://kool.dev/deploys/44417"}`
+	if len(lines) != 1 || lines[0] != expected {
+		t.Errorf("expected only the JSON result on stdout, got %q", lines)
+	}
+
+	// text output prints no JSON
+	fake = fakeKoolDeploy("")
+	finishes <- deployWaitResult{status: &api.DeployStatusResponse{Status: "success"}}
+	if err := fake.waitDeploy(fakeStartedDeploy(), finishes, make(chan time.Time), make(chan os.Signal), func(bool) {}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, line := range fake.shell.(*shell.FakeShell).OutLines {
+		if strings.HasPrefix(line, "{") {
+			t.Errorf("no JSON expected in text output, got %q", line)
+		}
+	}
+}
+
+func TestProgressGoesToStderrInJSONMode(t *testing.T) {
+	sh := &shell.FakeShell{MockIsJSONOutput: true}
+	progress(sh, "  > deploy:", "running")
+	if len(sh.OutLines) != 0 || !sh.CalledInfo {
+		t.Errorf("expected the progress line off stdout in JSON mode; stdout got %q", sh.OutLines)
+	}
+
+	sh = &shell.FakeShell{}
+	progress(sh, "  > deploy:", "running")
+	if len(sh.OutLines) != 1 || sh.OutLines[0] != "> deploy: running" {
+		t.Errorf("expected the progress line on stdout, got %q", sh.OutLines)
+	}
+}

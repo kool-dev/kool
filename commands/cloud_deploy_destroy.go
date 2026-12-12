@@ -61,5 +61,21 @@ func (d *KoolDeployDestroy) Execute(args []string) (err error) {
 
 	d.Shell().Success(fmt.Sprintf("Environment (ID: %d) scheduled for deleting.", resp.Environment.ID))
 
+	if d.Shell().IsJSONOutput() {
+		err = printJSONResult(d.Shell(), destroyResultJSON{
+			Status:        "scheduled",
+			Domain:        domain,
+			EnvironmentID: resp.Environment.ID,
+		})
+	}
+
 	return
+}
+
+// destroyResultJSON is what kool cloud destroy prints on stdout with
+// --output json
+type destroyResultJSON struct {
+	Status        string `json:"status"`
+	Domain        string `json:"domain"`
+	EnvironmentID int    `json:"environment_id"`
 }

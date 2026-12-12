@@ -32,6 +32,12 @@ func BuildPushImageForDeploy(service string, config *DeployConfigService, deploy
 	var in = bytes.NewBuffer([]byte{})
 	sh.SetInStream(in)
 
+	// with --output json, stdout carries only the result: the build's
+	// output goes to stderr
+	if sh.IsJSONOutput() {
+		sh.SetOutStream(sh.ErrStream())
+	}
+
 	dockerBuild := builder.NewCommand("docker", "build", "-t", image, "--platform", platform)
 
 	if folder, isStr := (*config.Build).(string); isStr {

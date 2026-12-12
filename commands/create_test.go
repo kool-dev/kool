@@ -185,3 +185,32 @@ func TestCreateCommandUsesRelativeCreateDirectory(t *testing.T) {
 		t.Errorf("CREATE_DIRECTORY should be the folder name for docker mounts, got %q", got)
 	}
 }
+
+func TestCreateCommandYesTakesDefaults(t *testing.T) {
+	f := newFakeKoolCreate()
+	f.parser.(*presets.FakeParser).MockExists = true
+
+	cmd := NewCreateCommand(f)
+	cwd, _ := os.Getwd()
+	defer func() { _ = os.Chdir(cwd) }()
+	cmd.SetArgs([]string{"laravel", t.TempDir(), "--yes"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	calls := f.parser.(*presets.FakeParser).CalledSetUseDefaults
+	if len(calls) != 1 || !calls[0] {
+		t.Errorf("expected --yes to make the questions take their defaults, got %v", calls)
+	}
+}
+
+func TestCreateWithoutTerminalRequiresArguments(t *testing.T) {
+	for name, args := range map[string][]string{"no terminal": {}, "--yes": {"--yes"}} {
+		f := newFakeKoolCreate()
+		f.shell.(*shell.FakeShell).MockIsTerminal = name != "no terminal"
+		cmd := NewCreateCommand(f)
+		cmd.SetArgs(args)
+		assertExecGotError(t, cmd, "kool create <preset> <directory>")
+	}
+}

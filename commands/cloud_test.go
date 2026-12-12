@@ -70,3 +70,45 @@ func TestCloudCommandToken(t *testing.T) {
 		t.Errorf("expected --token to be shared as KOOL_API_TOKEN; got %q", token)
 	}
 }
+
+func TestCloudCommandJSONFlag(t *testing.T) {
+	root, cloud := newTestCloudCommand()
+	root.PersistentFlags().String("output", "", "")
+	cloud.env.Set("KOOL_API_TOKEN", "env-token")
+
+	root.SetArgs([]string{"cloud", "deploy", "--domain", "app.example.com", "--json"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cloud.env.Get("KOOL_OUTPUT") != "json" {
+		t.Errorf("expected --json to set JSON output, got %q", cloud.env.Get("KOOL_OUTPUT"))
+	}
+
+	// even an error of the cloud checks comes out as JSON
+	root, cloud = newTestCloudCommand()
+	root.SetArgs([]string{"cloud", "deploy", "--json"})
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "missing deploy domain") {
+		t.Errorf("expected the missing domain error, got %v", err)
+	}
+	if cloud.env.Get("KOOL_OUTPUT") != "json" {
+		t.Errorf("expected JSON output set before the checks, got %q", cloud.env.Get("KOOL_OUTPUT"))
+	}
+
+	// --json with another --output is refused
+	root, cloud = newTestCloudCommand()
+	root.PersistentFlags().String("output", "", "")
+	cloud.env.Set("KOOL_API_TOKEN", "env-token")
+	root.SetArgs([]string{"cloud", "deploy", "--domain", "app.example.com", "--json", "--output", "text"})
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "--json conflicts with --output text") {
+		t.Errorf("expected the conflict error, got %v", err)
+	}
+
+	// --json --output json is fine
+	root, cloud = newTestCloudCommand()
+	root.PersistentFlags().String("output", "", "")
+	cloud.env.Set("KOOL_API_TOKEN", "env-token")
+	root.SetArgs([]string{"cloud", "deploy", "--domain", "app.example.com", "--json", "--output", "json"})
+	if err := root.Execute(); err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+}

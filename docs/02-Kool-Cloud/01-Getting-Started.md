@@ -33,7 +33,7 @@ Supporting a wide range of features you will find no limits on any requirements 
 		- `echo "KOOL_API_TOKEN=<my-token>" >> .env`
 	- Or you can store your token in a real environment variable:
 		- `export KOOL_API_TOKEN="<my token>"`
-1. Configure your deployment with files directly in your application root folder. For that, you can use [`kool cloud setup`](/docs/commands-reference/kool-cloud-setup) to help guide you in creating the following files:
+1. Configure your deployment with files directly in your application root folder. For that, you can use [`kool cloud setup`](/docs/commands-reference/kool-cloud-setup) to help guide you in creating the following files (without a terminal, or with `--yes`, it asks nothing and takes defaults; see its `--help`):
 	- `kool.deploy.yml` - a "mirror" of your `docker-compose.yml` file, with extra pieces of data for customizing your cloud deployment.
 	- `Dockerfile` - usually, you are going to need to build your app for deployment if you haven't already.
 	- Make sure you set up the necessary [environment variables](/docs/kool-cloud/environment-variables) for your app to run in the cloud.

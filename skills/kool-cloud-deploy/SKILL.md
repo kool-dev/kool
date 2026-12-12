@@ -10,7 +10,8 @@ description: Deploy an app to Kool Cloud (kool.dev) with `kool cloud deploy` - w
 - `KOOL_API_TOKEN` set in the environment, or in the git-ignored `.env` that the CLI loads from the working directory. A new environment needs a **project-scoped** token. Never ask for the token in chat, never echo it, never pass `--token` (it shows in `ps` and shell history).
 - A domain: `<unique-name>.kool.cloud` has HTTPS at once; a custom domain needs its DNS pointed first (the panel shows the records).
 
-## Files: write them by hand (`kool cloud setup` exits without a TTY)
+## Files: write them, or start from `kool cloud setup --yes`
+With a docker-compose.yml, `kool cloud setup --yes` (kool 3.11 and later) writes a starting kool.cloud.yml from its services without asking; `--dry-run` prints it instead, and `--service`, `--public` and `--port <svc>=<port>` pick what it would default. It writes no production Dockerfile: review and complete what it wrote against the rules below. Older versions exit without a TTY, so write the files by hand:
 `kool.cloud.yml` at the repo root (`kool.deploy.yml` is the legacy name), a production `Dockerfile`, a `.dockerignore`, and optionally a git-ignored env file. No docker-compose.yml is needed. Smallest valid config:
 ```yaml
 # kool.cloud.yml
@@ -54,7 +55,8 @@ A failed deploy prints the reason, a `Hint:` and `Error code: <code> (how to fix
 | `yaml: ...`, `cannot unmarshal` | Fix the YAML: `expose` must be an int and `{{ }}` must be quoted. |
 | `missing deploy domain` | Pass `--domain <domain>`. |
 | `missing Kool.dev Cloud API token` | Ask the human to export `KOOL_API_TOKEN`. |
-| `setup command is not available in non-interactive mode` | Write the files yourself. |
+| `setup command is not available in non-interactive mode` (kool 3.10 and older) | Write the files yourself, or upgrade and use `kool cloud setup --yes`. |
+| `426 - ...`, `Error code: cli-too-old` | Kool Cloud needs a newer kool CLI: ask the human to upgrade it. |
 | `file not found, not including on tarball: X` | Create X (the env file) first, or the deploy fails on the server. |
 | `401 - Unauthenticated.` | The token is wrong or revoked: ask the human. |
 | `402 - Your trial has expired...` | The human must add a payment method. |
