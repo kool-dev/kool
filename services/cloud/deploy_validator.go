@@ -11,6 +11,16 @@ import (
 	yaml3 "gopkg.in/yaml.v3"
 )
 
+const (
+	// ConfigReferenceURL is the kool.cloud.yml reference, for people
+	ConfigReferenceURL = "https://kool.dev/docs/kool-cloud/kool-cloud-yml-reference"
+
+	// DeploySkillURL is the kool-cloud-deploy skill, which kool agents install
+	// puts where coding agents read it: how to write kool.cloud.yml, the
+	// production Dockerfile and .dockerignore, and deploy headless
+	DeploySkillURL = "https://kool.dev/skills/kool-cloud-deploy/SKILL.md"
+)
+
 // KoolDeployFile holds the config (meta + cloud) for a deploy
 type DeployConfig struct {
 	// the information about the folder/file parsed
@@ -127,7 +137,7 @@ func ParseCloudConfig(workingDir string, koolDeployFile string) (deployConfig *D
 		path = filepath.Join(workingDir, "kool.deploy.yml")
 
 		if _, err = os.Stat(path); err != nil {
-			err = fmt.Errorf("could not find required file '%s' on current working directory: %v", koolDeployFile, err)
+			err = fmt.Errorf("could not find required file '%s' on current working directory: %v\nRun kool cloud setup, or write it by hand: %s (coding agents: %s)", koolDeployFile, err, ConfigReferenceURL, DeploySkillURL)
 			return
 		}
 	}

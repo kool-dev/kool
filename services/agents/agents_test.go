@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -494,6 +495,70 @@ func TestRepositorySources(t *testing.T) {
 		}
 		if !strings.HasPrefix(skill, "---\nname: "+dir.Name()+"\n") || !strings.Contains(skill, "\ndescription: ") {
 			t.Errorf("skills/%s/SKILL.md must start with name: %s and have a description", dir.Name(), dir.Name())
+		}
+	}
+}
+
+// TestDeploySkillContract keeps what kool agents install publishes for the
+// deploy skill whole: the skill exists, every reference it links exists and
+// every reference is linked, the rules and the kool-cli skill point at it,
+// and each file fits the download cap and each description the 1024
+// characters agents accept.
+func TestDeploySkillContract(t *testing.T) {
+	const (
+		deploySkillURL = "https://kool.dev/skills/kool-cloud-deploy/SKILL.md"
+		cliSkillURL    = "https://kool.dev/skills/kool-cli/SKILL.md"
+	)
+
+	deploy := readFile(t, "../../skills/kool-cloud-deploy/SKILL.md")
+	if !strings.Contains(readFile(t, "../../templates/agents/AGENTS.kool.md"), deploySkillURL) {
+		t.Error("templates/agents/AGENTS.kool.md must link the kool-cloud-deploy skill")
+	}
+	if !strings.Contains(readFile(t, "../../skills/kool-cli/SKILL.md"), deploySkillURL) {
+		t.Error("the kool-cli skill must point at the kool-cloud-deploy skill")
+	}
+	if !strings.Contains(deploy, cliSkillURL) {
+		t.Error("the kool-cloud-deploy skill must point at the kool-cli skill")
+	}
+
+	link := regexp.MustCompile(`\]\(([^)#:]+\.md)\)`)
+
+	err := filepath.WalkDir("../../skills", func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+
+		content := readFile(t, path)
+		if len(content) > maxFileSize {
+			t.Errorf("%s is over the %d-byte download cap", path, maxFileSize)
+		}
+		if entry.Name() == "SKILL.md" {
+			for _, line := range strings.Split(content, "\n") {
+				if description, ok := strings.CutPrefix(line, "description: "); ok && len(description) > 1024 {
+					t.Errorf("%s: the description has %d characters; agents accept 1024", path, len(description))
+				}
+			}
+		}
+
+		for _, match := range link.FindAllStringSubmatch(content, -1) {
+			if _, err := os.Stat(filepath.Join(filepath.Dir(path), match[1])); err != nil {
+				t.Errorf("%s links %s, which does not exist", path, match[1])
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	references, err := os.ReadDir("../../skills/kool-cloud-deploy/references")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, reference := range references {
+		if !strings.Contains(deploy, "](references/"+reference.Name()+")") {
+			t.Errorf("references/%s is not linked from the kool-cloud-deploy SKILL.md", reference.Name())
 		}
 	}
 }

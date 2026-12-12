@@ -171,6 +171,8 @@ func TestLoadAndValidateConfig(t *testing.T) {
 
 	if err := fake.loadAndValidateConfig(); err == nil || !strings.Contains(err.Error(), "could not find required file") {
 		t.Error("failed getting proper error out of loadAndValidateConfig when no kool.cloud.yml exists in current working directory")
+	} else if !strings.Contains(err.Error(), cloud.ConfigReferenceURL) || !strings.Contains(err.Error(), cloud.DeploySkillURL) {
+		t.Errorf("a missing kool.cloud.yml should point at the reference and the deploy skill, got %v", err)
 	}
 
 	mockConfig(tmpDir, t, []byte("services:\n\tfoo:\n"))

@@ -91,7 +91,7 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 	}
 
 	if !s.Shell().IsTerminal() {
-		err = fmt.Errorf("setup command is not available in non-interactive mode")
+		err = fmt.Errorf("setup command is not available in non-interactive mode: write %s, a production Dockerfile and a .dockerignore by hand (how: %s)", setup.KoolDeployFile, cloud.DeploySkillURL)
 		return
 	}
 
@@ -302,7 +302,7 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 	s.Shell().Println("")
 	s.Shell().Println("Configuration file: " + s.setupParser.ConfigFilePath())
 	s.Shell().Println("")
-	s.Shell().Println("Reference: https://kool.dev/docs/kool-cloud/kool-cloud-yml-reference")
+	s.Shell().Println("Reference: " + cloud.ConfigReferenceURL)
 	s.Shell().Println("")
 
 	return
