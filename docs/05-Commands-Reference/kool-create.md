@@ -11,6 +11,10 @@ where REF is the question ref (or the question text when it has no ref). Options
 can be given by value or label, and multiple choices are comma separated. Without
 a terminal, or with --no-interaction, a question without an answer fails.
 
+The new project gets the Kool rules for coding agents: a section between
+kool:begin and kool:end markers in AGENTS.md, and a CLAUDE.md that imports it
+(Claude Code reads CLAUDE.md). Skip them with --no-agents-md.
+
 ```
 kool create PRESET FOLDER
 ```
@@ -20,6 +24,7 @@ kool create PRESET FOLDER
 ```
   -a, --answer stringArray   Answer to a preset question as REF=value (repeatable; comma separate multiple choices)
   -h, --help                 help for create
+      --no-agents-md         Don't write the Kool rules for coding agents into AGENTS.md and CLAUDE.md
   -n, --no-interaction       Fail on any preset question without an answer instead of prompting
 ```
 

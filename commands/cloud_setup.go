@@ -25,18 +25,32 @@ type KoolCloudSetup struct {
 	setupParser  setup.CloudSetupParser
 	promptSelect shell.PromptSelect
 	env          environment.EnvStorage
+
+	// NoAgentsMD skips writing the Kool rules for coding agents
+	NoAgentsMD bool
+	agentRules agentRulesWriter
 }
 
 // NewSetupCommand initializes new kool deploy Cobra command
-func NewSetupCommand(setup *KoolCloudSetup) *cobra.Command {
-	return &cobra.Command{
+func NewSetupCommand(setup *KoolCloudSetup) (cmd *cobra.Command) {
+	cmd = &cobra.Command{
 		Use:   "setup",
 		Short: "Set up local configuration files for deployment",
-		RunE:  DefaultCommandRunFunction(setup),
-		Args:  cobra.NoArgs,
+		Long: `Set up local configuration files for deployment: a kool.cloud.yml built from
+your docker-compose.yml services, after asking which ones to deploy.
+
+It also writes the Kool rules for coding agents: a section between kool:begin
+and kool:end markers in AGENTS.md, and a CLAUDE.md that imports it (Claude Code
+reads CLAUDE.md). Skip them with --no-agents-md.`,
+		RunE: DefaultCommandRunFunction(setup),
+		Args: cobra.NoArgs,
 
 		DisableFlagsInUseLine: true,
 	}
+
+	addNoAgentsMDFlag(cmd, &setup.NoAgentsMD)
+
+	return
 }
 
 // NewKoolCloudSetup factories new KoolCloudSetup instance pointer
@@ -45,9 +59,11 @@ func NewKoolCloudSetup() *KoolCloudSetup {
 	return &KoolCloudSetup{
 		*newDefaultKoolService(),
 
-		setup.NewDefaultCloudSetupParser(env.Get("PWD")),
+		nil, // built in Execute, once PWD is the working directory (-w)
 		shell.NewPromptSelect(),
 		env,
+		false,
+		writeEmbeddedAgentRules,
 	}
 }
 
@@ -64,6 +80,10 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 
 		postInstructions []func()
 	)
+
+	if s.setupParser == nil {
+		s.setupParser = setup.NewDefaultCloudSetupParser(s.env.Get("PWD"))
+	}
 
 	if s.setupParser.HasDeployConfig() {
 		err = fmt.Errorf("you already have a %s file - if you want to create a new one using the setup wizard rename/remove the existing file", setup.KoolDeployFile)
@@ -267,6 +287,10 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 	}
 
 	s.Shell().Println("")
+
+	if !s.NoAgentsMD {
+		writeProjectAgentRules(s.Shell(), filepath.Dir(s.setupParser.ConfigFilePath()), s.agentRules)
+	}
 
 	for _, instruction := range postInstructions {
 		instruction()
