@@ -79,12 +79,18 @@ func fakeKoolAgentsInstall(t *testing.T) (*KoolAgentsInstall, *fakeAgentsFetcher
 		prompter,
 		func(string, environment.EnvStorage) agentsFetcher { return fetcher },
 		func() (string, error) { return root, nil },
-		func() (string, error) { return filepath.Join(root, "home"), nil },
+		func() (string, error) { return fakeHome(root), nil },
 		func(string) (string, error) { return "", errors.New("not found") },
 	}
 	install.shell.(*shell.FakeShell).MockIsTerminal = true
 
 	return install, fetcher, prompter, root
+}
+
+// fakeHome is the fake home directory of a test whose project is root: a
+// sibling of root, as a real home directory is not inside the project
+func fakeHome(root string) string {
+	return filepath.Join(filepath.Dir(root), "home")
 }
 
 func runAgentsInstall(install *KoolAgentsInstall, args ...string) error {
@@ -340,6 +346,24 @@ func TestFindProjectRoot(t *testing.T) {
 	}
 }
 
+func TestIsHomeOrAboveResolvesAMissingHome(t *testing.T) {
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip("no symlinks here:", err)
+	}
+
+	// the home directory doesn't exist, and is named through the link: it
+	// must still compare as inside the real folder (as on macOS, where
+	// /var is a link to /private/var)
+	if !isHomeOrAbove(real, filepath.Join(link, "home")) {
+		t.Error("a folder holding the (missing) home directory must count as above it")
+	}
+	if isHomeOrAbove(filepath.Join(real, "project"), filepath.Join(link, "home")) {
+		t.Error("a sibling of the home directory is not above it")
+	}
+}
+
 func writeFileT(t *testing.T, name, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
@@ -370,10 +394,10 @@ func TestAgentsInstallJSONDryRunGlobal(t *testing.T) {
 	if cursor.Agent != "cursor" || len(cursor.Files) != 2 || cursor.Files[1].Kind != agents.KindManifest || len(cursor.Notes) != 1 {
 		t.Errorf("unexpected cursor result: %+v", cursor)
 	}
-	if cursor.Files[0].Path != filepath.Join(root, "home", ".cursor/skills/kool-cloud-deploy/SKILL.md") || cursor.Files[0].Action != agents.ActionCreate {
+	if cursor.Files[0].Path != filepath.Join(fakeHome(root), ".cursor/skills/kool-cloud-deploy/SKILL.md") || cursor.Files[0].Action != agents.ActionCreate {
 		t.Errorf("unexpected file: %+v", cursor.Files[0])
 	}
-	if _, err := os.Stat(filepath.Join(root, "home")); err == nil {
+	if _, err := os.Stat(fakeHome(root)); err == nil {
 		t.Error("dry run wrote files")
 	}
 }
@@ -555,10 +579,10 @@ func TestAgentsInstallMCPJSONDryRunGlobal(t *testing.T) {
 	if claude == nil || claude.Action != agents.ActionManual || claude.Command != "claude mcp add --transport http --scope user kool https://kool.dev/mcp" {
 		t.Errorf("unexpected claude MCP result: %+v", claude)
 	}
-	if cursor == nil || cursor.Action != agents.ActionCreate || cursor.Path != filepath.Join(root, "home", ".cursor", "mcp.json") {
+	if cursor == nil || cursor.Action != agents.ActionCreate || cursor.Path != filepath.Join(fakeHome(root), ".cursor", "mcp.json") {
 		t.Errorf("unexpected cursor MCP result: %+v", cursor)
 	}
-	if _, err := os.Stat(filepath.Join(root, "home")); err == nil {
+	if _, err := os.Stat(fakeHome(root)); err == nil {
 		t.Error("dry run wrote files")
 	}
 }
@@ -657,7 +681,7 @@ func fakeKoolAgentsPrompt(t *testing.T) (*KoolAgentsPrompt, string) {
 		nil,
 		environment.NewFakeEnvStorage(),
 		func() (string, error) { return root, nil },
-		func() (string, error) { return filepath.Join(root, "home"), nil },
+		func() (string, error) { return fakeHome(root), nil },
 	}, root
 }
 

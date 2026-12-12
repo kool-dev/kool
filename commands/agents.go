@@ -353,10 +353,18 @@ func samePath(a, b string) bool {
 }
 
 func canonicalPath(p string) string {
+	p = filepath.Clean(p)
 	if resolved, err := filepath.EvalSymlinks(p); err == nil {
 		return resolved
 	}
-	return filepath.Clean(p)
+
+	// a path that doesn't exist (yet): resolve the part that does, so it
+	// compares with resolved paths (/var is /private/var on macOS)
+	parent := filepath.Dir(p)
+	if parent == p {
+		return p
+	}
+	return filepath.Join(canonicalPath(parent), filepath.Base(p))
 }
 
 // chooseTargets resolves the agents to install for, and how: from the
