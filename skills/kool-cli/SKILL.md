@@ -95,12 +95,13 @@ The full deploy guide (kool.cloud.yml, production Dockerfile, stack references) 
 
 ```bash
 kool cloud deploy --domain my-app.kool.cloud          # Build here, push, deploy; waits for the rollout
-kool cloud deploy --domain d --output json           # One JSON object on failure: code, hint, docs_url, logs_url
+kool cloud deploy --domain d --json                  # JSON result on stdout; a failure is one JSON object (code, hint, docs_url, logs_url) on stderr
 kool cloud logs --domain d app                       # Last 25 lines of a running service (-f, --tail 100)
 kool cloud logs --domain d -c daemon0 app            # A daemon's logs (daemon0, daemon1...)
 kool cloud exec --domain d app php artisan migrate   # Run a command in a running service
 kool cloud destroy --domain d                        # Delete the environment (destructive: ask first)
-kool cloud setup                                     # Wizard writing kool.cloud.yml (needs a terminal)
+kool cloud setup --yes                               # Writes kool.cloud.yml from docker-compose.yml without asking
+kool cloud setup --service app --public app --port app=80 --dry-run   # Pick services/port, print instead of writing
 ```
 
 - **Token:** `KOOL_API_TOKEN` from the environment or the git-ignored `.env`. A first deploy to a new domain needs a project-scoped token. Never pass `--token`, never print or ask for the token in chat.
@@ -109,6 +110,8 @@ kool cloud setup                                     # Wizard writing kool.cloud
 - **Env vars** live in kool.cloud.yml: `environment:` as a map, or an env-file name (`environment: kool.deploy.env`, git-ignored, uploaded with the deploy). `"{{VAR}}"` is replaced by a variable set in the Kool panel; quote it. There is no CLI command to set variables.
 - **Databases** are kool.cloud.yml services too: a database container with `persists:` for its data, or `cloud: true` on a MySQL service for a managed database where the cluster offers one, read with `"{{KOOL_DATABASE_HOST}}"` and the other placeholders (https://kool.dev/docs/kool-cloud/managed-databases). There is no CLI database command; use `kool cloud exec` for a client inside the pod.
 - `logs` and `exec` reach running pods only.
+- **No prompts:** without a terminal (or with `--yes`, or `--json`) `kool cloud setup` never asks. It takes the flags, then defaults: every service with an image or build, `app` (or the first service with a port) public, each service's first port. `kool preset` and `kool create` take each question's default the same way; `--answer REF=value` sets one.
+- **`--json`** works on every `kool cloud` command (same as `--output json`). Results go to stdout and progress to stderr. `logs` and `exec` stream raw output; only their failures are JSON.
 
 **When a deploy fails**, the CLI prints `Error code: <code> (how to fix it: <url>)` (with `--output json`, the `code` and `docs_url` fields). Read the page as Markdown (`https://kool.dev/errors/<code>.md`), fix, deploy again:
 
@@ -125,6 +128,7 @@ kool cloud setup                                     # Wizard writing kool.cloud
 | `unschedulable` | The cluster has no room: lower `size`/`replicas`, or ask the human. |
 | `platform-timeout`, `cluster-unreachable`, `unknown-failure` | Not your code: deploy again once; if it repeats, tell the human with the logs URL. |
 | `deploy-cancelled` | The deploy was interrupted; nothing changed. Deploy again in the foreground. |
+| `cli-too-old` (HTTP 426) | Kool Cloud needs a newer kool CLI (`min_version`): ask the human to upgrade it (`curl -fsSL https://kool.dev/install \| bash`), then run the command again. |
 
 ## Global Options
 

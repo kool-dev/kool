@@ -3,8 +3,23 @@ package api
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
+	"strconv"
 	"strings"
+)
+
+// CodeCLITooOld is the error code of Kool.dev Cloud refusing a kool CLI older
+// than the version it requires (HTTP 426 Upgrade Required)
+const CodeCLITooOld = "cli-too-old"
+
+// MinCLIVersionHeader names the oldest kool CLI version Kool.dev Cloud
+// accepts, on its HTTP 426 answer
+const MinCLIVersionHeader = "x-kool-min-cli-version"
+
+const (
+	cliTooOldDocsURL = "https://kool.dev/errors/cli-too-old"
+	cliTooOldHint    = "Upgrade the kool CLI: curl -fsSL https://kool.dev/install | bash (or your package manager), then run the command again."
 )
 
 // ErrBadAPIServer represents some issue in the API side
@@ -41,9 +56,67 @@ type ErrAPI struct {
 	Code    string `json:"code"`
 	DocsURL string `json:"docs_url"`
 
+	// MinVersion is the oldest kool CLI version Kool.dev Cloud accepts,
+	// sent when it refuses this one as too old (HTTP 426)
+	MinVersion string `json:"min_version"`
+
+	// CurrentVersion is the version of this CLI, set on a 426 answer
+	CurrentVersion string `json:"-"`
+
 	// Issues are the findings of the kool.cloud.yml validation, with file,
 	// line and hint apart; only sent when the config was refused
 	Issues []ConfigIssue `json:"issues"`
+}
+
+// IsCLITooOld tells whether Kool.dev Cloud refused this CLI as too old
+func (e *ErrAPI) IsCLITooOld() bool {
+	return e.Status == http.StatusUpgradeRequired || e.Code == CodeCLITooOld
+}
+
+// ErrorFields are the API error's code, hint, docs page, HTTP status and, for
+// a CLI too old, the versions: fields of their own in the --output json error
+// object; empty ones are left out
+func (e *ErrAPI) ErrorFields() map[string]string {
+	fields := map[string]string{
+		"code":     strings.TrimSpace(e.Code),
+		"hint":     strings.TrimSpace(e.Hint),
+		"docs_url": strings.TrimSpace(e.DocsURL),
+	}
+
+	if e.Status > 0 {
+		fields["http_status"] = strconv.Itoa(e.Status)
+	}
+
+	if e.MinVersion != "" {
+		fields["min_version"] = e.MinVersion
+		fields["current_version"] = e.CurrentVersion
+	}
+
+	return fields
+}
+
+// cliTooOld completes Kool.dev Cloud's 426 answer: the minimum version from
+// the response header when the body has none, and the code, hint, docs page
+// and message a panel may leave out
+func (e *ErrAPI) cliTooOld(headerMinVersion, currentVersion string) {
+	if strings.TrimSpace(e.MinVersion) == "" {
+		e.MinVersion = strings.TrimSpace(headerMinVersion)
+	}
+	e.MinVersion = strings.TrimSpace(e.MinVersion)
+	e.CurrentVersion = currentVersion
+
+	if strings.TrimSpace(e.Code) == "" {
+		e.Code = CodeCLITooOld
+	}
+	if strings.TrimSpace(e.Hint) == "" {
+		e.Hint = cliTooOldHint
+	}
+	if strings.TrimSpace(e.DocsURL) == "" {
+		e.DocsURL = cliTooOldDocsURL
+	}
+	if strings.TrimSpace(e.Message) == "" {
+		e.Message = "this kool CLI is too old for Kool.dev Cloud"
+	}
 }
 
 // ConfigErrors returns the kool.cloud.yml findings that refused the deploy
@@ -101,6 +174,14 @@ func (e *ErrAPI) Error() string {
 // failure, one per line; empty for an error the API did not classify
 func (e *ErrAPI) classification() string {
 	var extra strings.Builder
+
+	if e.MinVersion != "" {
+		current := e.CurrentVersion
+		if current == "" {
+			current = "unknown"
+		}
+		fmt.Fprintf(&extra, "Kool.dev Cloud needs kool CLI %s or later (this is %s).\n", e.MinVersion, current)
+	}
 
 	if hint := strings.TrimSpace(e.Hint); hint != "" {
 		fmt.Fprintf(&extra, "Hint: %s\n", hint)

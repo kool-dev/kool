@@ -47,3 +47,37 @@ func TestErrorFieldsDoNotChangeTextOutput(t *testing.T) {
 		t.Errorf("unexpected error: %v", err)
 	}
 }
+
+// apiLikeError carries fields of its own, as an API error does
+type apiLikeError struct{ code string }
+
+func (e *apiLikeError) Error() string { return "426 - too old" }
+
+func (e *apiLikeError) ErrorFields() map[string]string {
+	return map[string]string{"code": e.code, "min_version": "3.11.0", "hint": ""}
+}
+
+func TestJSONErrorCarriesFieldsOfAnyErrorFielder(t *testing.T) {
+	t.Setenv("KOOL_OUTPUT", "json")
+	s := NewShell()
+	var output bytes.Buffer
+	s.SetErrStream(&output)
+
+	// an outer FieldsError wins over the wrapped error's own fields
+	s.Error(FieldsError{
+		Err:    fmt.Errorf("calling the API: %w", &apiLikeError{code: "cli-too-old"}),
+		Fields: map[string]string{"logs_url": "https://example.test/logs", "code": "outer"},
+	})
+
+	var payload map[string]interface{}
+	if err := json.Unmarshal(output.Bytes(), &payload); err != nil {
+		t.Fatalf("invalid diagnostic %q: %v", output.String(), err)
+	}
+
+	if payload["code"] != "outer" || payload["min_version"] != "3.11.0" || payload["logs_url"] != "https://example.test/logs" {
+		t.Errorf("unexpected error object: %v", payload)
+	}
+	if _, has := payload["hint"]; has {
+		t.Errorf("empty fields must be left out: %v", payload)
+	}
+}

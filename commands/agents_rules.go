@@ -32,11 +32,11 @@ func addNoAgentsMDFlag(cmd *cobra.Command, skip *bool) {
 
 // writeProjectAgentRules writes the Kool rules into dir and says so in one
 // line. A failure is only a warning: the command's own work is done.
-func writeProjectAgentRules(sh shell.Shell, dir string, write agentRulesWriter) {
+func writeProjectAgentRules(sh shell.Shell, dir string, write agentRulesWriter) (results []agents.FileResult) {
 	results, err := write(dir)
 	if err != nil {
 		sh.Warning(fmt.Sprintf("Did not write the Kool rules for coding agents: %v. To add them later, run kool agents install.", err))
-		return
+		return nil
 	}
 
 	var changed []string
@@ -50,9 +50,10 @@ func writeProjectAgentRules(sh shell.Shell, dir string, write agentRulesWriter) 
 	}
 
 	if len(changed) == 0 {
-		sh.Println("The Kool rules for coding agents in AGENTS.md are up to date.")
+		progress(sh, "The Kool rules for coding agents in AGENTS.md are up to date.")
 		return
 	}
 
-	sh.Println(fmt.Sprintf("Wrote the Kool rules for coding agents: %s. Skip with --%s.", strings.Join(changed, ", "), noAgentsMDFlag))
+	progress(sh, fmt.Sprintf("Wrote the Kool rules for coding agents: %s. Skip with --%s.", strings.Join(changed, ", "), noAgentsMDFlag))
+	return
 }

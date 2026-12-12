@@ -42,23 +42,35 @@ func (e FieldsError) Unwrap() error {
 	return e.Err
 }
 
-// errorFields gathers the non-empty fields of every FieldsError in err's chain
+// ErrorFielder is an error that carries machine-readable fields of its own
+// (an API error's code, hint and docs page), added to the JSON error object
+// in JSON output mode
+type ErrorFielder interface {
+	ErrorFields() map[string]string
+}
+
+// ErrorFields returns the fields of the described error
+func (e FieldsError) ErrorFields() map[string]string {
+	return e.Fields
+}
+
+// errorFields gathers the non-empty fields of every error in err's chain that
+// carries some (FieldsError, or any ErrorFielder such as an API error); the
+// outermost value of a field wins
 func errorFields(err error) map[string]string {
 	fields := map[string]string{}
 
-	for err != nil {
-		var fielded FieldsError
-		if !errors.As(err, &fielded) {
-			break
+	for ; err != nil; err = errors.Unwrap(err) {
+		fielder, ok := err.(ErrorFielder)
+		if !ok {
+			continue
 		}
 
-		for k, v := range fielded.Fields {
+		for k, v := range fielder.ErrorFields() {
 			if _, known := fields[k]; !known && v != "" {
 				fields[k] = v
 			}
 		}
-
-		err = fielded.Err
 	}
 
 	return fields

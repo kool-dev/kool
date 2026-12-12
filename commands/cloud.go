@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"kool-dev/kool/core/environment"
 	"kool-dev/kool/services/cloud/api"
+	"strings"
 
 	"github.com/spf13/cobra"
 )
@@ -12,6 +13,7 @@ import (
 type KoolCloudFlags struct {
 	Token        string // env: KOOL_API_TOKEN
 	DeployDomain string // env: KOOL_DEPLOY_DOMAIN
+	JSON         bool   // same as --output json
 }
 
 type Cloud struct {
@@ -66,7 +68,16 @@ Prefer it over the --token flag, whose value shows up in the process list (ps) a
 			for root.HasParent() {
 				root = root.Parent()
 			}
+
+			// --json is --output json: set before the root's checks, so
+			// even their errors come out as JSON
+			if err = cloud.jsonOutput(cmd); err != nil {
+				return
+			}
 			if err = root.PersistentPreRunE(cmd, args); err != nil {
+				return
+			}
+			if err = cloud.jsonOutput(cmd); err != nil {
 				return
 			}
 
@@ -101,6 +112,22 @@ Prefer it over the --token flag, whose value shows up in the process list (ps) a
 
 	cloudCmd.PersistentFlags().StringVarP(&cloud.flags.Token, "token", "", "", "Token to authenticate with Kool.dev Cloud API. Prefer the KOOL_API_TOKEN environment variable, read when --token is not given: a --token value shows up in the process list")
 	cloudCmd.PersistentFlags().StringVarP(&cloud.flags.DeployDomain, "domain", "", "", "Environment domain name to deploy to")
+	cloudCmd.PersistentFlags().BoolVar(&cloud.flags.JSON, "json", false, "Machine-readable output, the same as --output json: results on stdout, progress on stderr, and a failure as one JSON object (error, code, hint, docs_url) on stderr")
 
 	return
+}
+
+// jsonOutput applies --json, which is --output json; another --output with
+// it is an error
+func (c *Cloud) jsonOutput(cmd *cobra.Command) error {
+	if !c.flags.JSON {
+		return nil
+	}
+
+	if output := cmd.Flags().Lookup("output"); output != nil && output.Changed && !strings.EqualFold(output.Value.String(), "json") {
+		return fmt.Errorf("--json conflicts with --output %s: pass only one of them", output.Value.String())
+	}
+
+	c.env.Set("KOOL_OUTPUT", "json")
+	return nil
 }
