@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -76,15 +75,15 @@ func (e *ErrAPI) IsCLITooOld() bool {
 // ErrorFields are the API error's code, hint, docs page, HTTP status and, for
 // a CLI too old, the versions: fields of their own in the --output json error
 // object; empty ones are left out
-func (e *ErrAPI) ErrorFields() map[string]string {
-	fields := map[string]string{
+func (e *ErrAPI) ErrorFields() map[string]any {
+	fields := map[string]any{
 		"code":     strings.TrimSpace(e.Code),
 		"hint":     strings.TrimSpace(e.Hint),
 		"docs_url": strings.TrimSpace(e.DocsURL),
 	}
 
 	if e.Status > 0 {
-		fields["http_status"] = strconv.Itoa(e.Status)
+		fields["http_status"] = e.Status
 	}
 
 	if e.MinVersion != "" {

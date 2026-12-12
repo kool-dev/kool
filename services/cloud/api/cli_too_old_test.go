@@ -69,12 +69,12 @@ func TestDoCallCLITooOld(t *testing.T) {
 	}
 
 	fields := apiErr.ErrorFields()
-	for k, want := range map[string]string{
+	for k, want := range map[string]any{
 		"code": "cli-too-old", "min_version": "3.10.0", "current_version": "3.9.0",
-		"docs_url": "https://kool.dev/errors/cli-too-old", "http_status": "426", "hint": "Upgrade the kool CLI.",
+		"docs_url": "https://kool.dev/errors/cli-too-old", "http_status": 426, "hint": "Upgrade the kool CLI.",
 	} {
 		if fields[k] != want {
-			t.Errorf("field %s: expected %q, got %q", k, want, fields[k])
+			t.Errorf("field %s: expected %#v, got %#v", k, want, fields[k])
 		}
 	}
 }
@@ -129,7 +129,7 @@ func TestDoCallOtherErrorsAreNotTooOld(t *testing.T) {
 	if !errors.As(err, &apiErr) || apiErr.IsCLITooOld() || apiErr.Code != "" || apiErr.Hint != "" {
 		t.Errorf("a 404 must not look like a CLI too old: %+v", apiErr)
 	}
-	if apiErr.ErrorFields()["http_status"] != "404" {
+	if apiErr.ErrorFields()["http_status"] != 404 {
 		t.Errorf("expected the HTTP status field, got %v", apiErr.ErrorFields())
 	}
 }
