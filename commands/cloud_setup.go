@@ -436,7 +436,11 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 					dockerfiles = append(dockerfiles, dockerfilePath)
 					dockerfileWritten = serviceName
 
-					postInstructions = append(postInstructions, fmt.Sprintf("⇒ New Dockerfile was created to build service '%s' for deploy. Review and make sure it has all the required steps. ", serviceName))
+					if s.Flags.DryRun {
+						postInstructions = append(postInstructions, fmt.Sprintf("⇒ A Dockerfile would be created to build service '%s' for deploy.", serviceName))
+					} else {
+						postInstructions = append(postInstructions, fmt.Sprintf("⇒ New Dockerfile was created to build service '%s' for deploy. Review and make sure it has all the required steps.", serviceName))
+					}
 				}
 			}
 		}
@@ -534,7 +538,7 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 		NotDeployed: notDeployed,
 		Public:      publicService,
 		Dockerfiles: dockerfiles,
-		Notes:       postInstructions,
+		Notes:       plainNotes(postInstructions),
 		DryRun:      s.Flags.DryRun,
 	}
 
@@ -783,4 +787,14 @@ func setupConfigYAML(config *cloud.CloudConfig, notDeployed []string) *setupClou
 	}
 
 	return out
+}
+
+// plainNotes are the setup notes without the arrow that marks them in the
+// terminal, for --json
+func plainNotes(notes []string) []string {
+	plain := make([]string, 0, len(notes))
+	for _, note := range notes {
+		plain = append(plain, strings.TrimPrefix(note, "⇒ "))
+	}
+	return plain
 }

@@ -200,14 +200,20 @@ func mcpEntryNamed(cfg MCPConfig, url string) string {
 
 // mcpEntry is the JSON entry for the Kool server
 func mcpEntry(cfg MCPConfig, url string) []byte {
+	return []byte(mcpEntryWith(cfg, url, ": ", ", "))
+}
+
+// mcpEntryWith is the Kool server's entry on one line, with the given
+// separators after keys and between members
+func mcpEntryWith(cfg MCPConfig, url, colon, comma string) string {
 	var b strings.Builder
 	b.WriteString("{")
 	if cfg.Type != "" {
-		fmt.Fprintf(&b, `"type": %s, `, jsonString(cfg.Type))
+		b.WriteString(`"type"` + colon + jsonString(cfg.Type) + comma)
 	}
-	fmt.Fprintf(&b, `"url": %s`, jsonString(url))
+	b.WriteString(`"url"` + colon + jsonString(url))
 	b.WriteString("}")
-	return []byte(b.String())
+	return b.String()
 }
 
 // mergeMCPServer adds the Kool server to the JSON config in existing, and
@@ -282,7 +288,7 @@ func mergeMCPServer(existing []byte, cfg MCPConfig, url string) (content []byte,
 	// no servers key: add one with the kool server in it
 	nested := "{" + style.newline + strings.Repeat(style.unit, 2) + jsonString(MCPServerName) + ": " + mcpEntryIndented(cfg, url, style, 2) + style.newline + style.unit + "}"
 	if style.compact {
-		nested = "{" + jsonString(MCPServerName) + ": " + mcpEntryIndented(cfg, url, style, 2) + "}"
+		nested = "{" + jsonString(MCPServerName) + style.colon + mcpEntryIndented(cfg, url, style, 2) + "}"
 	}
 	return insertMember(existing, top, style, 1, jsonString(cfg.ServersKey), nested), nil
 }
@@ -296,7 +302,7 @@ func freshMCPConfig(cfg MCPConfig, url string) []byte {
 // mcpEntryIndented is the Kool server's entry as a member value at depth
 func mcpEntryIndented(cfg MCPConfig, url string, style jsonStyle, depth int) string {
 	if style.compact {
-		return string(mcpEntry(cfg, url))
+		return mcpEntryWith(cfg, url, style.colon, style.comma)
 	}
 
 	inner := strings.Repeat(style.unit, depth+1)
@@ -332,16 +338,19 @@ func isBareServers(top *jsonObject) bool {
 }
 
 // jsonStyle is how a JSON file is laid out: its indentation unit and line
-// ending, or compact (all on one line)
+// ending, or compact (all on one line), with the separators a compact file
+// uses after keys and between members (": " and ", ", or ":" and ",")
 type jsonStyle struct {
 	unit    string
 	newline string
 	compact bool
+	colon   string
+	comma   string
 }
 
 // detectStyle reads the layout of a config from its top-level members
 func detectStyle(data []byte, top *jsonObject) jsonStyle {
-	style := jsonStyle{unit: "  ", newline: "\n"}
+	style := jsonStyle{unit: "  ", newline: "\n", colon: ": ", comma: ", "}
 	if usesCRLF(data) {
 		style.newline = "\r\n"
 	}
@@ -354,6 +363,20 @@ func detectStyle(data []byte, top *jsonObject) jsonStyle {
 	indent, onOwnLine := lineIndent(data, first.keyStart)
 	if !onOwnLine {
 		style.compact = true
+		// {"a":1,"b":2} stays tight: no space after the colon (and, with a
+		// second member, none after the comma either)
+		if between := data[first.keyStart:first.valueStart]; !bytes.ContainsAny(between[bytes.LastIndexByte(between, ':'):], " \t") {
+			style.colon = ":"
+			style.comma = ","
+		}
+		if len(top.members) > 1 {
+			second := top.members[1]
+			if bytes.ContainsAny(data[first.valueEnd:second.keyStart], " \t") {
+				style.comma = ", "
+			} else {
+				style.comma = ","
+			}
+		}
 		return style
 	}
 	if indent != "" {
@@ -391,7 +414,7 @@ func insertMember(data []byte, obj *jsonObject, style jsonStyle, depth int, key,
 		}
 		insert = style.newline + strings.Repeat(style.unit, depth) + key + ": " + value + style.newline + closeIndent
 		if style.compact {
-			insert = key + ": " + value
+			insert = key + style.colon + value
 		}
 		// drop what was between the braces (blank space only)
 		return append(append(append([]byte{}, data[:at]...), insert...), data[obj.closeAt:]...)
@@ -399,7 +422,9 @@ func insertMember(data []byte, obj *jsonObject, style jsonStyle, depth int, key,
 		last := obj.members[len(obj.members)-1]
 		at = last.valueEnd
 		memberIndent, onOwnLine := lineIndent(data, last.keyStart)
-		if style.compact || !onOwnLine {
+		if style.compact {
+			insert = style.comma + key + style.colon + value
+		} else if !onOwnLine {
 			insert = ", " + key + ": " + value
 		} else {
 			insert = "," + style.newline + memberIndent + key + ": " + value

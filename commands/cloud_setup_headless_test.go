@@ -520,7 +520,13 @@ func TestCloudSetupJSONStdoutIsOneObject(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			assertOneJSONObject(t, s.shell.(*shell.FakeShell).OutLines, nil)
+			var out setupResultJSON
+			assertOneJSONObject(t, s.shell.(*shell.FakeShell).OutLines, &out)
+			for _, note := range out.Notes {
+				if strings.HasPrefix(note, "⇒") || note != strings.TrimSpace(note) {
+					t.Errorf("JSON notes are plain text, got %q", note)
+				}
+			}
 		})
 	}
 }

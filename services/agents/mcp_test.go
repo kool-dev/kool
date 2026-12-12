@@ -38,6 +38,18 @@ func TestMergeMCPServer(t *testing.T) {
 			want:     `{"z": 1, "mcpServers": {"b": {"command": "npx", "args": ["x"]}, "a": {"url": "https://a.example/mcp"}, "kool": {"url": "https://kool.dev/mcp"}}, "a": "<b>"}`,
 		},
 		{
+			name:     "a tight one-line file stays tight",
+			cfg:      claude,
+			existing: `{"mcpServers":{"a":{"url":"https://a.example/mcp"}}}`,
+			want:     `{"mcpServers":{"a":{"url":"https://a.example/mcp"},"kool":{"type":"http","url":"https://kool.dev/mcp"}}}`,
+		},
+		{
+			name:     "a tight one-line file gets a tight servers key",
+			cfg:      claude,
+			existing: `{"servers":{}}`,
+			want:     `{"servers":{},"mcpServers":{"kool":{"type":"http","url":"https://kool.dev/mcp"}}}`,
+		},
+		{
 			name:     "adds the servers key when missing, keeping CRLF",
 			cfg:      claude,
 			existing: "{\r\n  \"inputs\": []\r\n}\r\n",
