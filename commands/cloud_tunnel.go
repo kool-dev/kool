@@ -68,7 +68,11 @@ the environment set by --domain (or KOOL_DEPLOY_DOMAIN), or to the managed
 database --database ID (no domain needed). It prints the address to connect
 to - a full URL for a database, with the password masked unless --show-password -
 and stays open until Ctrl-C, reconnecting on the same local port if the
-connection drops.
+connection drops. Ctrl-C closes the tunnel and exits with status 0.
+
+A tunnel lasts at most its session's maximum duration (8h): then it closes
+itself and the command exits with status 1; run it again to reopen it. It
+also exits with status 1 when Kool.dev Cloud ends the session.
 
 A service listening on several ports needs --port. Without --local-port a
 free local port is picked.

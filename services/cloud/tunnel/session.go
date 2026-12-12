@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -59,6 +60,8 @@ type Options struct {
 	Dialer ContextDialer
 	// Resolve checks whether Host resolves to 127.0.0.1
 	Resolve Resolver
+	// Clock tells the time the session's maximum duration is enforced by
+	Clock Clock
 
 	// PollInterval is how often a starting session is polled (2s)
 	PollInterval time.Duration
@@ -91,6 +94,9 @@ func (o *Options) defaults() {
 	if o.Resolve == nil {
 		o.Resolve = net.DefaultResolver.LookupHost
 	}
+	if o.Clock == nil {
+		o.Clock = realClock{}
+	}
 	setDefault(&o.PollInterval, 2*time.Second)
 	setDefault(&o.StartTimeout, 3*time.Minute)
 	setDefault(&o.ProbeTimeout, 5*time.Second)
@@ -106,14 +112,52 @@ func setDefault(d *time.Duration, value time.Duration) {
 	}
 }
 
+// Clock tells the time, and when a duration has passed
+type Clock interface {
+	Now() time.Time
+	After(d time.Duration) <-chan time.Time
+}
+
+type realClock struct{}
+
+func (realClock) Now() time.Time { return time.Now() }
+
+func (realClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
+
 // ErrSessionEnded is a tunnel session the API no longer keeps open
 var ErrSessionEnded = errors.New("the tunnel session ended")
+
+// ErrSessionExpired is a tunnel session that reached its maximum duration
+var ErrSessionExpired = errors.New("the tunnel session reached its maximum duration")
+
+// expiredError is a tunnel closed at its session's maximum duration
+type expiredError struct {
+	duration time.Duration
+}
+
+func (e *expiredError) Error() string {
+	limit := ""
+	if hours := e.duration.Round(time.Hour); hours >= time.Hour {
+		limit = fmt.Sprintf(" (%dh)", int(hours.Hours()))
+	}
+
+	return fmt.Sprintf("The tunnel reached its maximum duration%s; run the command again to reopen it.", limit)
+}
+
+func (e *expiredError) Is(target error) bool { return target == ErrSessionExpired }
 
 // runner holds the state of one tunnel run
 type runner struct {
 	o       Options
 	session *api.TunnelSession
 	target  Target
+
+	// openedAt is when the session was opened
+	openedAt time.Time
+
+	// stop stops serving: no more local connections, the listener and
+	// the connection to the pod closed. Safe to call more than once.
+	stop func()
 
 	// outMu guards secrets and the writes to Err, as local connections
 	// are handled concurrently
@@ -153,6 +197,7 @@ func Run(ctx context.Context, o Options) (err error) {
 		}
 		return openError(err, o.Request)
 	}
+	r.openedAt = o.Clock.Now()
 	r.learn(r.session)
 
 	if err = r.waitReady(ctx); err != nil {
@@ -185,11 +230,21 @@ func Run(ctx context.Context, o Options) (err error) {
 		}
 		return
 	}
-	defer func() { _ = o.Forwarder.Close() }()
+
+	serving, stopServing := context.WithCancel(ctx)
+	var stopOnce sync.Once
+	r.stop = func() {
+		stopOnce.Do(func() {
+			stopServing()
+			_ = listener.Close()
+			_ = o.Forwarder.Close()
+		})
+	}
+	defer r.stop()
 
 	r.printReady(ctx, listener.Addr().(*net.TCPAddr).Port)
 
-	go r.accept(ctx, listener)
+	go r.accept(serving, listener)
 
 	return r.serve(ctx, lost)
 }
@@ -197,18 +252,31 @@ func Run(ctx context.Context, o Options) (err error) {
 // serve keeps the session alive and the connection to the pod up until ctx
 // is done or the session ends
 func (r *runner) serve(ctx context.Context, lost <-chan struct{}) (err error) {
+	// whatever ends serving, nothing is left open
+	defer r.stop()
+
 	ping := time.NewTicker(r.pingInterval())
 	defer ping.Stop()
+
+	expiresAt, expiry := r.expiry()
 
 	for {
 		select {
 		case <-ctx.Done():
 			r.progress("Closing the tunnel...")
+			r.stop()
 			r.closeSession()
 			return nil
 
+		case <-expiry:
+			// a connection already open outlives the revocation of its
+			// credentials, so the maximum duration is enforced here too
+			r.stop()
+			r.closeSession()
+			return &expiredError{duration: expiresAt.Sub(r.openedAt)}
+
 		case <-ping.C:
-			previous := r.target
+			previous, previousExpiry := r.target, r.session.ExpiresAt
 			if err = r.refresh(ctx); err != nil {
 				if errors.Is(err, ErrSessionEnded) {
 					return
@@ -217,6 +285,10 @@ func (r *runner) serve(ctx context.Context, lost <-chan struct{}) (err error) {
 					r.progress("Couldn't renew the tunnel session (will retry): %v", r.safeError(err))
 				}
 				continue
+			}
+
+			if r.session.ExpiresAt != previousExpiry {
+				expiresAt, expiry = r.expiry()
 			}
 
 			if r.target.samePod(previous) {
@@ -248,6 +320,22 @@ func (r *runner) serve(ctx context.Context, lost <-chan struct{}) (err error) {
 			r.progress("Reconnected.")
 		}
 	}
+}
+
+// expiry tells when the session reaches its maximum duration, and a
+// channel that gets a value then; nil when the session tells no end
+func (r *runner) expiry() (time.Time, <-chan time.Time) {
+	expiresAt, err := time.Parse(time.RFC3339, r.session.ExpiresAt)
+	if err != nil {
+		return time.Time{}, nil
+	}
+
+	wait := expiresAt.Sub(r.o.Clock.Now())
+	if wait < 0 {
+		wait = 0
+	}
+
+	return expiresAt, r.o.Clock.After(wait)
 }
 
 // waitReady polls a starting session until it is ready to connect to
@@ -548,13 +636,38 @@ func (r *runner) safeError(err error) error {
 		msg = strings.ReplaceAll(msg, secret, redact.Placeholder)
 	}
 	r.outMu.Unlock()
-	msg = redact.Text(msg)
+	msg = redactKeepingIDs(msg)
 
 	if msg == err.Error() {
 		return err
 	}
 
 	return &redactedError{msg: msg, err: err}
+}
+
+// clusterIDRe matches the hex id of a pod sandbox or container where the
+// cluster's errors name one ("to pod <id>", "for sandbox \"<id>\"")
+var clusterIDRe = regexp.MustCompile(`\b(pod|sandbox|container) ("?)([0-9a-f]{64})\b`)
+
+// redactKeepingIDs is redact.Text, but keeping the sandbox and container
+// ids the cluster names in its errors, which would otherwise pass for
+// tokens. The session's own credentials are replaced before this,
+// whatever they look like.
+func redactKeepingIDs(msg string) string {
+	var ids []string
+	msg = clusterIDRe.ReplaceAllStringFunc(msg, func(match string) string {
+		m := clusterIDRe.FindStringSubmatch(match)
+		ids = append(ids, m[3])
+		return fmt.Sprintf("%s %s\x00%d\x00", m[1], m[2], len(ids)-1)
+	})
+
+	msg = redact.Text(msg)
+
+	for i, id := range ids {
+		msg = strings.Replace(msg, fmt.Sprintf("\x00%d\x00", i), id, 1)
+	}
+
+	return msg
 }
 
 // redactedError is an error whose message had credentials stripped

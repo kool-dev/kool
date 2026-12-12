@@ -43,6 +43,7 @@ type fakePanel struct {
 	goneAfter int
 
 	pod, token string
+	expiresAt  string
 	connection *api.TunnelConnection
 	target     api.TunnelTarget
 
@@ -55,6 +56,7 @@ func newFakePanel() *fakePanel {
 		openReady: true,
 		pod:       "pod-1",
 		token:     testToken,
+		expiresAt: "2030-01-01T08:00:00Z",
 		connection: &api.TunnelConnection{
 			Scheme: "mysql", Username: "app", Password: testPassword, Database: "app",
 		},
@@ -78,7 +80,7 @@ func (p *fakePanel) session(ready bool) api.TunnelSession {
 	session := api.TunnelSession{
 		ID:           "sess-1",
 		Status:       api.TunnelStatusStarting,
-		ExpiresAt:    "2030-01-01T08:00:00Z",
+		ExpiresAt:    p.expiresAt,
 		PingInterval: 30,
 		Target:       p.target,
 		Connection:   p.connection,
@@ -806,5 +808,162 @@ func TestRunSendsRequest(t *testing.T) {
 	body := h.panel.openBodies[0]
 	if body["domain"] != "app.example.com" || body["service"] != "app" || body["port"] != float64(8080) || body["cluster"] != "c1" {
 		t.Errorf("unexpected open request: %v", body)
+	}
+}
+
+// fakeClock stands still; its After channels fire when the test says so
+type fakeClock struct {
+	mu     sync.Mutex
+	now    time.Time
+	afters []time.Duration
+	fire   chan time.Time
+}
+
+func newFakeClock(now string) *fakeClock {
+	t, _ := time.Parse(time.RFC3339, now)
+	return &fakeClock{now: t, fire: make(chan time.Time)}
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.afters = append(c.afters, d)
+	return c.fire
+}
+
+func (c *fakeClock) waits() []time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]time.Duration(nil), c.afters...)
+}
+
+// assertReleased checks the tunnel let go of its local port and of the
+// connection to the pod
+func assertReleased(t *testing.T, h *harness, port int) {
+	t.Helper()
+
+	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		t.Errorf("expected the local port to be released: %v", err)
+	} else {
+		_ = listener.Close()
+	}
+
+	h.forwarder.mu.Lock()
+	defer h.forwarder.mu.Unlock()
+	if !h.forwarder.closed {
+		t.Error("expected the connection to the pod to be closed")
+	}
+}
+
+func TestRunEnforcesMaximumDuration(t *testing.T) {
+	h := newHarness(t)
+	clock := newFakeClock("2030-01-01T00:00:00Z")
+	h.options.Clock = clock
+	h.start()
+	port := localPort(t, h.out.waitFor(t, "Ctrl-C closes it."))
+
+	if waits := clock.waits(); len(waits) != 1 || waits[0] != 8*time.Hour {
+		t.Fatalf("expected to wait 8h for the session end, got %v", waits)
+	}
+
+	clock.fire <- clock.Now().Add(8 * time.Hour)
+
+	err := h.wait(t)
+	expected := "The tunnel reached its maximum duration (8h); run the command again to reopen it."
+	if err == nil || err.Error() != expected || !errors.Is(err, ErrSessionExpired) {
+		t.Errorf("expected %q, got %v", expected, err)
+	}
+
+	if _, _, deletes := h.panel.counts(); deletes != 1 {
+		t.Errorf("expected the session to be closed, got %d deletes", deletes)
+	}
+
+	assertReleased(t, h, port)
+}
+
+func TestRunExpiredSessionEndsRightAway(t *testing.T) {
+	h := newHarness(t)
+	// the session end already passed: After(0)
+	clock := newFakeClock("2030-01-01T09:00:00Z")
+	h.options.Clock = clock
+	h.start()
+	h.out.waitFor(t, "Ctrl-C closes it.")
+
+	if waits := clock.waits(); len(waits) != 1 || waits[0] != 0 {
+		t.Fatalf("expected no wait, got %v", waits)
+	}
+	clock.fire <- clock.Now()
+
+	if err := h.wait(t); !errors.Is(err, ErrSessionExpired) {
+		t.Errorf("expected the session to expire, got %v", err)
+	}
+}
+
+func TestRunRearmsMaximumDurationOnRefresh(t *testing.T) {
+	h := newHarness(t)
+	clock := newFakeClock("2030-01-01T00:00:00Z")
+	h.options.Clock = clock
+	h.options.PingInterval = 5 * time.Millisecond
+	h.start()
+	h.out.waitFor(t, "Ctrl-C closes it.")
+
+	// keep pinging the session, with a new end
+	h.panel.set(func(p *fakePanel) { p.expiresAt = "2030-01-01T04:00:00Z" })
+	for deadline := time.Now().Add(5 * time.Second); len(clock.waits()) < 2; {
+		if time.Now().After(deadline) {
+			t.Fatal("expected the new session end to be taken")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if waits := clock.waits(); waits[1] != 4*time.Hour {
+		t.Errorf("expected to wait 4h for the new session end, got %v", waits)
+	}
+
+	_ = h.stop(t)
+}
+
+func TestRunSessionGoneReleasesEverything(t *testing.T) {
+	h := newHarness(t)
+	h.options.PingInterval = 10 * time.Millisecond
+	h.panel.goneAfter = 1
+	h.start()
+	port := localPort(t, h.out.waitFor(t, "Ctrl-C closes it."))
+
+	if err := h.wait(t); !errors.Is(err, ErrSessionEnded) {
+		t.Fatalf("expected the session to end, got %v", err)
+	}
+
+	assertReleased(t, h, port)
+}
+
+func TestSafeErrorKeepsClusterIDs(t *testing.T) {
+	var (
+		sandbox = strings.Repeat("0123456789abcdef", 4)
+		hexKey  = strings.Repeat("fedcba9876543210", 4)
+		r       = &runner{}
+	)
+	r.addSecret(testToken)
+	r.addSecret(testPassword)
+
+	err := r.safeError(fmt.Errorf("error forwarding port 80 to pod %s, uid : network namespace for sandbox %q is closed; token %s; password=%s; secret=%s",
+		sandbox, sandbox, testToken, testPassword, hexKey))
+	msg := err.Error()
+
+	if strings.Count(msg, sandbox) != 2 {
+		t.Errorf("expected the sandbox ids to be kept: %q", msg)
+	}
+
+	for _, secret := range []string{testToken, testPassword, hexKey} {
+		if strings.Contains(msg, secret) {
+			t.Errorf("a credential leaked (%q): %q", secret, msg)
+		}
 	}
 }
