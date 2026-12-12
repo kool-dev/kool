@@ -21,6 +21,10 @@ type KoolCreate struct {
 	env    environment.EnvStorage
 
 	Flags *KoolAnswersFlags
+
+	// NoAgentsMD skips writing the Kool rules for coding agents
+	NoAgentsMD bool
+	agentRules agentRulesWriter
 }
 
 func AddKoolCreate(root *cobra.Command) {
@@ -38,6 +42,8 @@ func NewKoolCreate() *KoolCreate {
 		presets.NewParser(),
 		environment.NewEnvStorage(),
 		&KoolAnswersFlags{},
+		false,
+		writeEmbeddedAgentRules,
 	}
 }
 
@@ -130,6 +136,10 @@ func (c *KoolCreate) Execute(args []string) (err error) {
 		return
 	}
 
+	if !c.NoAgentsMD {
+		writeProjectAgentRules(c.Shell(), projectDir, c.agentRules)
+	}
+
 	c.Shell().Success("Preset ", preset, " created successfully!")
 
 	return
@@ -170,7 +180,11 @@ func NewCreateCommand(create *KoolCreate) (createCmd *cobra.Command) {
 Questions asked by the preset can be answered beforehand with --answer REF=value,
 where REF is the question ref (or the question text when it has no ref). Options
 can be given by value or label, and multiple choices are comma separated. Without
-a terminal, or with --no-interaction, a question without an answer fails.`,
+a terminal, or with --no-interaction, a question without an answer fails.
+
+The new project gets the Kool rules for coding agents: a section between
+kool:begin and kool:end markers in AGENTS.md, and a CLAUDE.md that imports it
+(Claude Code reads CLAUDE.md). Skip them with --no-agents-md.`,
 		Args: cobra.MaximumNArgs(2),
 		RunE: DefaultCommandRunFunction(create),
 
@@ -178,6 +192,7 @@ a terminal, or with --no-interaction, a question without an answer fails.`,
 	}
 
 	AddAnswersFlags(createCmd, create.Flags)
+	addNoAgentsMDFlag(createCmd, &create.NoAgentsMD)
 
 	return
 }

@@ -18,6 +18,8 @@ func newFakeKoolCreate() *KoolCreate {
 		&presets.FakeParser{},
 		environment.NewFakeEnvStorage(),
 		&KoolAnswersFlags{},
+		false,
+		(&fakeAgentRules{}).write,
 	}
 }
 

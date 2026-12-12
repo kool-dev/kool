@@ -2,6 +2,15 @@
 
 Set up local configuration files for deployment
 
+### Synopsis
+
+Set up local configuration files for deployment: a kool.cloud.yml built from
+your docker-compose.yml services, after asking which ones to deploy.
+
+It also writes the Kool rules for coding agents: a section between kool:begin
+and kool:end markers in AGENTS.md, and a CLAUDE.md that imports it (Claude Code
+reads CLAUDE.md). Skip them with --no-agents-md.
+
 ```
 kool cloud setup
 ```
@@ -9,7 +18,8 @@ kool cloud setup
 ### Options
 
 ```
-  -h, --help   help for setup
+  -h, --help           help for setup
+      --no-agents-md   Don't write the Kool rules for coding agents into AGENTS.md and CLAUDE.md
 ```
 
 ### Options inherited from parent commands

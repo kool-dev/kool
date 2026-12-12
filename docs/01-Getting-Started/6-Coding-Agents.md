@@ -3,7 +3,7 @@
 Kool ships two agent skills and a short set of rules, so a coding agent (Claude Code, Cursor, OpenAI Codex, GitHub Copilot, or any agent that reads `AGENTS.md`) knows how to use **kool** and deploy to Kool Cloud without guessing:
 
 - **`kool-cloud-deploy`**: how to write `kool.cloud.yml`, a production `Dockerfile` and a `.dockerignore`, deploy headless with `kool cloud deploy`, read a failure and verify the app. It has one reference per stack (Laravel, static HTML, Vite/React SPA, Next.js, Node APIs).
-- **`kool-cli`**: local Docker work with `kool start`, `kool exec`, `kool logs` and `kool run`.
+- **`kool-cli`**: every **kool** command: local Docker work with `kool start`, `kool exec`, `kool logs` and `kool run`, and the `kool cloud` commands (deploy, logs, exec, destroy), with what to do for each deploy error code.
 - **The Kool rules**: a short section, meant for `AGENTS.md`, `CLAUDE.md` and the like, with the rules an agent should follow on every task.
 
 ## Install them with `kool agents install`
@@ -52,6 +52,17 @@ Commit the files to share them with your team.
 ```bash
 kool agents install --agent claude --output json
 ```
+
+## `kool create` and `kool cloud setup` write the rules
+
+A project made with `kool create`, or set up for Kool Cloud with `kool cloud setup`, gets the Kool rules without another command:
+
+- **`AGENTS.md`**: the rules go between the `<!-- kool:begin -->` and `<!-- kool:end -->` markers. A file without them gets the section appended; a file with them has only that section replaced.
+- **`CLAUDE.md`**: Claude Code reads `CLAUDE.md`, not `AGENTS.md`, so it gets a marked section with `@AGENTS.md`, Claude Code's import. It is created when missing, and left alone when it already imports `AGENTS.md`, already has a Kool section (from `kool agents install --agent claude`), or is a symbolic link (to `AGENTS.md`, say).
+
+The rules are the ones built into your **kool** binary, so they match its commands, and nothing is downloaded. The command prints one line with the files it wrote. Running it again changes nothing, and `AGENTS.md` is never written through a symbolic link. Pass `--no-agents-md` to skip both files.
+
+For the skills too, or for other agents' files, run `kool agents install`.
 
 ## Where the skills come from
 
