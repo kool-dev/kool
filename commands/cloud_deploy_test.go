@@ -393,12 +393,23 @@ func TestDeployFailedError(t *testing.T) {
 			"https://kool.dev/deploys/1",
 			"deploy failed: connect mysql://app:[REDACTED]@db/app failed\nHint: check DB_PASSWORD='[REDACTED]'\nDetail: DB_PASSWORD=[REDACTED] DB_HOST=db\nLogs available at: https://kool.dev/deploys/1",
 		},
+		{
+			// a Kubernetes event reason mentioning a secret is not a credential
+			api.DeployStatusResponse{Status: "failed", Error: "pods not ready",
+				Detail: "app: FailedToRetrieveImagePullSecret: Unable to retrieve some image pull secrets (registry-credentials); attempting to pull the image may not succeed."},
+			"",
+			"deploy failed: pods not ready\nDetail: app: FailedToRetrieveImagePullSecret: Unable to retrieve some image pull secrets (registry-credentials); attempting to pull the image may not succeed.",
+		},
 	}
 
 	for _, tt := range tests {
 		if err := deployFailedError(&tt.status, tt.logsURL); err.Error() != tt.expected {
 			t.Errorf("expected error %q; got %q", tt.expected, err.Error())
 		}
+	}
+
+	if err := deployFailedError(&tests[len(tests)-1].status, ""); !strings.Contains(err.Error(), "Unable to retrieve") {
+		t.Errorf("expected the event message kept readable; got %q", err.Error())
 	}
 }
 

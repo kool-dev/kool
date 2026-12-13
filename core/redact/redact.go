@@ -46,11 +46,22 @@ var (
 	keySepRe      = regexp.MustCompile(`([A-Za-z0-9_.\-]+)("?[ \t]*[=:][ \t]*"?)`)
 	valueRe       = regexp.MustCompile(`^[^\s"'&,;]+`)
 	tokenRunRe    = regexp.MustCompile(`[A-Za-z0-9_+/\-]{32,}={0,2}`)
+
+	// eventReasonRe matches names shaped like a Kubernetes event reason,
+	// e.g. FailedMount or FailedToRetrieveImagePullSecret: PascalCase and
+	// starting with a word that reports a problem. Nobody names a credential
+	// that way, while reasons often contain "Secret" or "Token".
+	eventReasonRe = regexp.MustCompile(`^(?:Failed|Invalid|Error|Unable|Missing)[A-Z][A-Za-z0-9]*$`)
 )
 
 // IsSensitiveKey tells whether a key, flag or variable name looks like it
-// holds a credential
+// holds a credential. A Kubernetes event reason (as in "FailedMount: ...")
+// is not a credential name, even when it mentions a secret.
 func IsSensitiveKey(name string) bool {
+	if eventReasonRe.MatchString(name) {
+		return false
+	}
+
 	lower := strings.ToLower(name)
 
 	for _, word := range secretKeyWords {

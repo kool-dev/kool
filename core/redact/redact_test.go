@@ -24,6 +24,9 @@ func TestIsSensitiveKey(t *testing.T) {
 	for _, key := range []string{
 		"id", "status", "image_prefix", "image_repository", "image_tag", "url",
 		"logs_url", "name", "PWD", "region", "DB_HOST", "platform",
+		// Kubernetes event reasons are not credential names
+		"FailedToRetrieveImagePullSecret", "FailedMount", "InvalidImageName", "ErrorReadingSecret",
+		"UnableToFetchToken", "MissingClusterDNS",
 	} {
 		if IsSensitiveKey(key) {
 			t.Errorf("expected %q not to be a sensitive key", key)
@@ -97,6 +100,25 @@ func TestJSONRedactsExecToken(t *testing.T) {
 	}
 }
 
+func TestJSONKeepsEventReasons(t *testing.T) {
+	const event = "app: FailedToRetrieveImagePullSecret: Unable to retrieve some image pull secrets (registry-credentials); attempting to pull the image may not succeed."
+
+	redacted := JSON([]byte(`{"detail":"` + event + `","FailedToRetrieveImagePullSecret":"Unable to retrieve","ClientSecret":"s3cr3tV4lue","password":"Unable"}`))
+
+	var doc map[string]string
+	if err := json.Unmarshal([]byte(redacted), &doc); err != nil {
+		t.Fatalf("redacted JSON must still be valid JSON: %v (%s)", err, redacted)
+	}
+
+	if doc["detail"] != event || doc["FailedToRetrieveImagePullSecret"] != "Unable to retrieve" {
+		t.Errorf("expected the event reason and its message kept; got %s", redacted)
+	}
+
+	if doc["ClientSecret"] != Placeholder || doc["password"] != Placeholder {
+		t.Errorf("expected credentials redacted; got %s", redacted)
+	}
+}
+
 func TestJSONFallsBackToText(t *testing.T) {
 	for _, raw := range []string{
 		`<html>password=hunter2</html>`,
@@ -136,6 +158,23 @@ func TestText(t *testing.T) {
 		{`password='' token=""`, `password='' token=""`},
 		{`{"secret": "", "id": 1}`, `{"secret": "", "id": 1}`},
 		// not credentials
+		// Kubernetes event reasons and their messages stay readable
+		{
+			"app: FailedToRetrieveImagePullSecret: Unable to retrieve some image pull secrets (registry-credentials); attempting to pull the image may not succeed.",
+			"app: FailedToRetrieveImagePullSecret: Unable to retrieve some image pull secrets (registry-credentials); attempting to pull the image may not succeed.",
+		},
+		{
+			"app: FailedMount: MountVolume.SetUp failed for volume \"data\" : secret \"app-env\" not found",
+			"app: FailedMount: MountVolume.SetUp failed for volume \"data\" : secret \"app-env\" not found",
+		},
+		// while credentials named PascalCase are still masked
+		{"ClientSecret: s3cr3tV4lue", "ClientSecret: [REDACTED]"},
+		{"AwsSecretAccessKey: wJalrXUtnFEMI/K7MDENG", "AwsSecretAccessKey: [REDACTED]"},
+		{"password: Unable to retrieve", "password: [REDACTED] to retrieve"},
+		{"DbPassword: Correct horse battery", "DbPassword: [REDACTED] horse battery"},
+		{`{"secret":"Unable to retrieve"}`, `{"secret":"[REDACTED]"}`},
+		{"token=Unable", "token=[REDACTED]"},
+		{"FAILED_TOKEN=hunter2", "FAILED_TOKEN=[REDACTED]"},
 		{"Going to call: https://kool.dev/api/deploy/create?", "Going to call: https://kool.dev/api/deploy/create?"},
 		{"/Users/someone/Projects/Kool2026/apps/node-20/src", "/Users/someone/Projects/Kool2026/apps/node-20/src"},
 		{"dev-my-app-example-com-2026-11-27-production", "dev-my-app-example-com-2026-11-27-production"},
