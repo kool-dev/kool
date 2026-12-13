@@ -13,5 +13,5 @@
 deploy failed: UPGRADE FAILED: context deadline exceeded
 Hint: Service app never became ready: its readiness probe fails.
 Detail: app: readiness probe failed: connection refused on :80
-Error code: readiness-failed (how to fix it: https://kool.dev/errors/readiness-failed)
+Error code: not-ready (how to fix it: https://kool.dev/errors/not-ready)
 Logs available at: https://kool.dev/deploys/44417

@@ -488,7 +488,8 @@ func sleepContext(ctx context.Context, wait time.Duration) {
 // reported by Kool.dev Cloud, its error code and the page on how to fix it,
 // and where to find the full logs. When Kool.dev Cloud tells the failure is
 // on the cluster's side or on its own, that comes first, and its reason
-// (Helm's own words) follows, labelled. The reason, hint and detail are
+// follows, labelled: "Helm:" for the cluster's side (Helm's own words),
+// "Error:" for Kool's. The reason, hint and detail are
 // redacted, as they may quote the app's own output.
 func deployFailedError(status *api.DeployStatusResponse, logsURL string) error {
 	msg := "deploy failed"
@@ -506,7 +507,12 @@ func deployFailedError(status *api.DeployStatusResponse, logsURL string) error {
 	switch side {
 	case "cluster":
 		// nobody's fault: neither the app's nor a Kool.dev Cloud outage
-		msg += ": the cluster stopped answering during the release. Your app is not the cause."
+		if strings.TrimSpace(status.Code) == "cluster-unreachable" {
+			// Kool.dev Cloud could not reach it at all
+			msg += ": the cluster could not be reached. Your app is not the cause."
+		} else {
+			msg += ": the cluster stopped answering during the release. Your app is not the cause."
+		}
 		msg += stallLines(status.Progress, side)
 		msg += runningCheckLine(status, logsURL)
 		if reason != "" {
@@ -518,7 +524,8 @@ func deployFailedError(status *api.DeployStatusResponse, logsURL string) error {
 		msg += stallLines(status.Progress, side)
 		msg += runningCheckLine(status, logsURL)
 		if reason != "" {
-			msg += "\nHelm: " + reason
+			// Kool.dev Cloud's own words, not Helm's
+			msg += "\nError: " + reason
 		}
 
 	default:

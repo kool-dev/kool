@@ -180,9 +180,12 @@ func pods(counts ...int) map[string]api.DeployServicePods {
 	return out
 }
 
+// clusterStall is a cluster that stopped answering at 10:02:50 (the last
+// answer of its API), found stuck 34s later; once the stall ends the panel
+// no longer offers the fix
 func clusterStall(seconds int, endedAt string) *api.DeployStall {
-	return &api.DeployStall{
-		Since: "2026-01-15T10:03:24Z", EndedAt: endedAt, Seconds: seconds, Reason: "node_overloaded", Side: "cluster",
+	stall := &api.DeployStall{
+		Since: "2026-01-15T10:02:50Z", EndedAt: endedAt, Seconds: seconds, Reason: "node_overloaded", Side: "cluster",
 		Message:    "The Kubernetes API of cluster node-1 stopped answering.",
 		Readings:   "memory pressure 61% · I/O pressure 88% · swap 92% full · load 9 on 2 CPUs",
 		BYOC:       true,
@@ -191,6 +194,12 @@ func clusterStall(seconds int, endedAt string) *api.DeployStall {
 
 		TeamNotifiedAt: "2026-01-15T10:03:25Z", KoolTeamNotifiedAt: "2026-01-15T10:03:25Z",
 	}
+
+	if endedAt != "" {
+		stall.Action, stall.FixCommand = nil, ""
+	}
+
+	return stall
 }
 
 // beforeRollout is the start every timeline shares
@@ -241,8 +250,8 @@ func TestDeployWaitGolden(t *testing.T) {
 		"stalled-cluster-byoc": timeline(
 			statusAt{at: 11 * time.Second, until: 118 * time.Second, status: deploying("rollout", "Rolling out", "ok", pods(0, 1), nil)},
 			statusAt{at: 120 * time.Second, until: 202 * time.Second, status: deploying("rollout", "Rolling out", "slow", pods(0, 1), nil)},
-			statusAt{at: 204 * time.Second, until: 423 * time.Second, status: deploying("rollout", "Rolling out", "stalled", pods(0, 1), clusterStall(0, ""))},
-			statusAt{at: 425 * time.Second, until: 438 * time.Second, status: deploying("rollout", "Rolling out", "recovering", pods(0, 1), clusterStall(221, "2026-01-15T10:07:05Z"))},
+			statusAt{at: 204 * time.Second, until: 423 * time.Second, status: deploying("rollout", "Rolling out", "stalled", nil, clusterStall(34, ""))},
+			statusAt{at: 425 * time.Second, until: 438 * time.Second, status: deploying("rollout", "Rolling out", "recovering", pods(0, 1), clusterStall(255, "2026-01-15T10:07:05Z"))},
 			statusAt{at: 440 * time.Second, status: api.DeployStatusResponse{ID: 44417, Status: "success"}},
 		),
 		"stalled-kool-side": timeline(
@@ -254,23 +263,24 @@ func TestDeployWaitGolden(t *testing.T) {
 			statusAt{at: 11 * time.Second, until: 238 * time.Second, status: deploying("rollout", "Rolling out", "ok", pods(0, 1), nil)},
 			statusAt{at: 240 * time.Second, until: 300 * time.Second, status: deploying("rollout", "Rolling out", "stalled", pods(0, 1), appStall)},
 			statusAt{at: 302 * time.Second, status: api.DeployStatusResponse{ID: 44417, Status: "failed", Side: "app",
-				Error:   "UPGRADE FAILED: context deadline exceeded",
-				Hint:    "Service app never became ready: its readiness probe fails.",
-				Detail:  "app: readiness probe failed: connection refused on :80",
-				Code:    "readiness-failed",
-				DocsURL: "https://kool.dev/errors/readiness-failed",
+				Error:    "UPGRADE FAILED: context deadline exceeded",
+				Hint:     "Service app never became ready: its readiness probe fails.",
+				Detail:   "app: readiness probe failed: connection refused on :80",
+				Code:     "not-ready",
+				Category: "probe",
+				DocsURL:  "https://kool.dev/errors/not-ready",
 				Progress: &api.DeployProgress{Step: "rollout", StepLabel: "Rolling out", State: "stalled", Pods: pods(0, 1),
 					Stall: appStall, DeadlineAt: deployDeadline}}},
 		),
 		"failed-after-stall-check-pending": timeline(
 			statusAt{at: 11 * time.Second, until: 202 * time.Second, status: deploying("rollout", "Rolling out", "ok", pods(0, 1), nil)},
-			statusAt{at: 204 * time.Second, until: 300 * time.Second, status: deploying("rollout", "Rolling out", "stalled", pods(0, 1), clusterStall(0, ""))},
-			statusAt{at: 302 * time.Second, status: failedStatus("cluster", clusterStall(98, "2026-01-15T10:05:02Z"), &api.DeployRunningCheck{Status: "pending"})},
+			statusAt{at: 204 * time.Second, until: 300 * time.Second, status: deploying("rollout", "Rolling out", "stalled", pods(0, 1), clusterStall(34, ""))},
+			statusAt{at: 302 * time.Second, status: failedStatus("cluster", clusterStall(132, "2026-01-15T10:05:02Z"), &api.DeployRunningCheck{Status: "pending"})},
 		),
 		"failed-after-stall-check-done": timeline(
 			statusAt{at: 11 * time.Second, until: 202 * time.Second, status: deploying("rollout", "Rolling out", "ok", pods(0, 1), nil)},
-			statusAt{at: 204 * time.Second, until: 300 * time.Second, status: deploying("rollout", "Rolling out", "stalled", pods(0, 1), clusterStall(0, ""))},
-			statusAt{at: 302 * time.Second, status: failedStatus("cluster", clusterStall(98, "2026-01-15T10:05:02Z"), &api.DeployRunningCheck{
+			statusAt{at: 204 * time.Second, until: 300 * time.Second, status: deploying("rollout", "Rolling out", "stalled", pods(0, 1), clusterStall(34, ""))},
+			statusAt{at: 302 * time.Second, status: failedStatus("cluster", clusterStall(132, "2026-01-15T10:05:02Z"), &api.DeployRunningCheck{
 				Status: "done", CheckedAt: "2026-01-15T10:09:00Z", Running: "mixed",
 				Message: "The new version's pods came up, but the deploy was rolled back: your previous version is running."})},
 		),
@@ -351,14 +361,14 @@ func TestDeployWaitLiveLine(t *testing.T) {
 	output, _ := watchDeploy(t, timeline(
 		statusAt{at: 11 * time.Second, until: 50 * time.Second, status: deploying("rollout", "Rolling out", "ok", pods(0, 2, 0, 1), nil)},
 		statusAt{at: 52 * time.Second, until: 200 * time.Second, status: deploying("rollout", "Rolling out", "ok", pods(1, 2, 1, 1), nil)},
-		statusAt{at: 204 * time.Second, until: 278 * time.Second, status: deploying("rollout", "Rolling out", "stalled", pods(1, 2, 1, 1), clusterStall(0, ""))},
+		statusAt{at: 204 * time.Second, until: 278 * time.Second, status: deploying("rollout", "Rolling out", "stalled", pods(1, 2, 1, 1), clusterStall(34, ""))},
 		statusAt{at: 280 * time.Second, status: api.DeployStatusResponse{ID: 44417, Status: "success"}},
 	), live)
 
 	for _, expected := range []string{
 		"connecting · 0:01",
 		"rolling out · app 1/2 ready · worker 1/1 · 0:52",
-		"stuck 1m14s · node overloaded · 4:38",
+		"stuck 1m48s · node overloaded · 4:38",
 	} {
 		found := false
 		for _, text := range live.texts {
@@ -399,7 +409,7 @@ func TestDeployFailedErrorBySide(t *testing.T) {
 	const logs = "https://kool.dev/deploys/1"
 
 	kool := failedStatus("kool", nil, nil)
-	kool.Error, kool.Code, kool.DocsURL, kool.Hint = "The deploy worker stopped.", "worker-lost", "", ""
+	kool.Error, kool.Code, kool.DocsURL, kool.Hint = "The deploy worker stopped.", "platform-timeout", "", ""
 	kool.Progress = nil
 
 	tests := []struct {
@@ -420,7 +430,15 @@ func TestDeployFailedErrorBySide(t *testing.T) {
 		},
 		{
 			kool,
-			"deploy failed on Kool's side.\nHelm: The deploy worker stopped.\nError code: worker-lost\nLogs available at: " + logs,
+			"deploy failed on Kool's side.\nError: The deploy worker stopped.\nError code: platform-timeout\nLogs available at: " + logs,
+		},
+		{
+			// no probe ran: the cluster could not be reached at all
+			api.DeployStatusResponse{Status: "failed", Side: "cluster", Code: "cluster-unreachable", Error: "Kubernetes cluster unreachable",
+				Progress: &api.DeployProgress{Step: "connect", State: "ok", Pods: map[string]api.DeployServicePods{}}},
+			"deploy failed: the cluster could not be reached. Your app is not the cause.\n" +
+				"Kool will check what is running once the cluster answers; the deploy page will show it: " + logs + "\n" +
+				"Helm: Kubernetes cluster unreachable\nError code: cluster-unreachable\nLogs available at: " + logs,
 		},
 		{
 			// the app's side reads as it always did
@@ -454,7 +472,7 @@ func TestDeployFailedErrorJSONFields(t *testing.T) {
 		status   api.DeployStatusResponse
 		expected map[string]interface{}
 	}{
-		{failedStatus("cluster", clusterStall(98, "2026-01-15T10:05:02Z"), nil), map[string]interface{}{"side": "cluster", "stalled": true, "code": "cluster-unhealthy"}},
+		{failedStatus("cluster", clusterStall(132, "2026-01-15T10:05:02Z"), nil), map[string]interface{}{"side": "cluster", "stalled": true, "code": "cluster-unhealthy"}},
 		{api.DeployStatusResponse{Status: "failed", Side: "app", Error: "boom", Progress: &api.DeployProgress{State: "ok"}}, map[string]interface{}{"side": "app", "stalled": false}},
 		// an older panel tells neither
 		{api.DeployStatusResponse{Status: "failed", Error: "boom", Code: "unknown-failure"}, map[string]interface{}{"code": "unknown-failure"}},
@@ -627,5 +645,57 @@ func TestSpinnerLine(t *testing.T) {
 	live.Above(func() { printed = true })
 	if !printed || out.Len() != 0 {
 		t.Errorf("expected lines printed as they are while the spinner is stopped; got %q", out.String())
+	}
+}
+
+// the shapes the panel sends: no pods while the cluster API is silent, no
+// fix once a stall ended, no progress at all for start/stop deploys
+func TestDeployWaitPanelShapes(t *testing.T) {
+	appStall := &api.DeployStall{Since: "2026-01-15T10:00:11Z", Seconds: 229, Reason: "rollout_no_progress", Side: "app", Message: "Pods are not becoming ready."}
+	ended := clusterStall(60, "2026-01-15T10:01:30Z")
+
+	if ended.Action != nil || ended.FixCommand != "" {
+		t.Fatalf("expected the fixture of an ended stall without a fix; got %+v", ended)
+	}
+
+	live := &recordedLiveLine{}
+	output, err := watchDeploy(t, []statusAt{
+		{at: 1 * time.Second, until: 30 * time.Second, status: deploying("rollout", "Rolling out", "stalled", nil, clusterStall(1, ""))},
+		{at: 32 * time.Second, until: 40 * time.Second, status: deploying("rollout", "Rolling out", "recovering", nil, ended)},
+		{at: 42 * time.Second, until: 50 * time.Second, status: deploying("rollout", "Rolling out", "stalled", nil, appStall)},
+		{at: 52 * time.Second, status: api.DeployStatusResponse{ID: 44417, Status: "success"}},
+	}, live)
+
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	for _, expected := range []string{
+		"  ✓ 0:32 the cluster is answering again (stuck for 1m)\n",
+		"  ! 0:42 no progress for 3m49s: Pods are not becoming ready.\n      See: kool cloud logs SERVICE\n",
+	} {
+		if !strings.Contains(output, expected) {
+			t.Errorf("expected %q in\n%s", expected, output)
+		}
+	}
+
+	for _, text := range live.texts {
+		if strings.Contains(text, "· ·") || strings.Contains(text, "ready") {
+			t.Errorf("expected no pods in the spinner line without pods; got %q", text)
+		}
+	}
+
+	if got := live.texts[len(live.texts)-1]; got != "stuck 3m57s · no rollout progress · 0:50" {
+		t.Errorf("unexpected spinner line %q", got)
+	}
+
+	// a start or stop deploy reports no progress: plain status lines only
+	output, err = watchDeploy(t, []statusAt{
+		{at: 0, until: 90 * time.Second, status: api.DeployStatusResponse{ID: 44417, Type: "start", Status: "deploying"}},
+		{at: 92 * time.Second, status: api.DeployStatusResponse{ID: 44417, Type: "start", Status: "success"}},
+	}, nil)
+
+	if err != nil || !strings.HasPrefix(output, "  > deploy: deploying\n  > deploy: success\nDeploy finished: app\n") {
+		t.Errorf("unexpected output without progress: %v\n%s", err, output)
 	}
 }
