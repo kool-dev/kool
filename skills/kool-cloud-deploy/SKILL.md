@@ -64,7 +64,11 @@ services:
 | `qemu: uncaught target signal 11`, `exec format error` during the build | Move that step into a `$BUILDPLATFORM` stage. |
 | `Cannot connect to the Docker daemon` | Ask the human to start Docker. |
 | `deploy failed` | Read the reason; see below. |
-| `timeout waiting deploy to finish` | The CLI stopped waiting (15 minutes; 3.9.0 also stops on one failed status check). Check the status and curl the URL before redeploying. |
+| `timeout waiting deploy to finish` | The CLI stopped waiting (15 minutes, or from 3.11.0 90s past the deadline Kool.dev Cloud reports; 3.9.0 also stops on one failed status check). The deploy may still be running: check the status and curl the URL before redeploying. |
+| `STUCK: the cluster stopped answering`, or `deploying (stuck ...)` before 3.11.0 | The cluster stopped answering, not the app: don't change the app. Kool keeps trying until the time shown; tell the human, and pass on the `Fix:` line if there is one. |
+| `STUCK: this is on Kool's side` | Nothing to do: Kool was alerted. Wait for the outcome. |
+| `no progress for ...` | The cluster answers but the app does not become ready: run the `kool cloud logs` command it shows. |
+| `deploy failed: the cluster stopped answering`, `deploy failed on Kool's side.` | Not the app: don't change code. Tell the human; the deploy page says what is running once Kool checks. Redeploy once the cluster answers. |
 | `500 - Server Error` from `logs` or `exec` | Nothing is running for that service yet, for example because the first deploy rolled back. |
 
 **Reading why a deploy failed.** Don't use `--verbose`. Take the ID from `Logs available at: https://kool.dev/deploys/<ID>?source=cli` and run this (the `printf` keeps the token out of argv):

@@ -227,7 +227,7 @@ func TestPollDeployStatusFinalStates(t *testing.T) {
 		fetch, calls := fakeDeployStatuses("building", "deploying", "deploying", final)
 		var waits []time.Duration
 
-		status, err := fake.pollDeployStatus(context.Background(), fetch, func(d time.Duration) { waits = append(waits, d) })
+		status, err := fake.pollDeployStatus(context.Background(), fetch, func(d time.Duration) { waits = append(waits, d) }, nil)
 
 		if err != nil {
 			t.Errorf("unexpected error polling until %s: %v", final, err)
@@ -254,7 +254,7 @@ func TestPollDeployStatusRetriesFailedChecks(t *testing.T) {
 	fetch, calls := fakeDeployStatuses("deploying", "", "", "", "deploying", "", "failed")
 	var waits []time.Duration
 
-	status, err := fake.pollDeployStatus(context.Background(), fetch, func(d time.Duration) { waits = append(waits, d) })
+	status, err := fake.pollDeployStatus(context.Background(), fetch, func(d time.Duration) { waits = append(waits, d) }, nil)
 
 	if err != nil {
 		t.Errorf("unexpected error when status checks recover: %v", err)
@@ -285,7 +285,7 @@ func TestPollDeployStatusGivesUp(t *testing.T) {
 	fetch, calls := fakeDeployStatuses("deploying", "", "", "", "", "", "success")
 	var waits []time.Duration
 
-	status, err := fake.pollDeployStatus(context.Background(), fetch, func(d time.Duration) { waits = append(waits, d) })
+	status, err := fake.pollDeployStatus(context.Background(), fetch, func(d time.Duration) { waits = append(waits, d) }, nil)
 
 	if err == nil || err.Error() != "failed checking deploy status 5 times in a row: 503 - unavailable" {
 		t.Errorf("unexpected error after failed status checks: %v", err)
@@ -314,7 +314,7 @@ func TestPollDeployStatusStopsOnceWaitingEnds(t *testing.T) {
 		if waits++; waits == 2 {
 			cancel()
 		}
-	})
+	}, nil)
 
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("expected polling to stop with the context error; got %v", err)
@@ -342,7 +342,7 @@ func TestPollDeployStatusStopsDuringCheck(t *testing.T) {
 		return nil, context.Canceled
 	}, func(time.Duration) {
 		t.Error("expected no wait once waiting ended")
-	})
+	}, nil)
 
 	if !errors.Is(err, context.Canceled) || status != nil {
 		t.Errorf("expected polling to stop with the context error; got %+v, %v", status, err)

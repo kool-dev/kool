@@ -1,0 +1,25 @@
+  > deploy: deploying
+  > 0:01 connecting
+  > 0:04 preparing
+  > 0:10 dry run
+  > 0:11 rolling out
+  … 1:11 still rolling out (app 0/1 ready)
+  … 2:11 still rolling out (app 0/1 ready)
+  … 3:11 still rolling out (app 0/1 ready)
+  ✗ 3:24 STUCK: the cluster stopped answering. Your app is not the cause.
+      The Kubernetes API of cluster node-1 stopped answering.
+      Readings: memory pressure 61% · I/O pressure 88% · swap 92% full · load 9 on 2 CPUs
+      Fix:     Restart the control plane: https://kool.dev/deploys/44417#stall
+               or on the node: sudo systemctl restart k0scontroller
+      Waiting: Kool keeps trying until 10:12 UTC (9m left). Ctrl-C is safe: the deploy continues without you.
+      The team and the Kool team have been notified.
+  … 4:24 still rolling out (stuck 1m: node overloaded)
+  > deploy: failed
+deploy failed: the cluster stopped answering during the release. Your app is not the cause.
+The Kubernetes API of cluster node-1 stopped answering.
+Readings: memory pressure 61% · I/O pressure 88% · swap 92% full · load 9 on 2 CPUs
+Kool will check what is running once the cluster answers; the deploy page will show it: https://kool.dev/deploys/44417
+Helm: UPGRADE FAILED: an error occurred while rolling back the release: Kubernetes cluster unreachable: Get "https://203.0.113.10:6443/version": dial tcp 203.0.113.10:6443: connect: connection refused
+Hint: Restart the control plane from the deploy page, then deploy again.
+Error code: cluster-unhealthy (how to fix it: https://kool.dev/errors/cluster-unhealthy)
+Logs available at: https://kool.dev/deploys/44417

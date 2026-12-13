@@ -1,0 +1,8 @@
+  > deploy: building
+  > deploy: deploying
+  > deploy: failed
+deploy failed: UPGRADE FAILED: context deadline exceeded
+Hint: give service web a bigger size
+Detail: web: OOMKilled (limit 512Mi)
+Error code: out-of-memory (how to fix it: https://kool.dev/errors/out-of-memory)
+Logs available at: https://kool.dev/deploys/44417
