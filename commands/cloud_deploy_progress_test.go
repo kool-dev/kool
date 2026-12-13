@@ -366,9 +366,9 @@ func TestDeployWaitLiveLine(t *testing.T) {
 	), live)
 
 	for _, expected := range []string{
-		"connecting · 0:01",
-		"rolling out · app 1/2 ready · worker 1/1 · 0:52",
-		"stuck 1m48s · node overloaded · 4:38",
+		"connecting | 0:01",
+		"rolling out | app 1/2 ready | worker 1/1 | 0:52",
+		"stuck 1m48s | node overloaded | 4:38",
 	} {
 		found := false
 		for _, text := range live.texts {
@@ -529,38 +529,60 @@ func TestDeployWaitTimerFollowsThePanel(t *testing.T) {
 	now := deployStart
 	deadline := now.Add(12*time.Minute + 30*time.Second)
 
-	if wait := untilPanelDeadline(deadline, now); wait != 14*time.Minute {
-		t.Errorf("expected to wait until 90s past the deadline; got %s", wait)
+	if wait := untilPanelDeadline(deadline, time.Time{}, now); wait != 16*time.Minute+30*time.Second {
+		t.Errorf("expected to wait until %s past the deadline; got %s", deployDeadlineGrace, wait)
 	}
 
-	// a clock ahead of the panel's never ends the wait at once
-	if wait := untilPanelDeadline(deadline, now.Add(time.Hour)); wait != deployDeadlineGrace {
+	// counted on the panel's clock: one an hour behind this one is fine
+	if wait := untilPanelDeadline(deadline, now, now.Add(time.Hour)); wait != 16*time.Minute+30*time.Second {
+		t.Errorf("expected the time left counted on the panel's clock; got %s", wait)
+	}
+
+	// a deadline already past still gets the grace
+	if wait := untilPanelDeadline(deadline, deadline.Add(time.Minute), now); wait != deployDeadlineGrace {
 		t.Errorf("expected to wait at least %s; got %s", deployDeadlineGrace, wait)
 	}
 
-	timer := newDeployWaitTimer(15*time.Minute, false)
+	timer := newDeployWaitTimer(15*time.Minute, false, now)
 	defer timer.stop()
 
-	timer.follow("not a time", now)
+	timer.follow("not a time", now, now)
 	if timer.wait != 15*time.Minute {
 		t.Errorf("expected an invalid deadline ignored; got %s", timer.wait)
 	}
 
-	timer.follow(deployDeadline, now)
-	if timer.wait != 14*time.Minute {
-		t.Errorf("expected to follow the panel's deadline; got %s", timer.wait)
+	// the panel's clock says 2 minutes passed: 10m30s left + the grace is
+	// less than the default timeout, which stays
+	timer.follow(deployDeadline, now.Add(2*time.Minute), now)
+	if timer.wait != 15*time.Minute {
+		t.Errorf("expected the default timeout kept as it is longer; got %s", timer.wait)
+	}
+
+	// a later deadline extends the wait
+	timer.follow("2026-01-15T10:20:00Z", now.Add(2*time.Minute), now.Add(time.Minute))
+	if timer.wait != 22*time.Minute {
+		t.Errorf("expected a later deadline to extend the wait; got %s", timer.wait)
 	}
 
 	// the same deadline polled later does not move the wait
-	timer.follow(deployDeadline, now.Add(5*time.Minute))
-	if timer.wait != 14*time.Minute {
+	timer.follow("2026-01-15T10:20:00Z", now.Add(7*time.Minute), now.Add(5*time.Minute))
+	if timer.wait != 22*time.Minute {
 		t.Errorf("expected the same deadline to keep the wait; got %s", timer.wait)
 	}
 
-	fixed := newDeployWaitTimer(30*time.Minute, true)
+	// an earlier deadline never shortens the default timeout
+	short := newDeployWaitTimer(15*time.Minute, false, now)
+	defer short.stop()
+
+	short.follow("2026-01-15T10:01:00Z", now, now)
+	if short.wait != 15*time.Minute {
+		t.Errorf("expected the panel never to shorten the default timeout; got %s", short.wait)
+	}
+
+	fixed := newDeployWaitTimer(30*time.Minute, true, now)
 	defer fixed.stop()
 
-	fixed.follow(deployDeadline, now)
+	fixed.follow("2026-01-15T11:00:00Z", now, now)
 	if fixed.wait != 30*time.Minute || fixed.deadline != "" {
 		t.Errorf("expected a timeout set by the user to win; got %s", fixed.wait)
 	}
@@ -572,11 +594,33 @@ func TestDeployWaitTimerFollowsThePanel(t *testing.T) {
 	}
 }
 
+func TestDeployWatchTellsThePanelClock(t *testing.T) {
+	deploy, _ := bufferedKoolDeploy(t)
+
+	var got []time.Time
+	watch := newDeployWatch(deploy.Shell(), func() time.Time { return deployStart }, nil)
+	watch.onDeadline = func(deadlineAt string, panelNow, now time.Time) {
+		got = append(got, panelNow)
+	}
+
+	status := deploying("rollout", "Rolling out", "ok", nil, nil)
+	status.StartedAt = "2026-01-15T09:58:00+00:00"
+	status.Progress.ElapsedSeconds = 222
+	watch.update(&status)
+
+	status.StartedAt = ""
+	watch.update(&status)
+
+	if len(got) != 2 || !got[0].Equal(time.Date(2026, 1, 15, 10, 1, 42, 0, time.UTC)) || !got[1].IsZero() {
+		t.Errorf("expected the panel's clock from started_at + elapsed_seconds, zero when unknown; got %v", got)
+	}
+}
+
 func TestDeployWaitTimeoutError(t *testing.T) {
 	err := deployWaitTimeoutError(fakeStartedDeploy())
 
-	expected := "timeout waiting deploy to finish: this only stopped waiting; the deploy may still be running on Kool.dev Cloud, and was neither cancelled nor reported as failed.\n" +
-		"Watch how it ends at: https://kool.dev/deploys/44417"
+	expected := "timeout waiting deploy to finish: this only stopped waiting; the deploy may still be running on Kool.dev Cloud, and was neither cancelled nor reported as failed. Its logs page shows how it ends.\n" +
+		"Logs available at: https://kool.dev/deploys/44417"
 	if err.Error() != expected {
 		t.Errorf("unexpected timeout error\n--- expected\n%s\n--- got\n%s", expected, err.Error())
 	}
@@ -628,23 +672,75 @@ func TestSpinnerLine(t *testing.T) {
 		t.Errorf("expected no live line without a spinning spinner; got %#v", live)
 	}
 
-	var out bytes.Buffer
-	live := &spinnerLine{s, "Waiting deploy to finish...", &out}
+	var (
+		out   bytes.Buffer
+		width = 80
+		live  = &spinnerLine{s, "Waiting deploy to finish...", &out, func() int { return width }}
+	)
 
-	live.SetText("rolling out · app 1/2 ready · 0:52")
-	if s.Suffix != " Waiting deploy to finish... rolling out · app 1/2 ready · 0:52" {
+	// the spinner measures its line in bytes, against the terminal width
+	fitsOneRow := func() {
+		t.Helper()
+		if line := "\r" + " " + "⠼" + s.Suffix; len(line) >= width {
+			t.Errorf("expected the spinner line within %d bytes; got %d: %q", width, len(line), line)
+		}
+	}
+
+	live.SetText("")
+	if s.Suffix != " Waiting deploy to finish..." {
 		t.Errorf("unexpected spinner suffix %q", s.Suffix)
 	}
 
-	live.SetText(strings.Repeat("x", 100))
-	if text := strings.TrimPrefix(s.Suffix, " Waiting deploy to finish... "); utf8.RuneCountInString(text) != liveTextMaxLength || !strings.HasSuffix(text, "…") {
-		t.Errorf("expected the live text cut to one line; got %q", s.Suffix)
+	live.SetText("rolling out | app 1/2 ready | 0:52")
+	if s.Suffix != " Waiting deploy to finish... rolling out | app 1/2 ready | 0:52" {
+		t.Errorf("unexpected spinner suffix %q", s.Suffix)
+	}
+	fitsOneRow()
+
+	// the label goes first when both do not fit
+	live.SetText("rolling out | app 1/2 ready | worker 1/1 | queue 0/1 | 0:52")
+	if s.Suffix != " rolling out | app 1/2 ready | worker 1/1 | queue 0/1 | 0:52" {
+		t.Errorf("unexpected spinner suffix %q", s.Suffix)
+	}
+	fitsOneRow()
+
+	// then the text is cut, on a character boundary
+	for _, width = range []int{80, 40, 24} {
+		live.SetText(strings.Repeat("ação ", 30))
+		fitsOneRow()
+		if !strings.HasSuffix(s.Suffix, "...") || !utf8.ValidString(s.Suffix) {
+			t.Errorf("expected the text cut with ...; got %q", s.Suffix)
+		}
+	}
+
+	width = 8
+	live.SetText("rolling out")
+	if s.Suffix != " " {
+		t.Errorf("expected nothing on a terminal too narrow; got %q", s.Suffix)
 	}
 
 	var printed bool
 	live.Above(func() { printed = true })
 	if !printed || out.Len() != 0 {
 		t.Errorf("expected lines printed as they are while the spinner is stopped; got %q", out.String())
+	}
+}
+
+// with --output json a block goes to a single stream
+func TestDeployWatchBlockInOneStream(t *testing.T) {
+	t.Setenv("KOOL_OUTPUT", "json")
+
+	var stdout, stderr bytes.Buffer
+	sh := shell.NewShell()
+	sh.SetOutStream(&stdout)
+	sh.SetErrStream(&stderr)
+
+	watch := newDeployWatch(sh, func() time.Time { return deployStart.Add(204 * time.Second) }, nil)
+	watch.lastStatus, watch.lastStep = "deploying", "rollout"
+	watch.update(&api.DeployStatusResponse{Status: "deploying", Progress: deploying("rollout", "Rolling out", "stalled", nil, clusterStall(34, "")).Progress})
+
+	if stdout.Len() != 0 || !strings.Contains(stderr.String(), "STUCK") || !strings.Contains(stderr.String(), "Fix:") {
+		t.Errorf("expected the whole stall block on one stream\n--- stdout\n%s\n--- stderr\n%s", stdout.String(), stderr.String())
 	}
 }
 
@@ -680,12 +776,12 @@ func TestDeployWaitPanelShapes(t *testing.T) {
 	}
 
 	for _, text := range live.texts {
-		if strings.Contains(text, "· ·") || strings.Contains(text, "ready") {
+		if strings.Contains(text, "| |") || strings.Contains(text, "ready") {
 			t.Errorf("expected no pods in the spinner line without pods; got %q", text)
 		}
 	}
 
-	if got := live.texts[len(live.texts)-1]; got != "stuck 3m57s · no rollout progress · 0:50" {
+	if got := live.texts[len(live.texts)-1]; got != "stuck 3m57s | no rollout progress | 0:50" {
 		t.Errorf("unexpected spinner line %q", got)
 	}
 

@@ -87,7 +87,7 @@ builder since Docker 23):
 
 	cmd.Flags().StringArrayVarP(&deploy.flags.DeployDomainExtras, "domain-extra", "", []string{}, "List of extra domain aliases")
 	cmd.Flags().BoolVarP(&deploy.flags.WwwRedirect, "www-redirect", "", false, "Redirect www to non-www domain")
-	cmd.Flags().UintVarP(&deploy.flags.Timeout, "timeout", "", 0, "Timeout in minutes for waiting the deployment to finish (default: 90s past the deadline Kool.dev Cloud reports for the deploy, or 15 minutes when it reports none)")
+	cmd.Flags().UintVarP(&deploy.flags.Timeout, "timeout", "", 0, "Timeout in minutes for waiting the deployment to finish (default: 15 minutes, or longer when Kool.dev Cloud reports a later deadline for the deploy)")
 	cmd.Flags().StringVarP(&deploy.flags.Platform, "platform", "", "", "Platform to build images for, such as linux/arm64, or a comma-separated list for a multi-platform image (default: the cluster's architecture, or linux/amd64 when Kool.dev Cloud does not report it)")
 
 	return
@@ -201,7 +201,8 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 
 	// waits until the deadline Kool.dev Cloud reports for the deploy, unless
 	// a timeout was set (--timeout or KOOL_API_TIMEOUT)
-	waitTimer := newDeployWaitTimer(d.deployWaitTimeout())
+	waitTimeout, fixedTimeout := d.deployWaitTimeout()
+	waitTimer := newDeployWaitTimer(waitTimeout, fixedTimeout, time.Now())
 	defer waitTimer.stop()
 
 	// polling stops, with its sleep and status request, as soon as waiting
@@ -381,10 +382,10 @@ func deployWaitTimeoutError(deployCreated *api.DeployCreateResponse) error {
 	msg := "timeout waiting deploy to finish: this only stopped waiting; the deploy may still be running on Kool.dev Cloud, and was neither cancelled nor reported as failed."
 
 	if deployCreated.LogsUrl != "" {
-		msg += "\nWatch how it ends at: " + deployCreated.LogsUrl
+		msg += " Its logs page shows how it ends."
 	}
 
-	return withFailureFields(errors.New(msg), "", "", "", deployCreated.LogsUrl)
+	return withFailureFields(withDeployLogs(errors.New(msg), deployCreated.LogsUrl), "", "", "", deployCreated.LogsUrl)
 }
 
 const (

@@ -6,6 +6,7 @@ import (
 	"kool-dev/kool/core/redact"
 	"kool-dev/kool/core/shell"
 	"kool-dev/kool/services/cloud/api"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/briandowns/spinner"
+	"golang.org/x/term"
 )
 
 const (
@@ -21,13 +23,18 @@ const (
 	// waiting without a spinner (CI, pipes, agents)
 	deployHeartbeatInterval = 60 * time.Second
 	// deployDeadlineGrace is how long past the deadline Kool.dev Cloud
-	// reports for a deploy the CLI still waits for it to end
-	deployDeadlineGrace = 90 * time.Second
+	// reports for a deploy the CLI still waits for it to end: once the job
+	// gives up, recording the failure (and rolling back) takes a while more
+	deployDeadlineGrace = 240 * time.Second
 	// deployDefaultWaitTimeout is how long the CLI waits for a deploy to end
 	// when neither the user nor Kool.dev Cloud says otherwise
 	deployDefaultWaitTimeout = 15 * time.Minute
-	// liveTextMaxLength keeps the spinner line on a single terminal row
-	liveTextMaxLength = 60
+	// spinnerLineOverhead is what the spinner adds to its suffix, in bytes:
+	// a carriage return, the prefix, the spinner character (3 bytes) and a
+	// space, plus one spare byte
+	spinnerLineOverhead = 7
+	// defaultTerminalWidth is taken when the terminal does not tell its own
+	defaultTerminalWidth = 80
 )
 
 // liveLine is the spinner line shown while waiting in a terminal
@@ -43,6 +50,7 @@ type spinnerLine struct {
 	s     *spinner.Spinner
 	label string
 	out   io.Writer
+	width func() int
 }
 
 // newSpinnerLine returns the live line of the given spinner, or nil when
@@ -56,22 +64,70 @@ func newSpinnerLine(s *spinner.Spinner, label string, out io.Writer) liveLine {
 		return nil
 	}
 
-	return &spinnerLine{s, label, out}
+	return &spinnerLine{s, label, out, terminalWidth}
 }
 
-// SetText updates the spinner suffix
+// SetText updates the spinner suffix. The spinner line must fit a single
+// terminal row: the spinner erases as many rows as it thinks its last
+// frame took, counting bytes rather than columns, and would erase the
+// lines printed above it otherwise. So the text is cut by bytes to the
+// terminal width, the label left out when both do not fit.
 func (l *spinnerLine) SetText(text string) {
-	if utf8.RuneCountInString(text) > liveTextMaxLength {
-		text = string([]rune(text)[:liveTextMaxLength-1]) + "…"
+	budget := l.width() - spinnerLineOverhead
+
+	suffix := l.label
+	if text != "" {
+		suffix = text
+		if len(l.label)+1+len(text) <= budget {
+			suffix = l.label + " " + text
+		}
 	}
 
 	l.s.Lock()
 	defer l.s.Unlock()
 
-	l.s.Suffix = " " + l.label
-	if text != "" {
-		l.s.Suffix += " " + text
+	l.s.Suffix = " " + cutBytes(suffix, budget)
+}
+
+// cutBytes cuts text to at most max bytes, on a character boundary, ending
+// with "..." when it was cut
+func cutBytes(text string, max int) string {
+	if len(text) <= max {
+		return text
 	}
+
+	if max < len("...")+1 {
+		return ""
+	}
+
+	cut := max - len("...")
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+
+	return text[:cut] + "..."
+}
+
+// terminalWidth is the narrowest width of the terminals on the standard
+// output (where the spinner wraps) and input (what the spinner measures)
+func terminalWidth() int {
+	width := 0
+
+	for _, fd := range []int{int(os.Stdout.Fd()), int(os.Stdin.Fd())} {
+		if !term.IsTerminal(fd) {
+			continue
+		}
+
+		if w, _, err := term.GetSize(fd); err == nil && w > 0 && (width == 0 || w < width) {
+			width = w
+		}
+	}
+
+	if width == 0 {
+		return defaultTerminalWidth
+	}
+
+	return width
 }
 
 // Above clears the spinner line and prints, holding the spinner meanwhile
@@ -98,8 +154,9 @@ type deployWatch struct {
 	live    liveLine
 	started time.Time
 
-	// onDeadline is told the deadline Kool.dev Cloud reports for the deploy
-	onDeadline func(deadlineAt string, now time.Time)
+	// onDeadline is told the deadline Kool.dev Cloud reports for the
+	// deploy, and the time on its clock when it did (zero when unknown)
+	onDeadline func(deadlineAt string, panelNow, now time.Time)
 
 	lastStatus string
 	lastStep   string
@@ -138,8 +195,16 @@ const (
 func (w *deployWatch) print(lines ...line) {
 	w.lastLineAt = w.now()
 
+	// with --output json warnings go to stderr and plain lines to stdout:
+	// a block keeps to the stream of its first line
+	sameStream := len(lines) > 1 && w.shell.IsJSONOutput()
+
 	out := func() {
 		for _, l := range lines {
+			if sameStream {
+				l.style = lines[0].style
+			}
+
 			switch l.style {
 			case warningLine:
 				w.shell.Warning(l.text)
@@ -180,7 +245,7 @@ func (w *deployWatch) update(status *api.DeployStatusResponse) {
 	now := w.now()
 
 	if w.onDeadline != nil && progress.DeadlineAt != "" {
-		w.onDeadline(progress.DeadlineAt, now)
+		w.onDeadline(progress.DeadlineAt, panelNow(status), now)
 	}
 
 	if isFinalDeployStatus(status.Status) {
@@ -409,18 +474,26 @@ func slowText(p *api.DeployProgress) string {
 		text = fmt.Sprintf("slower than usual: %s usually takes under %s here.", step, duration(*p.ExpectedSeconds))
 	}
 
-	if pods := podsText(p.Pods); pods != "" {
+	if pods := podsText(p.Pods, lineSeparator); pods != "" {
 		text += " Now: " + pods + "."
 	}
 
 	return text
 }
 
+const (
+	// liveSeparator separates the parts of the spinner line: ASCII, as the
+	// spinner takes every byte for a column
+	liveSeparator = " | "
+	// lineSeparator separates the parts of a permanent line
+	lineSeparator = " · "
+)
+
 // liveText is the spinner line: the step, its pods and the time since the
 // deploy started, or for how long and why it is stuck
 func liveText(p *api.DeployProgress, elapsed string) string {
 	if p.IsStalled() {
-		return strings.Join([]string{stuckText(p), stallReasonText(p.Stall), elapsed}, " · ")
+		return strings.Join([]string{stuckText(p), stallReasonText(p.Stall), elapsed}, liveSeparator)
 	}
 
 	parts := []string{stepPhrase(p)}
@@ -431,11 +504,11 @@ func liveText(p *api.DeployProgress, elapsed string) string {
 		parts[0] += " (recovering)"
 	}
 
-	if pods := podsText(p.Pods); pods != "" {
+	if pods := podsText(p.Pods, liveSeparator); pods != "" {
 		parts = append(parts, pods)
 	}
 
-	return strings.Join(append(parts, elapsed), " · ")
+	return strings.Join(append(parts, elapsed), liveSeparator)
 }
 
 // heartbeatText says what the deploy is still doing
@@ -444,7 +517,7 @@ func heartbeatText(p *api.DeployProgress) string {
 		return fmt.Sprintf("%s (%s: %s)", stepPhrase(p), stuckText(p), stallReasonText(p.Stall))
 	}
 
-	if pods := podsText(p.Pods); pods != "" {
+	if pods := podsText(p.Pods, lineSeparator); pods != "" {
 		return fmt.Sprintf("%s (%s)", stepPhrase(p), pods)
 	}
 
@@ -514,7 +587,7 @@ func stepPhrase(p *api.DeployProgress) string {
 
 // podsText counts the ready pods of each service, by name:
 // "app 1/2 ready · worker 1/1"
-func podsText(pods map[string]api.DeployServicePods) string {
+func podsText(pods map[string]api.DeployServicePods, separator string) string {
 	names := make([]string, 0, len(pods))
 	for name := range pods {
 		names = append(names, name)
@@ -531,7 +604,7 @@ func podsText(pods map[string]api.DeployServicePods) string {
 		parts = append(parts, text)
 	}
 
-	return strings.Join(parts, " · ")
+	return strings.Join(parts, separator)
 }
 
 // stalledService names the first service with pods not ready, for the
@@ -615,19 +688,21 @@ func clockOfDay(at string) string {
 }
 
 // deployWaitTimer ends the wait for a deploy: after the timeout the user
-// set, or else after the deadline Kool.dev Cloud reports for the deploy
-// plus deployDeadlineGrace (before it reports one: the default timeout)
+// set, or else after the default timeout, which the deadline Kool.dev Cloud
+// reports for the deploy (plus deployDeadlineGrace) can only extend
 type deployWaitTimer struct {
 	mu       sync.Mutex
 	timer    *time.Timer
 	fixed    bool
+	floor    time.Time
 	deadline string
 	wait     time.Duration
 }
 
-// newDeployWaitTimer starts the timer; a fixed one never follows the panel
-func newDeployWaitTimer(wait time.Duration, fixed bool) *deployWaitTimer {
-	return &deployWaitTimer{timer: time.NewTimer(wait), fixed: fixed, wait: wait}
+// newDeployWaitTimer starts the timer at now; a fixed one never follows
+// the panel
+func newDeployWaitTimer(wait time.Duration, fixed bool, now time.Time) *deployWaitTimer {
+	return &deployWaitTimer{timer: time.NewTimer(wait), fixed: fixed, floor: now.Add(wait), wait: wait}
 }
 
 // C fires once waiting ends
@@ -635,8 +710,10 @@ func (t *deployWaitTimer) C() <-chan time.Time {
 	return t.timer.C
 }
 
-// follow waits until the deadline Kool.dev Cloud reports, from now on
-func (t *deployWaitTimer) follow(deadlineAt string, now time.Time) {
+// follow waits, from now, until deployDeadlineGrace past the deadline
+// Kool.dev Cloud reports, counted on its own clock (panelNow, when known),
+// but never less than the default timeout
+func (t *deployWaitTimer) follow(deadlineAt string, panelNow, now time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -650,8 +727,11 @@ func (t *deployWaitTimer) follow(deadlineAt string, now time.Time) {
 	}
 
 	t.deadline = deadlineAt
-	t.wait = untilPanelDeadline(deadline, now)
-	t.timer.Reset(t.wait)
+
+	if wait := untilPanelDeadline(deadline, panelNow, now); wait > t.floor.Sub(now) {
+		t.wait = wait
+		t.timer.Reset(wait)
+	}
 }
 
 // stop stops the timer
@@ -660,9 +740,24 @@ func (t *deployWaitTimer) stop() {
 }
 
 // untilPanelDeadline is how long to wait from now for a deploy that
-// Kool.dev Cloud gives up on at deadline: deployDeadlineGrace past it, and
-// never less than that from now, so a clock that is off here does not end
-// the wait at once
-func untilPanelDeadline(deadline, now time.Time) time.Duration {
-	return max(deadline.Add(deployDeadlineGrace).Sub(now), deployDeadlineGrace)
+// Kool.dev Cloud gives up on at deadline: deployDeadlineGrace past it,
+// what is left of it counted on the panel's clock (panelNow) when known,
+// so a clock that is off here does not change it
+func untilPanelDeadline(deadline, panelNow, now time.Time) time.Duration {
+	if panelNow.IsZero() {
+		panelNow = now
+	}
+
+	return max(deadline.Sub(panelNow), 0) + deployDeadlineGrace
+}
+
+// panelNow is the time on Kool.dev Cloud's clock when it answered with the
+// status: when the deploy started plus its elapsed time; zero when unknown
+func panelNow(status *api.DeployStatusResponse) time.Time {
+	started, err := time.Parse(time.RFC3339, strings.TrimSpace(status.StartedAt))
+	if err != nil || status.Progress == nil {
+		return time.Time{}
+	}
+
+	return started.Add(time.Duration(status.Progress.ElapsedSeconds) * time.Second)
 }
