@@ -279,3 +279,63 @@ func TestDeployStatusDecodesProgress(t *testing.T) {
 		t.Errorf("bad decoded queued progress: %+v", resp.Progress)
 	}
 }
+
+// TestDeployStatusToleratesOddExtras checks that the extras of a status in
+// a shape the CLI does not expect never fail the status check
+func TestDeployStatusToleratesOddExtras(t *testing.T) {
+	decode := func(raw string) *DeployStatusResponse {
+		t.Helper()
+		resp := &DeployStatusResponse{}
+		if err := json.Unmarshal([]byte(raw), resp); err != nil {
+			t.Fatalf("unexpected error decoding %s: %v", raw, err)
+		}
+		return resp
+	}
+
+	// PHP sends an empty map as a list, numbers may come as floats or
+	// strings, booleans as numbers
+	resp := decode(`{"id": 1, "status": "deploying", "progress": {"step": "rollout", "state": "stalled", "pods": [],
+		"elapsed_seconds": 222.0, "step_elapsed_seconds": "181", "expected_seconds": 120.0,
+		"stall": {"since": "2026-01-15T10:02:50Z", "seconds": 74.4, "side": "cluster", "byoc": 1, "action": "restart"}}}`)
+
+	p := resp.Progress
+	if p == nil || p.Pods == nil || len(p.Pods) != 0 || p.ElapsedSeconds != 222 || p.StepElapsedSeconds != 181 ||
+		p.ExpectedSeconds == nil || *p.ExpectedSeconds != 120 {
+		t.Fatalf("bad lenient progress: %+v", p)
+	}
+
+	if s := p.Stall; s == nil || s.Seconds != 74 || !s.BYOC || s.Side != "cluster" || s.Action != nil {
+		t.Errorf("bad lenient stall: %+v", p.Stall)
+	}
+
+	// a service it cannot read is left out, the others are kept
+	resp = decode(`{"id": 1, "status": "deploying", "progress": {"step": "rollout", "pods": {"app": {"ready": "x"}, "worker": {"ready": 1.0, "desired": 1}}, "stall": "?"}}`)
+	if p := resp.Progress; p == nil || len(p.Pods) != 1 || p.Pods["worker"].Ready != 1 || p.Stall != nil {
+		t.Errorf("bad lenient pods: %+v", resp.Progress)
+	}
+
+	// extras it cannot read at all are nil, the status itself is kept
+	for _, raw := range []string{
+		`{"id": 1, "status": "deploying", "progress": "rolling out", "running_check": []}`,
+		`{"id": 1, "status": "deploying", "progress": {"step": 1}, "running_check": {"status": 2}}`,
+		`{"id": 1, "status": "deploying", "progress": {"elapsed_seconds": "soon"}}`,
+		`{"id": 1, "status": "deploying", "progress": {"stall": {"byoc": "maybe"}}}`,
+	} {
+		resp = decode(raw)
+		if resp.ID != 1 || resp.Status != "deploying" || resp.RunningCheck != nil {
+			t.Errorf("expected the status kept and the odd extras left out for %s; got %+v", raw, resp)
+		}
+		if strings.Contains(raw, `"stall"`) {
+			if resp.Progress == nil || resp.Progress.Stall != nil {
+				t.Errorf("expected only the stall left out for %s; got %+v", raw, resp.Progress)
+			}
+		} else if resp.Progress != nil {
+			t.Errorf("expected the progress left out for %s; got %+v", raw, resp.Progress)
+		}
+	}
+
+	// the status itself must still be read as before
+	if err := json.Unmarshal([]byte(`{"id": "x", "status": "deploying"}`), &DeployStatusResponse{}); err == nil {
+		t.Error("expected an unreadable status to fail as before")
+	}
+}
