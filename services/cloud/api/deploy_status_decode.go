@@ -48,30 +48,28 @@ func (r *DeployStatusResponse) UnmarshalJSON(raw []byte) error {
 // floats or strings, pods sent as an empty list, and leaving out a stall
 // it cannot read
 func (p *DeployProgress) UnmarshalJSON(raw []byte) error {
-	var wire struct {
-		Step               string          `json:"step"`
-		StepLabel          string          `json:"step_label"`
-		ElapsedSeconds     flexInt         `json:"elapsed_seconds"`
+	type plain DeployProgress
+
+	*p = DeployProgress{}
+
+	wire := struct {
+		*plain
+		ElapsedSeconds     *flexInt        `json:"elapsed_seconds"`
 		StepElapsedSeconds flexInt         `json:"step_elapsed_seconds"`
 		ExpectedSeconds    *flexInt        `json:"expected_seconds"`
-		State              string          `json:"state"`
 		Pods               json.RawMessage `json:"pods"`
 		Stall              json.RawMessage `json:"stall"`
-		DeadlineAt         string          `json:"deadline_at"`
-	}
+	}{plain: (*plain)(p)}
 
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		return err
 	}
 
-	*p = DeployProgress{
-		Step:               wire.Step,
-		StepLabel:          wire.StepLabel,
-		ElapsedSeconds:     int(wire.ElapsedSeconds),
-		StepElapsedSeconds: int(wire.StepElapsedSeconds),
-		State:              wire.State,
-		Pods:               decodePods(wire.Pods),
-		DeadlineAt:         wire.DeadlineAt,
+	p.StepElapsedSeconds = int(wire.StepElapsedSeconds)
+	p.Pods = decodePods(wire.Pods)
+
+	if wire.ElapsedSeconds != nil {
+		p.ElapsedSeconds, p.HasElapsed = int(*wire.ElapsedSeconds), true
 	}
 
 	if wire.ExpectedSeconds != nil {

@@ -23,9 +23,15 @@ const (
 	// waiting without a spinner (CI, pipes, agents)
 	deployHeartbeatInterval = 60 * time.Second
 	// deployDeadlineGrace is how long past the deadline Kool.dev Cloud
-	// reports for a deploy the CLI still waits for it to end: once the job
-	// gives up, recording the failure (and rolling back) takes a while more
-	deployDeadlineGrace = 240 * time.Second
+	// reports for a deploy the CLI still waits for it to end. Once the job
+	// gives up at that deadline, recording the failure and rolling back
+	// takes up to about 240s more, and a deploy whose worker died is only
+	// recorded once its job is retried, about 270s past the deadline: 300s
+	// leaves a margin over both.
+	deployDeadlineGrace = 300 * time.Second
+	// deployDeadlineMaxExtension caps how far past the default timeout the
+	// deadline Kool.dev Cloud reports can extend the wait
+	deployDeadlineMaxExtension = time.Hour
 	// deployDefaultWaitTimeout is how long the CLI waits for a deploy to end
 	// when neither the user nor Kool.dev Cloud says otherwise
 	deployDefaultWaitTimeout = 15 * time.Minute
@@ -712,7 +718,8 @@ func (t *deployWaitTimer) C() <-chan time.Time {
 
 // follow waits, from now, until deployDeadlineGrace past the deadline
 // Kool.dev Cloud reports, counted on its own clock (panelNow, when known),
-// but never less than the default timeout
+// but never less than what is left of the default timeout, nor more than
+// deployDeadlineMaxExtension past it
 func (t *deployWaitTimer) follow(deadlineAt string, panelNow, now time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -728,10 +735,10 @@ func (t *deployWaitTimer) follow(deadlineAt string, panelNow, now time.Time) {
 
 	t.deadline = deadlineAt
 
-	if wait := untilPanelDeadline(deadline, panelNow, now); wait > t.floor.Sub(now) {
-		t.wait = wait
-		t.timer.Reset(wait)
-	}
+	// never shorter than the default timeout, nor absurdly longer
+	floor := max(t.floor.Sub(now), 0)
+	t.wait = min(max(untilPanelDeadline(deadline, panelNow, now), floor), floor+deployDeadlineMaxExtension)
+	t.timer.Reset(t.wait)
 }
 
 // stop stops the timer
@@ -752,12 +759,17 @@ func untilPanelDeadline(deadline, panelNow, now time.Time) time.Duration {
 }
 
 // panelNow is the time on Kool.dev Cloud's clock when it answered with the
-// status: when the deploy started plus its elapsed time; zero when unknown
+// status: when the deploy started plus its elapsed time; zero when either
+// is unknown
 func panelNow(status *api.DeployStatusResponse) time.Time {
-	started, err := time.Parse(time.RFC3339, strings.TrimSpace(status.StartedAt))
-	if err != nil || status.Progress == nil {
+	if status.Progress == nil || !status.Progress.HasElapsed {
 		return time.Time{}
 	}
 
-	return started.Add(time.Duration(status.Progress.ElapsedSeconds) * time.Second)
+	started, err := time.Parse(time.RFC3339, strings.TrimSpace(status.StartedAt))
+	if err != nil {
+		return time.Time{}
+	}
+
+	return started.Add(time.Duration(max(status.Progress.ElapsedSeconds, 0)) * time.Second)
 }

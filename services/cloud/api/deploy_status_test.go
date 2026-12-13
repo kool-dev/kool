@@ -241,7 +241,7 @@ func TestDeployStatusDecodesProgress(t *testing.T) {
 
 	p := resp.Progress
 	if p == nil || p.Step != "rollout" || p.StepLabel != "Rolling out" || p.ElapsedSeconds != 222 || p.StepElapsedSeconds != 181 ||
-		p.ExpectedSeconds == nil || *p.ExpectedSeconds != 120 || p.State != "stalled" || p.DeadlineAt != "2026-01-15T10:12:30Z" || !p.IsStalled() {
+		p.ExpectedSeconds == nil || *p.ExpectedSeconds != 120 || p.State != "stalled" || p.DeadlineAt != "2026-01-15T10:12:30Z" || !p.IsStalled() || !p.HasElapsed {
 		t.Fatalf("bad decoded progress: %+v", p)
 	}
 
@@ -275,7 +275,7 @@ func TestDeployStatusDecodesProgress(t *testing.T) {
 		t.Fatalf("unexpected error decoding status: %v", err)
 	}
 
-	if p := resp.Progress; p == nil || p.ExpectedSeconds != nil || p.Stall != nil || p.DeadlineAt != "" || len(p.Pods) != 0 || p.IsStalled() {
+	if p := resp.Progress; p == nil || p.ExpectedSeconds != nil || p.Stall != nil || p.DeadlineAt != "" || len(p.Pods) != 0 || p.IsStalled() || p.HasElapsed {
 		t.Errorf("bad decoded queued progress: %+v", resp.Progress)
 	}
 }
@@ -306,6 +306,11 @@ func TestDeployStatusToleratesOddExtras(t *testing.T) {
 
 	if s := p.Stall; s == nil || s.Seconds != 74 || !s.BYOC || s.Side != "cluster" || s.Action != nil {
 		t.Errorf("bad lenient stall: %+v", p.Stall)
+	}
+
+	// an elapsed_seconds sent as null is not known
+	if p := decode(`{"id": 1, "status": "deploying", "progress": {"elapsed_seconds": null}}`).Progress; p == nil || p.HasElapsed {
+		t.Errorf("expected a null elapsed_seconds not known; got %+v", p)
 	}
 
 	// a service it cannot read is left out, the others are kept

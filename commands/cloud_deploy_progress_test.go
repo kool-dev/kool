@@ -529,12 +529,12 @@ func TestDeployWaitTimerFollowsThePanel(t *testing.T) {
 	now := deployStart
 	deadline := now.Add(12*time.Minute + 30*time.Second)
 
-	if wait := untilPanelDeadline(deadline, time.Time{}, now); wait != 16*time.Minute+30*time.Second {
+	if wait := untilPanelDeadline(deadline, time.Time{}, now); wait != 17*time.Minute+30*time.Second {
 		t.Errorf("expected to wait until %s past the deadline; got %s", deployDeadlineGrace, wait)
 	}
 
 	// counted on the panel's clock: one an hour behind this one is fine
-	if wait := untilPanelDeadline(deadline, now, now.Add(time.Hour)); wait != 16*time.Minute+30*time.Second {
+	if wait := untilPanelDeadline(deadline, now, now.Add(time.Hour)); wait != 17*time.Minute+30*time.Second {
 		t.Errorf("expected the time left counted on the panel's clock; got %s", wait)
 	}
 
@@ -551,23 +551,35 @@ func TestDeployWaitTimerFollowsThePanel(t *testing.T) {
 		t.Errorf("expected an invalid deadline ignored; got %s", timer.wait)
 	}
 
-	// the panel's clock says 2 minutes passed: 10m30s left + the grace is
+	// the panel's clock says 3 minutes passed: 9m30s left + the grace is
 	// less than the default timeout, which stays
-	timer.follow(deployDeadline, now.Add(2*time.Minute), now)
+	timer.follow(deployDeadline, now.Add(3*time.Minute), now)
 	if timer.wait != 15*time.Minute {
 		t.Errorf("expected the default timeout kept as it is longer; got %s", timer.wait)
 	}
 
 	// a later deadline extends the wait
 	timer.follow("2026-01-15T10:20:00Z", now.Add(2*time.Minute), now.Add(time.Minute))
-	if timer.wait != 22*time.Minute {
+	if timer.wait != 23*time.Minute {
 		t.Errorf("expected a later deadline to extend the wait; got %s", timer.wait)
 	}
 
 	// the same deadline polled later does not move the wait
 	timer.follow("2026-01-15T10:20:00Z", now.Add(7*time.Minute), now.Add(5*time.Minute))
-	if timer.wait != 22*time.Minute {
+	if timer.wait != 23*time.Minute {
 		t.Errorf("expected the same deadline to keep the wait; got %s", timer.wait)
+	}
+
+	// a deadline moved up brings the wait back, down to the default timeout
+	timer.follow(deployDeadline, now.Add(9*time.Minute), now.Add(6*time.Minute))
+	if timer.wait != 9*time.Minute {
+		t.Errorf("expected a moved-up deadline to bring back the default timeout; got %s", timer.wait)
+	}
+
+	// and an absurd deadline extends it by an hour at most
+	timer.follow("2027-01-15T10:00:00Z", now, now)
+	if timer.wait != 15*time.Minute+deployDeadlineMaxExtension {
+		t.Errorf("expected the extension capped; got %s", timer.wait)
 	}
 
 	// an earlier deadline never shortens the default timeout
@@ -605,13 +617,22 @@ func TestDeployWatchTellsThePanelClock(t *testing.T) {
 
 	status := deploying("rollout", "Rolling out", "ok", nil, nil)
 	status.StartedAt = "2026-01-15T09:58:00+00:00"
-	status.Progress.ElapsedSeconds = 222
+	status.Progress.ElapsedSeconds, status.Progress.HasElapsed = 222, true
 	watch.update(&status)
 
-	status.StartedAt = ""
+	// a negative elapsed time counts as none
+	status.Progress.ElapsedSeconds = -50
 	watch.update(&status)
 
-	if len(got) != 2 || !got[0].Equal(time.Date(2026, 1, 15, 10, 1, 42, 0, time.UTC)) || !got[1].IsZero() {
+	// without elapsed_seconds or started_at the panel's clock is unknown
+	status.Progress.HasElapsed = false
+	watch.update(&status)
+
+	status.Progress.HasElapsed, status.StartedAt = true, ""
+	watch.update(&status)
+
+	if len(got) != 4 || !got[0].Equal(time.Date(2026, 1, 15, 10, 1, 42, 0, time.UTC)) ||
+		!got[1].Equal(time.Date(2026, 1, 15, 9, 58, 0, 0, time.UTC)) || !got[2].IsZero() || !got[3].IsZero() {
 		t.Errorf("expected the panel's clock from started_at + elapsed_seconds, zero when unknown; got %v", got)
 	}
 }

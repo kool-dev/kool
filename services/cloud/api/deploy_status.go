@@ -59,6 +59,9 @@ type DeployProgress struct {
 	Pods               map[string]DeployServicePods `json:"pods"`
 	Stall              *DeployStall                 `json:"stall"`
 	DeadlineAt         string                       `json:"deadline_at"`
+
+	// HasElapsed tells whether Kool.dev Cloud sent ElapsedSeconds
+	HasElapsed bool `json:"-"`
 }
 
 // DeployServicePods counts the ready pods of a service being rolled out
