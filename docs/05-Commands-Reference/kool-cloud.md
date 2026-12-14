@@ -35,6 +35,7 @@ kool cloud deploy
 ### SEE ALSO
 
 * [kool](kool)	 - Cloud native environments made easy
+* [kool cloud build](kool_cloud_build)	 - Build and push the images of a deploy, to deploy later with --use-build
 * [kool cloud deploy](kool_cloud_deploy)	 - Deploy a local application to a Kool.dev Cloud environment
 * [kool cloud destroy](kool_cloud_destroy)	 - Destroy an environment deployed to Kool.dev Cloud
 * [kool cloud exec](kool_cloud_exec)	 - Execute a command inside a running service container deployed to Kool.dev Cloud

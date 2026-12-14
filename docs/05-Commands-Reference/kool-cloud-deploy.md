@@ -42,8 +42,10 @@ kool cloud deploy
 ```
       --domain-extra stringArray   List of extra domain aliases
   -h, --help                       help for deploy
+      --no-cache                   Build every image layer again, without importing the build cache (the cache is still saved for the next build)
       --platform string            Platform to build images for, such as linux/arm64, or a comma-separated list for a multi-platform image (default: the cluster's architecture, or linux/amd64 when Kool.dev Cloud does not report it)
       --timeout uint               Timeout in minutes for waiting the deployment to finish (default: 15 minutes, or longer when Kool.dev Cloud reports a later deadline for the deploy)
+      --use-build string           Deploy the images of an earlier 'kool cloud build' (its build id) instead of building them now
       --www-redirect               Redirect www to non-www domain
 ```
 

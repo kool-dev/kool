@@ -27,7 +27,7 @@ func NewDeployer() *Deployer {
 // follows the platform Kool.dev Cloud returns for the cluster; Kool.dev Cloud
 // checks it against the cluster before anything builds. Older versions of
 // Kool.dev Cloud ignore it.
-func (d *Deployer) CreateDeploy(tarballPath string, platform string) (resp *api.DeployCreateResponse, err error) {
+func (d *Deployer) CreateDeploy(tarballPath string, platform string, useBuild string) (resp *api.DeployCreateResponse, err error) {
 	var create = api.NewDeployCreate()
 
 	if err = create.PostFile("deploy", tarballPath, "deploy.tgz"); err != nil {
@@ -43,13 +43,22 @@ func (d *Deployer) CreateDeploy(tarballPath string, platform string) (resp *api.
 		_ = create.PostField("platform", platform)
 	}
 
+	// the images of an earlier kool cloud build: nothing is built
+	if useBuild != "" {
+		_ = create.PostField("use_build", useBuild)
+	}
+
 	resp, err = create.Run()
 
 	return
 }
 
-func (d *Deployer) StartDeploy(created *api.DeployCreateResponse) (started *api.DeployStartResponse, err error) {
+func (d *Deployer) StartDeploy(created *api.DeployCreateResponse, images api.DeployImages) (started *api.DeployStartResponse, err error) {
 	var start = api.NewDeployStart(created)
+
+	if err = start.SetImages(images); err != nil {
+		return
+	}
 
 	started, err = start.Run()
 	return

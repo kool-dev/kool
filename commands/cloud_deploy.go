@@ -32,6 +32,8 @@ type KoolCloudDeployFlags struct {
 	WwwRedirect        bool     // env: KOOL_DEPLOY_WWW_REDIRECT
 	DeployDomainExtras []string // env: KOOL_DEPLOY_DOMAIN_EXTRAS
 	Platform           string   // platform for docker build, e.g. linux/amd64
+	NoCache            bool     // build every layer again
+	UseBuild           string   // id of an earlier kool cloud build whose images to deploy
 	// Cluster            string // env: KOOL_DEPLOY_CLUSTER
 }
 
@@ -44,6 +46,9 @@ type KoolDeploy struct {
 	flags       *KoolCloudDeployFlags
 	env         environment.EnvStorage
 	cloudConfig *cloud.DeployConfig
+
+	// images are the images the deploy runs, once built
+	images api.DeployImages
 }
 
 // NewDeployCommand initializes new kool deploy Cobra command
@@ -88,6 +93,8 @@ builder since Docker 23):
 	cmd.Flags().StringArrayVarP(&deploy.flags.DeployDomainExtras, "domain-extra", "", []string{}, "List of extra domain aliases")
 	cmd.Flags().BoolVarP(&deploy.flags.WwwRedirect, "www-redirect", "", false, "Redirect www to non-www domain")
 	cmd.Flags().UintVarP(&deploy.flags.Timeout, "timeout", "", 0, "Timeout in minutes for waiting the deployment to finish (default: 15 minutes, or longer when Kool.dev Cloud reports a later deadline for the deploy)")
+	cmd.Flags().BoolVarP(&deploy.flags.NoCache, "no-cache", "", false, "Build every image layer again, without importing the build cache (the cache is still saved for the next build)")
+	cmd.Flags().StringVarP(&deploy.flags.UseBuild, "use-build", "", "", "Deploy the images of an earlier 'kool cloud build' (its build id) instead of building them now")
 	cmd.Flags().StringVarP(&deploy.flags.Platform, "platform", "", "", "Platform to build images for, such as linux/arm64, or a comma-separated list for a multi-platform image (default: the cluster's architecture, or linux/amd64 when Kool.dev Cloud does not report it)")
 
 	return
@@ -102,6 +109,7 @@ func NewKoolDeploy(cloud *Cloud) *KoolDeploy {
 		setup.NewDefaultCloudSetupParser(env.Get("PWD")),
 		&KoolCloudDeployFlags{},
 		env,
+		nil,
 		nil,
 	}
 }
@@ -141,7 +149,12 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 	// see platformField), and a config that would fail later is refused now,
 	// with every error and the line it is on (see api.ErrAPI)
 	s := utils.MakeFastLoading("Creating deploy...", "Deploy created.", d.Shell().OutStream())
-	if deployCreated, err = deployer.CreateDeploy(filename, platformField(requestedPlatform)); err != nil {
+	if d.flags.UseBuild != "" && requestedPlatform != "" {
+		err = fmt.Errorf("--platform cannot be used with --use-build: the build already chose the platform")
+		return
+	}
+
+	if deployCreated, err = deployer.CreateDeploy(filename, platformField(requestedPlatform), d.flags.UseBuild); err != nil {
 		s.FinalMSG = ""
 		s.Stop()
 
@@ -175,20 +188,45 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 	}, isVerbose)
 	defer stopPing()
 
-	var reported *api.DeployErrorResponse
-	if err = d.buildImages(deployCreated, platform, func(buildErr error) (reportErr error) {
-		reported, reportErr = deployer.BuildError(deployCreated, buildErr)
-		return
-	}); err != nil {
-		err = buildFailedError(err, reported, deployCreated.LogsUrl)
-		return
+	var (
+		reported *api.DeployErrorResponse
+		images   api.DeployImages
+	)
+
+	if d.flags.UseBuild != "" {
+		// a Kool.dev Cloud that does not know builds ignored use_build and
+		// waits for this deploy's own images: starting it would deploy
+		// images nobody pushed
+		if deployCreated.UsedBuild == nil {
+			err = fmt.Errorf("this Kool.dev Cloud does not support --use-build yet: deploy without it")
+			reported, _ = deployer.BuildError(deployCreated, err)
+			return
+		}
+
+		// the build's images, which Kool.dev Cloud recorded with it
+		d.Shell().Info("Deploying the images of build ", d.flags.UseBuild, ": nothing to build.")
+
+		images = api.DeployImages{}
+		d.resolveNamedImages(images)
+		d.images = images
+	} else {
+		if images, err = d.buildImages(cloud.TargetFromDeploy(deployCreated), platform, func(buildErr error) (reportErr error) {
+			reported, reportErr = deployer.BuildError(deployCreated, buildErr)
+			return
+		}); err != nil {
+			err = buildFailedError(err, reported, deployCreated.LogsUrl)
+			return
+		}
+
+		d.resolveNamedImages(images)
+		d.images = images
 	}
 
 	// ends ping
 	stopPing()
 
 	s = utils.MakeFastLoading("Start deploying...", "Deploy started.", d.Shell().OutStream())
-	if _, err = deployer.StartDeploy(deployCreated); err != nil {
+	if _, err = deployer.StartDeploy(deployCreated, images); err != nil {
 		return
 	}
 	s.Stop()
@@ -347,6 +385,8 @@ func (d *KoolDeploy) waitDeploy(deployCreated *api.DeployCreateResponse, finishe
 				Environment: deployCreated.Deploy.Environment.Name,
 				URL:         deployCreated.Deploy.Url,
 				LogsURL:     deployCreated.LogsUrl,
+				Images:      d.images,
+				BuildID:     d.flags.UseBuild,
 			})
 		}
 
@@ -370,6 +410,10 @@ type deployResultJSON struct {
 	Environment string `json:"environment"`
 	URL         string `json:"url"`
 	LogsURL     string `json:"logs_url,omitempty"`
+	// Images the deploy runs, by service: what kool built, or the build it
+	// reused (build_id), with their digests
+	Images  api.DeployImages `json:"images,omitempty"`
+	BuildID string           `json:"build_id,omitempty"`
 }
 
 // deployInterruptedError tells that the CLI stopped waiting for a deploy that

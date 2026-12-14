@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPlatformArch(t *testing.T) {
@@ -167,14 +168,12 @@ func TestBuildingAndUnpinnedServices(t *testing.T) {
 func TestBuildImagesUsesTheResolvedPlatform(t *testing.T) {
 	var build interface{} = "."
 
-	defer func(original func(string, *cloud.DeployConfigService, *api.DeployCreateResponse, string) error) {
-		buildPushImage = original
-	}(buildPushImage)
+	defer stubBuilder(t)()
 
 	built := map[string]string{}
-	buildPushImage = func(service string, _ *cloud.DeployConfigService, _ *api.DeployCreateResponse, platform string) error {
-		built[service] = platform
-		return nil
+	buildPushImage = func(service string, _ *cloud.DeployConfigService, _ cloud.BuildTarget, opts cloud.BuildOptions) (api.DeployImage, error) {
+		built[service] = opts.Platform
+		return api.DeployImage{Ref: "r/" + service, Source: api.ImageSourceBuilt}, nil
 	}
 
 	d := deployWithServices(map[string]*cloud.DeployConfigService{
@@ -183,8 +182,13 @@ func TestBuildImagesUsesTheResolvedPlatform(t *testing.T) {
 	})
 
 	reported := false
-	if err := d.buildImages(&api.DeployCreateResponse{}, "linux/arm64", func(error) error { reported = true; return nil }); err != nil {
+	images, err := d.buildImages(cloud.BuildTarget{}, "linux/arm64", func(error) error { reported = true; return nil })
+	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if !reflect.DeepEqual(images, api.DeployImages{"app": {Ref: "r/app", Source: api.ImageSourceBuilt}}) {
+		t.Errorf("expected the built image recorded, got %v", images)
 	}
 
 	if !reflect.DeepEqual(built, map[string]string{"app": "linux/arm64"}) {
@@ -199,19 +203,17 @@ func TestBuildImagesUsesTheResolvedPlatform(t *testing.T) {
 func TestBuildImagesReportsAFailedBuild(t *testing.T) {
 	var build interface{} = "."
 
-	defer func(original func(string, *cloud.DeployConfigService, *api.DeployCreateResponse, string) error) {
-		buildPushImage = original
-	}(buildPushImage)
+	defer stubBuilder(t)()
 
 	buildErr := errors.New("exec format error")
-	buildPushImage = func(string, *cloud.DeployConfigService, *api.DeployCreateResponse, string) error {
-		return buildErr
+	buildPushImage = func(string, *cloud.DeployConfigService, cloud.BuildTarget, cloud.BuildOptions) (api.DeployImage, error) {
+		return api.DeployImage{}, buildErr
 	}
 
 	d := deployWithServices(map[string]*cloud.DeployConfigService{"app": {Build: &build}})
 
 	var reported error
-	err := d.buildImages(&api.DeployCreateResponse{}, "linux/amd64", func(e error) error { reported = e; return nil })
+	_, err := d.buildImages(cloud.BuildTarget{}, "linux/amd64", func(e error) error { reported = e; return nil })
 
 	if !errors.Is(err, buildErr) || !errors.Is(reported, buildErr) {
 		t.Errorf("expected the build error returned and reported to the deploy, got %v / %v", err, reported)
@@ -316,7 +318,7 @@ func TestBuildPlatformTipsOnlyForOlderPanels(t *testing.T) {
 // deployAgainstPlatformPanel runs kool cloud deploy with --platform against
 // a fake Kool.dev Cloud whose cluster is created, telling what deploy/create
 // was sent and what the images were built for
-func deployAgainstPlatformPanel(t *testing.T, platformFlag string, created string) (sentFields map[string]string, built map[string]string, fakeShell *shell.FakeShell, err error) {
+func deployAgainstPlatformPanel(t *testing.T, platformFlag string, created string, configure ...func(*KoolDeploy)) (sentFields map[string]string, built map[string]string, fakeShell *shell.FakeShell, err error) {
 	t.Helper()
 
 	sentFields, built = map[string]string{}, map[string]string{}
@@ -334,7 +336,19 @@ func deployAgainstPlatformPanel(t *testing.T, platformFlag string, created strin
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(created))
 		case "/deploy/start":
+			if parseErr := r.ParseForm(); parseErr == nil {
+				for field, values := range r.PostForm {
+					sentFields["start."+field] = values[0]
+				}
+			}
 			_, _ = w.Write([]byte(`{"id":42,"status":"deploying"}`))
+		case "/deploy/error":
+			if parseErr := r.ParseForm(); parseErr == nil {
+				for field, values := range r.PostForm {
+					sentFields["error."+field] = values[0]
+				}
+			}
+			_, _ = w.Write([]byte(`{"id":42,"status":"failed"}`))
 		case "/deploy/42/status":
 			_, _ = w.Write([]byte(`{"id":42,"status":"success"}`))
 		default:
@@ -348,13 +362,11 @@ func deployAgainstPlatformPanel(t *testing.T, platformFlag string, created strin
 	defer api.SetBaseURL("https://kool.dev/api")
 	t.Setenv("KOOL_API_TOKEN", "fake-token")
 
-	defer func(original func(string, *cloud.DeployConfigService, *api.DeployCreateResponse, string) error) {
-		buildPushImage = original
-	}(buildPushImage)
+	defer stubBuilder(t)()
 
-	buildPushImage = func(service string, _ *cloud.DeployConfigService, _ *api.DeployCreateResponse, platform string) error {
-		built[service] = platform
-		return nil
+	buildPushImage = func(service string, _ *cloud.DeployConfigService, target cloud.BuildTarget, opts cloud.BuildOptions) (api.DeployImage, error) {
+		built[service] = opts.Platform
+		return api.DeployImage{Ref: target.ImageRef(service), Digest: "sha256:" + strings.Repeat("a", 64), Source: api.ImageSourceBuilt, Platform: opts.Platform, Cache: opts.Builder.Cache()}, nil
 	}
 
 	tmpDir := t.TempDir()
@@ -366,6 +378,9 @@ func deployAgainstPlatformPanel(t *testing.T, platformFlag string, created strin
 	d := fakeKoolDeploy(tmpDir)
 	d.env.Set("PWD", tmpDir)
 	d.flags.Platform = platformFlag
+	for _, c := range configure {
+		c(d)
+	}
 	fakeShell = d.shell.(*shell.FakeShell)
 	fakeShell.MockOutStream = io.Discard
 
@@ -408,5 +423,24 @@ func TestDeployPlatformAgainstPanel(t *testing.T) {
 				t.Errorf("unexpected warning: %v", fakeShell.WarningOutput)
 			}
 		})
+	}
+}
+
+// stubBuilder makes the build use a fixed builder and no real docker; the
+// returned func restores the originals
+func stubBuilder(t *testing.T) func() {
+	t.Helper()
+
+	originalBuild, originalDetect, originalResolve := buildPushImage, detectBuilder, resolveImageDigest
+
+	detectBuilder = func() cloud.BuilderInfo {
+		return cloud.BuilderInfo{Buildx: true, Driver: "docker", ContainerdStore: true}
+	}
+	resolveImageDigest = func(string, time.Duration) (string, error) {
+		return "", errors.New("no registry in tests")
+	}
+
+	return func() {
+		buildPushImage, detectBuilder, resolveImageDigest = originalBuild, originalDetect, originalResolve
 	}
 }

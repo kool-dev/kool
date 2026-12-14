@@ -35,6 +35,20 @@ type DeployCreateResponse struct {
 
 	LogsUrl string `json:"logs_url"`
 
+	// CacheFrom names, by service, the image the environment runs now: a
+	// build imports its layer cache from it. Empty from a Kool.dev Cloud
+	// that does not send it, or for a first deploy.
+	CacheFrom map[string]string `json:"cache_from"`
+
+	// UsedBuild is the build a --use-build deploy runs, as Kool.dev Cloud
+	// accepted it; nil from a Kool.dev Cloud that does not know builds,
+	// which then expects this deploy's own images to be pushed.
+	UsedBuild *struct {
+		ID       int    `json:"id"`
+		ImageTag string `json:"image_tag"`
+		Platform string `json:"platform"`
+	} `json:"build"`
+
 	// Warnings of the kool.cloud.yml validation: it deploys, but most
 	// likely not as meant. nil from a Kool.dev Cloud that does not validate
 	// it (it sends none at all), an empty list from one that does and found

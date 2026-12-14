@@ -37,6 +37,7 @@ func AddKoolCloud(root *cobra.Command) {
 	)
 
 	cloudCmd.AddCommand(NewDeployCommand(NewKoolDeploy(cloud)))
+	cloudCmd.AddCommand(NewCloudBuildCommand(NewKoolDeploy(cloud)))
 	cloudCmd.AddCommand(NewDeployExecCommand(NewKoolDeployExec()))
 	cloudCmd.AddCommand(NewDeployDestroyCommand(NewKoolDeployDestroy()))
 	cloudCmd.AddCommand(NewDeployLogsCommand(NewKoolDeployLogs()))
