@@ -286,7 +286,7 @@ func (d *KoolDeploy) pingWhileBuilding(interval time.Duration, ping func() error
 			select {
 			case <-done:
 				if isVerbose {
-					d.Shell().Println(" - ending deploy ping routine")
+					progress(d.Shell(), " - ending deploy ping routine")
 				}
 				return
 			case <-timer.C:
@@ -300,7 +300,7 @@ func (d *KoolDeploy) pingWhileBuilding(interval time.Duration, ping func() error
 			}
 
 			if isVerbose {
-				d.Shell().Println(" - going to ping API while local build runs")
+				progress(d.Shell(), " - going to ping API while local build runs")
 			}
 
 			if pingErr := ping(); pingErr != nil {
@@ -340,6 +340,16 @@ func (d *KoolDeploy) waitDeploy(deployCreated *api.DeployCreateResponse, finishe
 		d.Shell().Success("Access your environment at: ", deployCreated.Deploy.Url)
 		d.Shell().Success("")
 
+		if d.Shell().IsJSONOutput() {
+			err = printJSONResult(d.Shell(), deployResultJSON{
+				Status:      "success",
+				DeployID:    deployCreated.Deploy.ID,
+				Environment: deployCreated.Deploy.Environment.Name,
+				URL:         deployCreated.Deploy.Url,
+				LogsURL:     deployCreated.LogsUrl,
+			})
+		}
+
 	case <-timeout:
 		stopLoading(false)
 		err = deployWaitTimeoutError(deployCreated)
@@ -350,6 +360,16 @@ func (d *KoolDeploy) waitDeploy(deployCreated *api.DeployCreateResponse, finishe
 	}
 
 	return
+}
+
+// deployResultJSON is what a successful deploy prints on stdout with
+// --output json
+type deployResultJSON struct {
+	Status      string `json:"status"`
+	DeployID    int    `json:"deploy_id"`
+	Environment string `json:"environment"`
+	URL         string `json:"url"`
+	LogsURL     string `json:"logs_url,omitempty"`
 }
 
 // deployInterruptedError tells that the CLI stopped waiting for a deploy that
@@ -726,9 +746,9 @@ func (d *KoolDeploy) createReleaseFile() (filename string, err error) {
 	// we need to include the .env files as well
 	allFiles = append(allFiles, d.cloudConfig.GetEnvFiles()...)
 
-	d.shell.Println("Compressing files:")
+	progress(d.shell, "Compressing files:")
 	for _, file := range allFiles {
-		d.shell.Println("  -", file)
+		progress(d.shell, "  -", file)
 	}
 
 	tarball.SourceDir(d.env.Get("PWD"))
@@ -736,7 +756,7 @@ func (d *KoolDeploy) createReleaseFile() (filename string, err error) {
 	filename, err = tarball.CompressFiles(allFiles)
 
 	if err == nil {
-		d.shell.Println("Files compression done.")
+		progress(d.shell, "Files compression done.")
 	}
 
 	return

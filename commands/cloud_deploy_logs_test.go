@@ -99,7 +99,8 @@ func TestKoolDeployLogsExecute(t *testing.T) {
 	l := fakeKoolDeployLogs()
 	args := []string{"foo"}
 
-	l.env.Set("KOOL_API_URL", "api-url")
+	restoreAPIBaseURL(t)
+	l.env.Set("KOOL_API_URL", "http://127.0.0.1:1/api")
 
 	if err := l.Execute(args); !strings.Contains(err.Error(), "missing deploy domain") {
 		t.Error("should get error on missing domain")

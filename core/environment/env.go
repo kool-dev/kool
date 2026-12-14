@@ -5,11 +5,18 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 )
 
 var envFiles = []string{".env.local", ".env"}
 var loadedEnvKeys = make(map[string][]string)
+
+// EnvFileKeysVar lists, for kool processes started from this one (a kool.yml
+// script running kool), the variables kool loaded from .env files: they are
+// in the child's process environment, but still came from a project file
+const EnvFileKeysVar = "KOOL_ENV_FILE_KEYS"
 
 // InitEnvironmentVariables handles the reading of .env files and
 // setting up important environment variables necessary for kool
@@ -46,16 +53,27 @@ func InitEnvironmentVariables(envStorage EnvStorage) {
 			continue
 		}
 
-		before := envKeySet(envStorage.All())
+		before := envValues(envStorage.All())
 		err = envStorage.Load(envFile)
 		if err != nil {
 			log.Fatal("Failure loading environment file ", envFile, " error: '", err, "'")
 		}
+		restoreOverwritten(envStorage, before)
 		for key := range envKeySet(envStorage.All()) {
-			if !before[key] {
+			if _, existed := before[key]; !existed {
 				loadedEnvKeys[envDirectory] = append(loadedEnvKeys[envDirectory], key)
 			}
 		}
+	}
+
+	if keys := loadedEnvKeys[envDirectory]; len(keys) > 0 {
+		inherited := envStorage.Get(EnvFileKeysVar)
+		for _, key := range keys {
+			if !slices.Contains(strings.Split(inherited, ","), key) {
+				inherited = strings.TrimPrefix(inherited+","+key, ",")
+			}
+		}
+		envStorage.Set(EnvFileKeysVar, inherited)
 	}
 
 	config := loadKoolConfig(workDir)
@@ -83,6 +101,73 @@ func InitEnvironmentVariables(envStorage EnvStorage) {
 	}
 
 	initAsuser(envStorage)
+}
+
+// FromEnvFile tells whether key's value came from a .env or .env.local file
+// (of any directory kool loaded, or of the kool process that started this
+// one) instead of the environment of the shell that runs kool. Variables
+// that send kool's requests elsewhere are only trusted from the latter: a
+// repository's committed .env must not redirect them.
+func FromEnvFile(key string) bool {
+	for _, keys := range loadedEnvKeys {
+		if containsEnvKey(keys, key, envKeysFoldCase) {
+			return true
+		}
+	}
+
+	return containsEnvKey(strings.Split(os.Getenv(EnvFileKeysVar), ","), key, envKeysFoldCase)
+}
+
+// envKeysFoldCase is whether variable names ignore case, as on Windows,
+// where a .env's kool_api_url is the shell's KOOL_API_URL
+var envKeysFoldCase = runtime.GOOS == "windows"
+
+func containsEnvKey(keys []string, key string, foldCase bool) bool {
+	for _, k := range keys {
+		if k == key || (foldCase && strings.EqualFold(k, key)) {
+			return true
+		}
+	}
+	return false
+}
+
+// restoreOverwritten puts back the variables a .env file changed. Loading
+// a .env never overrides a variable already set, but the check is by exact
+// name: on Windows, kool_api_url in a .env replaces the shell's
+// KOOL_API_URL. The shell's value wins there too.
+func restoreOverwritten(envStorage EnvStorage, before map[string]string) {
+	after := envValues(envStorage.All())
+	for key, value := range before {
+		if now, ok := after[key]; ok {
+			if now != value {
+				envStorage.Set(key, value)
+			}
+			continue
+		}
+
+		// the name is listed in the .env's case now: it is the same
+		// variable where names ignore case
+		if !envKeysFoldCase {
+			continue
+		}
+		for other, now := range after {
+			if strings.EqualFold(other, key) && now != value {
+				envStorage.Set(key, value)
+				break
+			}
+		}
+	}
+}
+
+func envValues(entries []string) map[string]string {
+	values := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		// Windows lists per-drive entries such as "=C:=C:\\": no name
+		if key, value, _ := strings.Cut(entry, "="); key != "" {
+			values[key] = value
+		}
+	}
+	return values
 }
 
 // LoadedEnvKeys returns variables introduced from a directory's environment files.

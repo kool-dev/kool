@@ -24,12 +24,20 @@ type KoolPreset struct {
 type KoolAnswersFlags struct {
 	Answers       []string
 	NoInteraction bool
+	// Yes takes each question's default instead of asking
+	Yes bool
 }
 
 // AddAnswersFlags registers the flags for answering preset questions
 func AddAnswersFlags(cmd *cobra.Command, flags *KoolAnswersFlags) {
 	cmd.Flags().StringArrayVarP(&flags.Answers, "answer", "a", []string{}, "Answer to a preset question as REF=value (repeatable; comma separate multiple choices)")
 	cmd.Flags().BoolVarP(&flags.NoInteraction, "no-interaction", "n", false, "Fail on any preset question without an answer instead of prompting")
+	cmd.Flags().BoolVarP(&flags.Yes, "yes", "y", false, "Don't ask: take each question's default answer (a question without a default still needs --answer)")
+}
+
+// useDefaults tells whether questions take their default instead of asking
+func (f *KoolAnswersFlags) useDefaults() bool {
+	return f != nil && f.Yes
 }
 
 // parse parses the provided answers flags
@@ -69,8 +77,8 @@ func (p *KoolPreset) Execute(args []string) (err error) {
 	if err != nil {
 		return
 	}
-	if len(args) == 0 && noInteraction {
-		return fmt.Errorf("please specify a preset in non-interactive mode")
+	if len(args) == 0 && (noInteraction || p.Flags.useDefaults()) {
+		return fmt.Errorf("please specify a preset in non-interactive mode: kool preset <preset>")
 	}
 
 	if preset, err = p.getPreset(args); err != nil {
@@ -84,6 +92,7 @@ func (p *KoolPreset) Execute(args []string) (err error) {
 
 	p.Shell().Println("Preset", preset, "is initializing!")
 
+	p.presetsParser.SetUseDefaults(p.Flags.useDefaults())
 	p.presetsParser.PrepareExecutor(p.Shell(), answers, noInteraction)
 
 	if err = p.presetsParser.Install(preset); err != nil {
@@ -106,7 +115,9 @@ an interactive wizard will present the available options.
 Questions asked by the preset can be answered beforehand with --answer REF=value,
 where REF is the question ref (or the question text when it has no ref). Options
 can be given by value or label, and multiple choices are comma separated. Without
-a terminal, or with --no-interaction, a question without an answer fails.`,
+a terminal, or with --yes, a question without an answer takes its default
+(and fails if it has none, naming the --answer to pass). With --no-interaction
+alone, every question needs an answer.`,
 		Args:                  cobra.MaximumNArgs(1),
 		RunE:                  DefaultCommandRunFunction(preset),
 		DisableFlagsInUseLine: true,
@@ -124,7 +135,7 @@ func (p *KoolPreset) getPreset(args []string) (pickedPreset string, err error) {
 	}
 
 	if !p.Shell().IsTerminal() {
-		err = fmt.Errorf("please specify a preset as argument (non-TTY env)")
+		err = fmt.Errorf("please specify a preset as argument (non-TTY env): kool preset <preset>, or kool create <preset> <directory>")
 		return
 	}
 

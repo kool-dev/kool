@@ -25,6 +25,7 @@ kool
 
 ### SEE ALSO
 
+* [kool agents](kool-agents)	 - Set up coding agents (Claude Code, Cursor, Codex, Copilot) to use Kool
 * [kool cloud](kool-cloud)	 - Interact with Kool.dev Cloud and manage your deployments.
 * [kool create](kool-create)	 - Create a new project using a preset
 * [kool docker](kool-docker)	 - Create a new container (a powered up 'docker run')

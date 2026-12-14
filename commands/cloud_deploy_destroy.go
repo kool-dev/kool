@@ -44,8 +44,8 @@ func (d *KoolDeployDestroy) Execute(args []string) (err error) {
 		resp   *api.DeployDestroyResponse
 	)
 
-	if url := d.env.Get("KOOL_API_URL"); url != "" {
-		api.SetBaseURL(url)
+	if err = applyCloudAPIURL(d.env, d.Shell(), false); err != nil {
+		return
 	}
 
 	if domain = d.env.Get("KOOL_DEPLOY_DOMAIN"); domain == "" {
@@ -61,5 +61,21 @@ func (d *KoolDeployDestroy) Execute(args []string) (err error) {
 
 	d.Shell().Success(fmt.Sprintf("Environment (ID: %d) scheduled for deleting.", resp.Environment.ID))
 
+	if d.Shell().IsJSONOutput() {
+		err = printJSONResult(d.Shell(), destroyResultJSON{
+			Status:        "scheduled",
+			Domain:        domain,
+			EnvironmentID: resp.Environment.ID,
+		})
+	}
+
 	return
+}
+
+// destroyResultJSON is what kool cloud destroy prints on stdout with
+// --output json
+type destroyResultJSON struct {
+	Status        string `json:"status"`
+	Domain        string `json:"domain"`
+	EnvironmentID int    `json:"environment_id"`
 }

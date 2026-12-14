@@ -66,3 +66,75 @@ func TestJSONErrorCarriesErrorFlags(t *testing.T) {
 		t.Errorf("unexpected error object: %v", payload)
 	}
 }
+
+// apiLikeError carries fields of its own, as an API error does
+type apiLikeError struct{ code string }
+
+func (e *apiLikeError) Error() string { return "426 - too old" }
+
+func (e *apiLikeError) ErrorFields() map[string]any {
+	return map[string]any{"code": e.code, "min_version": "3.11.0", "hint": "", "http_status": 426}
+}
+
+func TestJSONErrorCarriesFieldsOfAnyErrorFielder(t *testing.T) {
+	t.Setenv("KOOL_OUTPUT", "json")
+	s := NewShell()
+	var output bytes.Buffer
+	s.SetErrStream(&output)
+
+	// an outer FieldsError wins over the wrapped error's own fields
+	s.Error(FieldsError{
+		Err:    fmt.Errorf("calling the API: %w", &apiLikeError{code: "cli-too-old"}),
+		Fields: map[string]string{"logs_url": "https://example.test/logs", "code": "outer"},
+	})
+
+	var payload map[string]interface{}
+	if err := json.Unmarshal(output.Bytes(), &payload); err != nil {
+		t.Fatalf("invalid diagnostic %q: %v", output.String(), err)
+	}
+
+	if payload["code"] != "outer" || payload["min_version"] != "3.11.0" || payload["logs_url"] != "https://example.test/logs" ||
+		payload["http_status"] != float64(426) {
+		t.Errorf("unexpected error object: %v", payload)
+	}
+	if _, has := payload["hint"]; has {
+		t.Errorf("empty fields must be left out: %v", payload)
+	}
+}
+
+func TestJSONErrorHTTPStatusIsANumber(t *testing.T) {
+	t.Setenv("KOOL_OUTPUT", "json")
+	s := NewShell()
+	var output bytes.Buffer
+	s.SetErrStream(&output)
+
+	s.Error(fmt.Errorf("calling the API: %w", &apiLikeError{code: "cli-too-old"}))
+
+	if !bytes.Contains(output.Bytes(), []byte(`"http_status":426`)) {
+		t.Errorf("expected http_status as a JSON number, got %s", output.String())
+	}
+}
+
+func TestJSONErrorFieldsFollowErrorsJoin(t *testing.T) {
+	t.Setenv("KOOL_OUTPUT", "json")
+	s := NewShell()
+	var output bytes.Buffer
+	s.SetErrStream(&output)
+
+	joined := errors.Join(
+		errors.New("first failure"),
+		fmt.Errorf("second: %w", &apiLikeError{code: "cli-too-old"}),
+		FieldsError{Err: errors.New("third"), Fields: map[string]string{"code": "later", "logs_url": "https://example.test/logs"}},
+	)
+	s.Error(fmt.Errorf("deploy: %w", joined))
+
+	var payload map[string]interface{}
+	if err := json.Unmarshal(output.Bytes(), &payload); err != nil {
+		t.Fatalf("invalid diagnostic %q: %v", output.String(), err)
+	}
+
+	// the first joined error with a code wins; fields only a later one has are kept
+	if payload["code"] != "cli-too-old" || payload["min_version"] != "3.11.0" || payload["logs_url"] != "https://example.test/logs" {
+		t.Errorf("expected the fields of every joined error, got %v", payload)
+	}
+}

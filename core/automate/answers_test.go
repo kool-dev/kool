@@ -182,12 +182,17 @@ func TestProvidedAPIInvalidOption(t *testing.T) {
 }
 
 func TestMissingAnswerNonInteractive(t *testing.T) {
-	for name, setup := range map[string]func(e *Executor){
-		"no terminal":    func(e *Executor) { e.SetAnswers(nil, false) },
-		"no interaction": func(e *Executor) { e.sh = &shell.FakeShell{MockIsTerminal: true}; e.SetAnswers(Answers{}, true) },
+	// without a terminal, LANGUAGE takes the default the API gives it, and
+	// DEPENDENCIES, which has none, fails; --no-interaction takes no default
+	for name, tc := range map[string]struct {
+		setup      func(e *Executor)
+		missingAPI string
+	}{
+		"no terminal":    {func(e *Executor) { e.SetAnswers(nil, false) }, "DEPENDENCIES"},
+		"no interaction": {func(e *Executor) { e.sh = &shell.FakeShell{MockIsTerminal: true}; e.SetAnswers(Answers{}, true) }, "LANGUAGE"},
 	} {
 		e, prompter, input := newAnswersExecutor(t, false)
-		setup(e)
+		tc.setup(e)
 
 		err := e.inputValue(&Action{Input: "Name", Ref: "NAME"})
 		if err == nil || !strings.Contains(err.Error(), `no answer provided for "NAME"`) {
@@ -200,8 +205,8 @@ func TestMissingAnswerNonInteractive(t *testing.T) {
 		}
 
 		err = e.api(apiAction(metadataServer(t)))
-		if err == nil || !strings.Contains(err.Error(), `no answer provided for "LANGUAGE"`) {
-			t.Errorf("%s: expected missing answer error, got: %v", name, err)
+		if err == nil || !strings.Contains(err.Error(), `no answer provided for "`+tc.missingAPI+`"`) {
+			t.Errorf("%s: expected missing answer error for %s, got: %v", name, tc.missingAPI, err)
 		}
 
 		if prompter.CalledAsk || input.called {
@@ -289,5 +294,76 @@ func TestPromptExportsAndValidatesCachedVersion(t *testing.T) {
 	e.promptState["JAVA_VERSION"] = "7"
 	if err := e.prompt(action); err == nil {
 		t.Fatal("unsupported cached JDK accepted")
+	}
+}
+
+func TestDefaultsWithoutTerminal(t *testing.T) {
+	for name, tc := range map[string]struct {
+		terminal, yes bool
+	}{
+		"no terminal":     {false, false},
+		"--yes, terminal": {true, true},
+		"--yes, no tty":   {false, true},
+	} {
+		e, prompter, input := newAnswersExecutor(t, tc.terminal)
+		e.SetAnswers(nil, false)
+		e.SetUseDefaults(tc.yes)
+		t.Setenv("DB", "")
+
+		if err := e.inputValue(&Action{Input: "Name", Ref: "NAME", Default: "app"}); err != nil {
+			t.Fatalf("%s: unexpected error: %v", name, err)
+		}
+		if os.Getenv("NAME") != "app" {
+			t.Errorf("%s: expected the input default, got %q", name, os.Getenv("NAME"))
+		}
+
+		if err := e.prompt(&Action{Prompt: "Which database?", Ref: "DB", Default: "None", Options: []*ActionSet{{Name: "PostgreSQL 16"}, {Name: "None"}}}); err != nil {
+			t.Fatalf("%s: unexpected error: %v", name, err)
+		}
+		if os.Getenv("DB") != "None" {
+			t.Errorf("%s: expected the prompt default, got %q", name, os.Getenv("DB"))
+		}
+
+		if err := e.api(&Action{API: metadataServer(t), Prompts: []*APIField{{Path: "language", Prompt: "Which language?", Ref: "LANGUAGE"}}}); err != nil {
+			t.Fatalf("%s: unexpected error: %v", name, err)
+		}
+		if os.Getenv("LANGUAGE") == "" {
+			t.Errorf("%s: expected the API field's default", name)
+		}
+
+		// a question without a default still needs an answer
+		if err := e.inputValue(&Action{Input: "Group", Ref: "GROUP"}); err == nil || !strings.Contains(err.Error(), `--answer 'GROUP=<value>'`) {
+			t.Errorf("%s: expected the missing answer error, got %v", name, err)
+		}
+		// a default that is not one of the options is no default
+		if err := e.prompt(&Action{Prompt: "Which cache?", Default: "Memcached", Options: []*ActionSet{{Name: "Redis"}}}); err == nil {
+			t.Errorf("%s: expected the missing answer error for an unknown default", name)
+		}
+
+		if prompter.CalledAsk || input.called {
+			t.Errorf("%s: should not prompt", name)
+		}
+	}
+}
+
+func TestNoInteractionTakesNoDefaults(t *testing.T) {
+	e, _, _ := newAnswersExecutor(t, false)
+	e.SetAnswers(Answers{}, true)
+
+	if err := e.inputValue(&Action{Input: "Name", Ref: "NAME", Default: "app"}); err == nil {
+		t.Error("--no-interaction must require every answer, even one with a default")
+	}
+}
+
+func TestTerminalStillPromptsWithDefaults(t *testing.T) {
+	e, prompter, _ := newAnswersExecutor(t, true)
+	prompter.MockAnswer["Which database?"] = "PostgreSQL 16"
+	t.Setenv("DB", "")
+
+	if err := e.prompt(&Action{Prompt: "Which database?", Ref: "DB", Default: "None", Options: []*ActionSet{{Name: "PostgreSQL 16"}, {Name: "None"}}}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !prompter.CalledAsk || os.Getenv("DB") != "PostgreSQL 16" {
+		t.Error("in a terminal without --yes the question must still be asked")
 	}
 }

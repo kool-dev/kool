@@ -21,6 +21,10 @@ type KoolCreate struct {
 	env    environment.EnvStorage
 
 	Flags *KoolAnswersFlags
+
+	// NoAgentsMD skips writing the Kool rules for coding agents
+	NoAgentsMD bool
+	agentRules agentRulesWriter
 }
 
 func AddKoolCreate(root *cobra.Command) {
@@ -38,6 +42,8 @@ func NewKoolCreate() *KoolCreate {
 		presets.NewParser(),
 		environment.NewEnvStorage(),
 		&KoolAnswersFlags{},
+		false,
+		writeEmbeddedAgentRules,
 	}
 }
 
@@ -60,8 +66,8 @@ func (c *KoolCreate) Execute(args []string) (err error) {
 		err = fmt.Errorf("bad number of arguments - either specify both preset and directory or none")
 		return
 	} else {
-		if noInteraction {
-			return fmt.Errorf("please specify both preset and directory in non-interactive mode")
+		if noInteraction || c.Flags.useDefaults() || !c.Shell().IsTerminal() {
+			return fmt.Errorf("please specify both preset and directory in non-interactive mode: kool create <preset> <directory>")
 		}
 		if preset, err = NewKoolPreset().getPreset(args); err != nil {
 			return
@@ -107,6 +113,7 @@ func (c *KoolCreate) Execute(args []string) (err error) {
 
 	c.Shell().Println("Creating new", preset, "project...")
 
+	c.parser.SetUseDefaults(c.Flags.useDefaults())
 	c.parser.PrepareExecutor(c.Shell(), answers, noInteraction)
 
 	if err = c.parser.Create(preset); err != nil {
@@ -128,6 +135,10 @@ func (c *KoolCreate) Execute(args []string) (err error) {
 
 	if err = c.parser.Install(preset); err != nil {
 		return
+	}
+
+	if !c.NoAgentsMD {
+		writeProjectAgentRules(c.Shell(), projectDir, c.agentRules)
 	}
 
 	c.Shell().Success("Preset ", preset, " created successfully!")
@@ -170,7 +181,15 @@ func NewCreateCommand(create *KoolCreate) (createCmd *cobra.Command) {
 Questions asked by the preset can be answered beforehand with --answer REF=value,
 where REF is the question ref (or the question text when it has no ref). Options
 can be given by value or label, and multiple choices are comma separated. Without
-a terminal, or with --no-interaction, a question without an answer fails.`,
+a terminal, or with --yes, a question without an answer takes its default (and
+fails if it has none, naming the --answer to pass). With --no-interaction alone,
+every question needs an answer.
+
+The new project gets the Kool rules for coding agents: a section between
+kool:begin and kool:end markers in AGENTS.md, which Claude Code, Codex, Cursor
+and GitHub Copilot read, and an @AGENTS.md import in a CLAUDE.md the preset
+wrote (Claude Code reads AGENTS.md only when there is no CLAUDE.md). Nothing
+outside the marked sections changes. Skip them with --no-agents-md.`,
 		Args: cobra.MaximumNArgs(2),
 		RunE: DefaultCommandRunFunction(create),
 
@@ -178,6 +197,7 @@ a terminal, or with --no-interaction, a question without an answer fails.`,
 	}
 
 	AddAnswersFlags(createCmd, create.Flags)
+	addNoAgentsMDFlag(createCmd, &create.NoAgentsMD)
 
 	return
 }

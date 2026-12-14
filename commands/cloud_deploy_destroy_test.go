@@ -29,7 +29,8 @@ func TestDeployDestroyExec(t *testing.T) {
 	}
 
 	destroy.env.Set("KOOL_API_TOKEN", "fake token")
-	destroy.env.Set("KOOL_API_URL", "fake-url")
+	restoreAPIBaseURL(t)
+	destroy.env.Set("KOOL_API_URL", "http://127.0.0.1:1/api")
 
 	args := []string{}
 
@@ -61,5 +62,31 @@ func TestDeployDestroyExec(t *testing.T) {
 
 	if !strings.Contains(destroy.shell.(*shell.FakeShell).SuccessOutput[0].(string), "ID: 100") {
 		t.Errorf("did not get success message")
+	}
+}
+
+func TestDeployDestroyJSON(t *testing.T) {
+	destroy := &KoolDeployDestroy{
+		*(newDefaultKoolService().Fake()),
+		environment.NewFakeEnvStorage(),
+		*api.NewDeployDestroy(),
+	}
+	destroy.env.Set("KOOL_DEPLOY_DOMAIN", "domain.com")
+	destroy.shell.(*shell.FakeShell).MockIsJSONOutput = true
+
+	destroy.apiDestroy.Endpoint.(*api.DefaultEndpoint).Fake()
+	destroy.apiDestroy.Endpoint.(*api.DefaultEndpoint).MockResp(&api.DeployDestroyResponse{
+		Environment: struct {
+			ID int `json:"id"`
+		}{ID: 100},
+	})
+
+	if err := destroy.Execute(nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	lines := destroy.shell.(*shell.FakeShell).OutLines
+	if len(lines) != 1 || lines[0] != `{"status":"scheduled","domain":"domain.com","environment_id":100}` {
+		t.Errorf("expected one JSON result line on stdout, got %q", lines)
 	}
 }

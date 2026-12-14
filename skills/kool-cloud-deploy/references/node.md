@@ -50,6 +50,7 @@ CMD ["node", "dist/main.js"]
 # .dockerignore
 .git
 .env*
+kool.deploy.env
 node_modules
 dist
 coverage

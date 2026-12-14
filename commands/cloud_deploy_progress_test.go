@@ -765,6 +765,24 @@ func TestDeployWatchBlockInOneStream(t *testing.T) {
 	}
 }
 
+// with --output json status lines are diagnostics: stdout keeps the JSON
+// result only
+func TestDeployWatchJSONStatusLinesOnStderr(t *testing.T) {
+	t.Setenv("KOOL_OUTPUT", "json")
+
+	var stdout, stderr bytes.Buffer
+	sh := shell.NewShell()
+	sh.SetOutStream(&stdout)
+	sh.SetErrStream(&stderr)
+
+	watch := newDeployWatch(sh, func() time.Time { return deployStart.Add(10 * time.Second) }, nil)
+	watch.update(&api.DeployStatusResponse{Status: "deploying"})
+
+	if stdout.Len() != 0 || !strings.Contains(stderr.String(), "  > deploy: deploying") {
+		t.Errorf("expected the status line on stderr only\n--- stdout\n%s\n--- stderr\n%s", stdout.String(), stderr.String())
+	}
+}
+
 // the shapes the panel sends: no pods while the cluster API is silent, no
 // fix once a stall ended, no progress at all for start/stop deploys
 func TestDeployWaitPanelShapes(t *testing.T) {

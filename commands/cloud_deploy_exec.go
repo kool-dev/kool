@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"kool-dev/kool/core/builder"
 	"kool-dev/kool/core/environment"
-	"kool-dev/kool/services/cloud/api"
 	"kool-dev/kool/services/cloud/k8s"
 
 	"github.com/spf13/cobra"
@@ -74,8 +73,8 @@ func (e *KoolDeployExec) Execute(args []string) (err error) {
 		args = args[1:]
 	}
 
-	if url := e.env.Get("KOOL_API_URL"); url != "" {
-		api.SetBaseURL(url)
+	if err = applyCloudAPIURL(e.env, e.Shell(), false); err != nil {
+		return
 	}
 
 	if domain = e.env.Get("KOOL_DEPLOY_DOMAIN"); domain == "" {

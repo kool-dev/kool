@@ -108,15 +108,13 @@ services:
     # using the same Docker image about to be deployed.
 
     #
-    # The 'before' hook is a special section where we can define commands to be executed
-    # right before a new deployment happens.
-    # ATTENTION: this hook can only be used after a first successful deploy happened to
-    # create the environment in the first place. If used on first deploy, will halt the deploy.
-    # This limitation should be lifted hopefully soon.
+    # The 'before' hook runs as an init container of every new pod, before the app
+    # container starts: on the first deploy too, and on every restart, reschedule and
+    # extra replica. If it fails, the pod never starts and the deploy fails.
     before:
       - script_to_run.sh
-    # The 'after' hook is a special section where we can define procedures to be executed
-    # right after a new deployment finishes.
+    # The 'after' hook runs once per deploy, as a Job, after the new pods are up.
+    # If it fails, the release is rolled back.
     after:
       - [ run-database-migrations, arg1, arg2 ]
 

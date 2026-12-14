@@ -201,23 +201,17 @@ const (
 func (w *deployWatch) print(lines ...line) {
 	w.lastLineAt = w.now()
 
-	// with --output json warnings go to stderr and plain lines to stdout:
-	// a block keeps to the stream of its first line
-	sameStream := len(lines) > 1 && w.shell.IsJSONOutput()
-
+	// with --output json every line is a diagnostic on stderr (progress()),
+	// so stdout carries the JSON result only and a block stays on one stream
 	out := func() {
 		for _, l := range lines {
-			if sameStream {
-				l.style = lines[0].style
-			}
-
 			switch l.style {
 			case warningLine:
 				w.shell.Warning(l.text)
 			case successLine:
 				w.shell.Success(l.text)
 			default:
-				w.shell.Println(l.text)
+				progress(w.shell, l.text)
 			}
 		}
 	}

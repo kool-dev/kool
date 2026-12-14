@@ -44,31 +44,71 @@ func (e FieldsError) Unwrap() error {
 	return e.Err
 }
 
-// errorFields gathers the non-empty fields and the flags of every
-// FieldsError in err's chain
-func errorFields(err error) map[string]interface{} {
-	fields := map[string]interface{}{}
+// ErrorFielder is an error that carries machine-readable fields of its own
+// (an API error's code, hint and docs page), added to the JSON error object
+// in JSON output mode. Values are JSON values: a string, or a number such as
+// an HTTP status.
+type ErrorFielder interface {
+	ErrorFields() map[string]any
+}
 
-	for err != nil {
-		var fielded FieldsError
-		if !errors.As(err, &fielded) {
-			break
-		}
+// ErrorFields returns the fields and the flags of the described error; a
+// field wins over a flag of the same name
+func (e FieldsError) ErrorFields() map[string]any {
+	fields := make(map[string]any, len(e.Fields)+len(e.Flags))
+	for k, v := range e.Flags {
+		fields[k] = v
+	}
+	for k, v := range e.Fields {
+		fields[k] = v
+	}
+	return fields
+}
 
-		for k, v := range fielded.Fields {
-			if _, known := fields[k]; !known && v != "" {
-				fields[k] = v
-			}
-		}
+// errorFields gathers the non-empty fields of every error in err's tree that
+// carries some (FieldsError, or any ErrorFielder such as an API error),
+// following both errors.Unwrap and errors.Join; the outermost value of a
+// field wins, then the first joined error's
+func errorFields(err error) map[string]any {
+	fields := map[string]any{}
+	collectErrorFields(err, fields)
+	return fields
+}
 
-		for k, v := range fielded.Flags {
-			if _, known := fields[k]; !known {
-				fields[k] = v
-			}
-		}
-
-		err = fielded.Err
+func collectErrorFields(err error, fields map[string]any) {
+	if err == nil {
+		return
 	}
 
-	return fields
+	if fielder, ok := err.(ErrorFielder); ok {
+		for k, v := range fielder.ErrorFields() {
+			if _, known := fields[k]; known || isEmptyField(v) {
+				continue
+			}
+			fields[k] = v
+		}
+	}
+
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, inner := range wrapped.Unwrap() {
+			collectErrorFields(inner, fields)
+		}
+	case interface{ Unwrap() error }:
+		collectErrorFields(wrapped.Unwrap(), fields)
+	}
+}
+
+// isEmptyField tells whether a field value carries nothing: nil, an empty
+// string or a zero number
+func isEmptyField(v any) bool {
+	switch value := v.(type) {
+	case nil:
+		return true
+	case string:
+		return value == ""
+	case int:
+		return value == 0
+	}
+	return false
 }
