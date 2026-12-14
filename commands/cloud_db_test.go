@@ -262,3 +262,58 @@ func TestCloudCommandSkipsDomain(t *testing.T) {
 		t.Error("other cloud commands still need a domain")
 	}
 }
+
+func TestCloudDBSecretFieldJSON(t *testing.T) {
+	secret, raw := testDBSecret()
+
+	for field, expected := range map[string]string{
+		"password": `{"password":"` + testDBPassword + `"}`,
+		"port":     `{"port":3306}`,
+		"host":     `{"host":"db.ns.svc"}`,
+	} {
+		t.Run(field, func(t *testing.T) {
+			cmd, sh := fakeDBSecret(&fakeDatabasesAPI{secret: secret, secretRaw: raw}, field)
+			sh.MockIsJSONOutput = true
+
+			if err := cmd.Execute([]string{"db-orders"}); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			if len(sh.OutLines) != 1 || sh.OutLines[0] != expected {
+				t.Errorf("expected one JSON object with the %s alone on stdout", field)
+			}
+		})
+	}
+}
+
+func TestCloudDBOldPanel(t *testing.T) {
+	oldPanel := func() error {
+		return &api.ErrAPI{Status: 404, Message: "The route api/db/x/secret could not be found."}
+	}
+
+	secretCmd, _ := fakeDBSecret(&fakeDatabasesAPI{err: oldPanel()}, "")
+	list, _, _ := fakeDBList(&fakeDatabasesAPI{err: oldPanel()})
+
+	for command, err := range map[string]error{
+		"secret": secretCmd.Execute([]string{"db-orders"}),
+		"list":   list.Execute(nil),
+	} {
+		var apiErr *api.ErrAPI
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("%s: expected an API error, got %v", command, err)
+		}
+
+		if apiErr.Message != "this Kool.dev Cloud version doesn't support 'kool cloud db "+command+"' yet" ||
+			strings.Contains(apiErr.Error(), "not found") || apiErr.Hint == "" {
+			t.Errorf("%s: unexpected error %q (hint %q)", command, apiErr.Message, apiErr.Hint)
+		}
+	}
+
+	// A miss on a panel that has the endpoints keeps its own message
+	notFound, _ := fakeDBSecret(&fakeDatabasesAPI{err: &api.ErrAPI{Status: 404, Message: "Database \"x\" not found in team \"T\".", Code: "database_not_found"}}, "")
+
+	var apiErr *api.ErrAPI
+	if err := notFound.Execute([]string{"x"}); !errors.As(err, &apiErr) || !strings.Contains(apiErr.Message, "not found in team") {
+		t.Errorf("a coded 404 must keep its message, got %v", err)
+	}
+}

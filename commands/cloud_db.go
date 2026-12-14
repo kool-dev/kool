@@ -8,6 +8,7 @@ import (
 	"kool-dev/kool/core/environment"
 	"kool-dev/kool/core/shell"
 	"kool-dev/kool/services/cloud/api"
+	"net/http"
 	"sort"
 	"strings"
 
@@ -108,7 +109,7 @@ Cloud returns them, including the command that opens a tunnel to each one.`,
 func (l *KoolCloudDBList) Execute(args []string) (err error) {
 	rows, raw, err := l.api.List(context.Background())
 	if err != nil {
-		return explainDatabaseError(err)
+		return explainDatabaseError(err, "list", "Meanwhile, the dashboard lists your databases, under Clusters.")
 	}
 
 	if l.Shell().IsJSONOutput() {
@@ -205,7 +206,8 @@ password and a connection URL. The host is the address inside the cluster;
 from your machine, open a tunnel with 'kool cloud tunnel --database NAME'.
 
 The credentials are printed on stdout only. --field prints one value alone,
-for scripts. With --json, the answer is printed as one JSON object.
+for scripts. With --json, the answer is printed as one JSON object (with
+--field, an object holding that one field).
 
 Every read is recorded in your team's activity log. Admin passwords are never
 returned: an engine with no application user has no password here.`,
@@ -237,13 +239,20 @@ func (s *KoolCloudDBSecret) Execute(args []string) (err error) {
 
 	secret, raw, err := s.api.Secret(context.Background(), ref)
 	if err != nil {
-		return explainDatabaseError(err)
+		return explainDatabaseError(err, "secret", "Meanwhile, 'kool cloud tunnel --database ID --show-password' prints the credentials of a managed database.")
 	}
 
 	if field != "" {
 		value := secretField(secret, field)
 		if value == "" {
 			return fmt.Errorf("database %s has no %s%s", secret.Name, field, noteSuffix(secret.Note))
+		}
+		if s.Shell().IsJSONOutput() {
+			var typed any = value
+			if field == "port" {
+				typed = secret.Port
+			}
+			return printJSONResult(s.Shell(), map[string]any{field: typed})
 		}
 		s.Shell().Println(value)
 		return
@@ -311,10 +320,22 @@ func contains(list []string, value string) bool {
 }
 
 // explainDatabaseError adds the hint of a known database error code to an
-// API error; the message itself is Kool.dev Cloud's, as it is
-func explainDatabaseError(err error) error {
+// API error; the message itself is Kool.dev Cloud's, as it is. A 404 with no
+// code comes from a Kool.dev Cloud without the kool cloud db endpoints: every
+// database miss of one that has them carries a code.
+func explainDatabaseError(err error, command, meanwhile string) error {
 	var apiErr *api.ErrAPI
-	if errors.As(err, &apiErr) && strings.TrimSpace(apiErr.Hint) == "" {
+	if !errors.As(err, &apiErr) {
+		return err
+	}
+
+	if apiErr.Status == http.StatusNotFound && strings.TrimSpace(apiErr.Code) == "" {
+		apiErr.Message = fmt.Sprintf("this Kool.dev Cloud version doesn't support 'kool cloud db %s' yet", command)
+		apiErr.Hint = meanwhile
+		return err
+	}
+
+	if strings.TrimSpace(apiErr.Hint) == "" {
 		apiErr.Hint = api.DatabaseErrorHint(apiErr.Code)
 	}
 
