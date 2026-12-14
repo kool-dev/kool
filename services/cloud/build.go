@@ -2,7 +2,6 @@ package cloud
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +10,6 @@ import (
 	"kool-dev/kool/core/shell"
 	"kool-dev/kool/services/cloud/api"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -58,6 +56,17 @@ func (t BuildTarget) ImageRef(service string) string {
 // service, next to its images, rewritten by every build
 func (t BuildTarget) CacheRef(service string) string {
 	return fmt.Sprintf("%s/%s:%s-buildcache", t.ImagePrefix, t.ImageRepository, service)
+}
+
+// ownsImage tells whether ref is an image of service in the target's own
+// repository ({prefix}/{repo}:{service}-...), with nothing a flag could
+// smuggle into a --cache-from value
+func (t BuildTarget) ownsImage(service, ref string) bool {
+	if t.ImagePrefix == "" || t.ImageRepository == "" || strings.ContainsAny(ref, ", \t\n=") {
+		return false
+	}
+
+	return strings.HasPrefix(ref, fmt.Sprintf("%s/%s:%s-", t.ImagePrefix, t.ImageRepository, service))
 }
 
 // BuildOptions is how images are built
@@ -193,7 +202,11 @@ func buildCommand(service string, target BuildTarget, opts BuildOptions, metadat
 	ref := target.ImageRef(service)
 
 	if opts.Builder.Mode() == BuildModeLegacy {
-		return builder.NewCommand("docker", "build", "-t", ref, "--platform", opts.Platform)
+		cmd := builder.NewCommand("docker", "build", "-t", ref, "--platform", opts.Platform)
+		if opts.NoCache {
+			cmd.AppendArgs("--no-cache")
+		}
+		return cmd
 	}
 
 	cmd := builder.NewCommand("docker", "buildx", "build", "-t", ref, "--platform", opts.Platform)
@@ -241,7 +254,9 @@ func cacheArgs(service string, target BuildTarget, opts BuildOptions) (args []st
 		return
 	}
 
-	if from := strings.TrimSpace(target.CacheFrom[service]); from != "" && !opts.NoCache {
+	// only an image of this environment's own repository: the builder
+	// pulls whatever it is given
+	if from := strings.TrimSpace(target.CacheFrom[service]); from != "" && !opts.NoCache && target.ownsImage(service, from) {
 		args = append(args, "--cache-from", from)
 	}
 
@@ -366,21 +381,6 @@ func repoDigest(out, ref string) string {
 
 // digestTimeout bounds each docker command that reads a pushed digest
 const digestTimeout = 30 * time.Second
-
-// ResolveImageDigest reads the digest an image reference points at now,
-// from its registry, giving up after timeout: a deploy that names an image
-// records exactly which one it ran
-func ResolveImageDigest(ref string, timeout time.Duration) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-
-	out, err := exec.CommandContext(ctx, "docker", "buildx", "imagetools", "inspect", ref, "--format", "{{json .Manifest}}").Output()
-	if err != nil {
-		return "", err
-	}
-
-	return parseManifestDigest(string(out))
-}
 
 // dockerLogoutCommand logs out of the given registry only - a bare
 // docker logout would log the user out of Docker Hub instead

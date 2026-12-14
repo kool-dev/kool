@@ -48,7 +48,8 @@ func TestDeploySendsTheImagesItBuilt(t *testing.T) {
 }
 
 // what a Kool.dev Cloud that knows builds answers a --use-build deploy
-var usedBuildCreated = strings.TrimSuffix(amd64Created, "}") + `,"build":{"id":7,"image_tag":"app-b7","platform":"linux/amd64"}}`
+var usedBuildCreated = strings.TrimSuffix(amd64Created, "}") + `,"build":{"id":7,"image_tag":"app-b7","platform":"linux/amd64",` +
+	`"images":{"app":{"ref":"registry.example.com/kool-dev/app:app-app-b7","digest":"sha256:` + strings.Repeat("c", 64) + `","source":"build"}}}}`
 
 func TestDeployUseBuildBuildsNothing(t *testing.T) {
 	sent, built, fakeShell, err := deployAgainstPlatformPanel(t, "", usedBuildCreated, func(d *KoolDeploy) {
@@ -66,8 +67,13 @@ func TestDeployUseBuildBuildsNothing(t *testing.T) {
 		t.Errorf("expected use_build=7 sent to deploy/create, got %q", sent["use_build"])
 	}
 
-	if _, isSent := sent["start.images"]; isSent {
-		t.Error("expected no images sent on start: Kool.dev Cloud has the build's")
+	// the build's images, as Kool.dev Cloud returned them: the same record
+	if !strings.Contains(sent["start.images"], `"source":"build"`) {
+		t.Errorf("expected the build's images sent on start, got %q", sent["start.images"])
+	}
+
+	if sent["hit:/build/7"] == "" || sent["hit:/deploy/create"] == "" {
+		t.Errorf("expected the build checked, then the deploy created: %v", sent)
 	}
 
 	if !strings.Contains(fmt.Sprint(fakeShell.InfoOutput...), "Deploying the images of build 7") {
@@ -76,7 +82,7 @@ func TestDeployUseBuildBuildsNothing(t *testing.T) {
 }
 
 func TestDeployUseBuildOnAnOlderPanel(t *testing.T) {
-	// it ignored use_build and waits for this deploy's own images
+	// no build route: refused before anything is created on Kool.dev Cloud
 	sent, built, _, err := deployAgainstPlatformPanel(t, "", amd64Created, func(d *KoolDeploy) {
 		d.flags.UseBuild = "7"
 	})
@@ -88,12 +94,36 @@ func TestDeployUseBuildOnAnOlderPanel(t *testing.T) {
 		t.Errorf("expected nothing built, got %v", built)
 	}
 
-	if _, started := sent["start.id"]; started {
-		t.Error("expected the deploy not started: its images were never pushed")
+	if sent["hit:/deploy/create"] != "" {
+		t.Error("expected no deploy created")
+	}
+}
+
+func TestDeployUseBuildRefusesABuildItCannotDeploy(t *testing.T) {
+	sent, _, _, err := deployAgainstPlatformPanel(t, "", usedBuildCreated, func(d *KoolDeploy) {
+		d.flags.UseBuild = "8"
+	})
+	if err == nil || !strings.Contains(err.Error(), "build 8 is expired") || !strings.Contains(err.Error(), "images were deleted") {
+		t.Fatalf("expected the expired build refused with why, got %v", err)
 	}
 
-	if sent["error.id"] != "42" {
-		t.Errorf("expected the deploy reported failed, got %v", sent)
+	if sent["hit:/deploy/create"] != "" {
+		t.Error("expected no deploy created")
+	}
+}
+
+func TestDeployUseBuildReportsTheBuildsImages(t *testing.T) {
+	var d *KoolDeploy
+	_, _, _, err := deployAgainstPlatformPanel(t, "", usedBuildCreated, func(deploy *KoolDeploy) {
+		deploy.flags.UseBuild = "7"
+		d = deploy
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if image := d.images["app"]; image.Source != api.ImageSourceBuild || image.Digest != "sha256:"+strings.Repeat("c", 64) {
+		t.Errorf("expected the build's image in the result, got %+v", d.images)
 	}
 }
 
@@ -205,5 +235,27 @@ func TestCloudBuildOnAnOlderPanel(t *testing.T) {
 	_, _, err := buildAgainstPanel(t, http.StatusNotFound, `{"message":"The route api/build/create could not be found."}`, nil)
 	if err == nil || !strings.Contains(err.Error(), "does not support kool cloud build yet") {
 		t.Errorf("expected a clear message from an older Kool.dev Cloud, got %v", err)
+	}
+}
+
+func TestNamedImagesAreRecordedByReferenceOnly(t *testing.T) {
+	tmpDir := t.TempDir()
+	mockConfig(tmpDir, t, []byte("services:\n  db:\n    image: mysql:8.4\n"))
+
+	d := fakeKoolDeploy(tmpDir)
+	d.env.Set("PWD", tmpDir)
+
+	cfg, err := cloud.ParseCloudConfig(tmpDir, "kool.cloud.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.cloudConfig = cfg
+
+	images := api.DeployImages{}
+	d.resolveNamedImages(images)
+
+	// no registry asked: no digest, only the reference
+	if want := (api.DeployImage{Ref: "mysql:8.4", Source: api.ImageSourceImage}); images["db"] != want {
+		t.Errorf("expected %+v, got %+v", want, images["db"])
 	}
 }

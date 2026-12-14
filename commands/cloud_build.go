@@ -132,10 +132,47 @@ func (b *kloudBuild) Execute(args []string) (err error) {
 // buildAPIError explains a build/create that failed: a Kool.dev Cloud too
 // old to know builds answers 404
 func buildAPIError(err error) error {
-	var apiErr *api.ErrAPI
-	if errors.As(err, &apiErr) && apiErr.Status == 404 && (apiErr.Message == "" || strings.Contains(apiErr.Message, "could not be found")) {
+	if isMissingRoute(err) {
 		return errors.New("this Kool.dev Cloud does not support kool cloud build yet: deploy with kool cloud deploy")
 	}
 
 	return apiErrorWithFields(err)
+}
+
+// isMissingRoute tells a Kool.dev Cloud that has no such endpoint (the
+// framework's own 404: no message, or "The route … could not be found.")
+// from one that answered 404 for a build it does not have ("Build not
+// found.")
+func isMissingRoute(err error) bool {
+	var apiErr *api.ErrAPI
+	return errors.As(err, &apiErr) && apiErr.Status == 404 &&
+		(apiErr.Message == "" || strings.Contains(apiErr.Message, "could not be found"))
+}
+
+// buildShow reads a build; a variable so tests do not reach the API
+var buildShow = func(id string) (*api.BuildShowResponse, error) {
+	return api.NewBuildShow(id).Run()
+}
+
+// checkUseBuild makes sure, before anything is created on Kool.dev Cloud,
+// that it knows builds and that build id can be deployed
+func checkUseBuild(id string) (build *api.BuildShowResponse, err error) {
+	if build, err = buildShow(id); err != nil {
+		if isMissingRoute(err) {
+			return nil, errors.New("this Kool.dev Cloud does not support --use-build yet: deploy without it")
+		}
+
+		return nil, apiErrorWithFields(err)
+	}
+
+	if build.Status != "ready" {
+		msg := fmt.Sprintf("build %s is %s, so it cannot be deployed", id, build.Status)
+		if build.Error != "" {
+			msg += ": " + strings.TrimSpace(build.Error)
+		}
+
+		return nil, errors.New(msg + " Run kool cloud build again.")
+	}
+
+	return
 }

@@ -1,6 +1,9 @@
 package api
 
-import "fmt"
+import (
+	"fmt"
+	"net/url"
+)
 
 // BuildCreateResponse is a kool cloud build Kool.dev Cloud created: where to
 // push its images, shaped like a deploy's (DeployCreateResponse), and the
@@ -39,6 +42,39 @@ func NewBuildCreate(domain, platform string) (c *BuildCreate) {
 // Run calls build/create in the Kool Dev API
 func (c *BuildCreate) Run() (resp *BuildCreateResponse, err error) {
 	resp = &BuildCreateResponse{}
+	c.SetResponseReceiver(resp)
+	err = c.DoCall()
+	return
+}
+
+// BuildShowResponse is a build as Kool.dev Cloud has it
+type BuildShowResponse struct {
+	ID       int          `json:"id"`
+	Status   string       `json:"status"`
+	ImageTag string       `json:"image_tag"`
+	Platform string       `json:"platform"`
+	Images   DeployImages `json:"images"`
+	Error    string       `json:"error"`
+}
+
+// BuildShow consumes the API endpoint that reads a build
+type BuildShow struct {
+	Endpoint
+}
+
+// NewBuildShow reads build id
+func NewBuildShow(id string) (c *BuildShow) {
+	c = &BuildShow{
+		Endpoint: NewDefaultEndpoint("GET"),
+	}
+
+	c.SetPath("build/" + url.PathEscape(id))
+	return
+}
+
+// Run calls build/{id} in the Kool Dev API
+func (c *BuildShow) Run() (resp *BuildShowResponse, err error) {
+	resp = &BuildShowResponse{}
 	c.SetResponseReceiver(resp)
 	err = c.DoCall()
 	return

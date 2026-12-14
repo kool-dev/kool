@@ -13,7 +13,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestPlatformArch(t *testing.T) {
@@ -325,8 +324,20 @@ func deployAgainstPlatformPanel(t *testing.T, platformFlag string, created strin
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		sentFields["hit:"+r.URL.Path] = "1"
 
 		switch r.URL.Path {
+		case "/build/7":
+			// a Kool.dev Cloud that knows builds (it answers deploy/create
+			// with the build) has build 7 ready; an older one has no route
+			if strings.Contains(created, `"build":`) {
+				_, _ = w.Write([]byte(`{"id":7,"status":"ready","image_tag":"app-b7","images":{"app":{"ref":"registry.example.com/kool-dev/app:app-app-b7","digest":"sha256:` + strings.Repeat("c", 64) + `","source":"build"}}}`))
+			} else {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"message":"The route api/build/7 could not be found."}`))
+			}
+		case "/build/8":
+			_, _ = w.Write([]byte(`{"id":8,"status":"expired","error":"No deploy ran it within 7 days: its images were deleted."}`))
 		case "/deploy/create":
 			if parseErr := r.ParseMultipartForm(1 << 20); parseErr == nil {
 				for field, values := range r.MultipartForm.Value {
@@ -431,16 +442,13 @@ func TestDeployPlatformAgainstPanel(t *testing.T) {
 func stubBuilder(t *testing.T) func() {
 	t.Helper()
 
-	originalBuild, originalDetect, originalResolve := buildPushImage, detectBuilder, resolveImageDigest
+	originalBuild, originalDetect := buildPushImage, detectBuilder
 
 	detectBuilder = func() cloud.BuilderInfo {
 		return cloud.BuilderInfo{Buildx: true, Driver: "docker", ContainerdStore: true}
 	}
-	resolveImageDigest = func(string, time.Duration) (string, error) {
-		return "", errors.New("no registry in tests")
-	}
 
 	return func() {
-		buildPushImage, detectBuilder, resolveImageDigest = originalBuild, originalDetect, originalResolve
+		buildPushImage, detectBuilder = originalBuild, originalDetect
 	}
 }

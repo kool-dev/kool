@@ -154,6 +154,17 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 		return
 	}
 
+	// before anything is created: a Kool.dev Cloud that knows builds, and a
+	// build it can deploy
+	var useBuild *api.BuildShowResponse
+	if d.flags.UseBuild != "" {
+		if useBuild, err = checkUseBuild(d.flags.UseBuild); err != nil {
+			s.FinalMSG = ""
+			s.Stop()
+			return
+		}
+	}
+
 	if deployCreated, err = deployer.CreateDeploy(filename, platformField(requestedPlatform), d.flags.UseBuild); err != nil {
 		s.FinalMSG = ""
 		s.Stop()
@@ -206,7 +217,16 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 		// the build's images, which Kool.dev Cloud recorded with it
 		d.Shell().Info("Deploying the images of build ", d.flags.UseBuild, ": nothing to build.")
 
+		// what the deploy runs of the build, as Kool.dev Cloud recorded it
 		images = api.DeployImages{}
+		buildImages := deployCreated.UsedBuild.Images
+		if len(buildImages) == 0 && useBuild != nil {
+			buildImages = useBuild.Images
+		}
+		for service, image := range buildImages {
+			images[service] = image
+		}
+
 		d.resolveNamedImages(images)
 		d.images = images
 	} else {

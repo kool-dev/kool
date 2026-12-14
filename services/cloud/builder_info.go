@@ -79,6 +79,10 @@ func DetectBuilder(timeout time.Duration) BuilderInfo {
 	return detectBuilder(dockerExec(timeout))
 }
 
+// dockerWaitDelay is how long a timed-out docker command's output is still
+// waited for, past its timeout
+const dockerWaitDelay = 500 * time.Millisecond
+
 // dockerRunner runs one docker command and returns its output
 type dockerRunner func(args ...string) (string, error)
 
@@ -89,7 +93,11 @@ func dockerExec(timeout time.Duration) dockerRunner {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 
-		out, err := exec.CommandContext(ctx, "docker", args...).Output()
+		cmd := exec.CommandContext(ctx, "docker", args...)
+		// once the timeout kills docker, its own children (a buildx
+		// plugin) may still hold the output open: stop waiting for them
+		cmd.WaitDelay = dockerWaitDelay
+		out, err := cmd.Output()
 		return string(out), err
 	}
 }

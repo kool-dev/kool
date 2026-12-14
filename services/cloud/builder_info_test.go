@@ -2,8 +2,12 @@ package cloud
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeDocker answers docker commands by their joined args
@@ -84,5 +88,31 @@ func TestDetectBuilder(t *testing.T) {
 				t.Errorf("expected cache %s, got %s", c.cache, got.Cache())
 			}
 		})
+	}
+}
+
+func TestDockerExecStopsAtItsTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script as docker")
+	}
+
+	// a docker whose child (as a buildx plugin) outlives it, holding the
+	// output open
+	dir := t.TempDir()
+	script := "#!/bin/sh\n(sleep 5; echo late) &\nsleep 5\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	start := time.Now()
+	_, err := dockerExec(300*time.Millisecond)("buildx", "inspect")
+
+	if err == nil {
+		t.Error("expected the timed-out command to fail")
+	}
+
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Errorf("expected to return shortly after the timeout, took %v", elapsed)
 	}
 }

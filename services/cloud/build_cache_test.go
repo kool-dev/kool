@@ -12,7 +12,7 @@ var testTarget = BuildTarget{
 	ImagePrefix:     "registry.example.com",
 	ImageRepository: "kool-dev/app",
 	ImageTag:        "app-1700000000",
-	CacheFrom:       map[string]string{"app": "registry.example.com/kool-dev/app@sha256:" + strings.Repeat("b", 64)},
+	CacheFrom:       map[string]string{"app": "registry.example.com/kool-dev/app:app-app-1690000000"},
 }
 
 func TestBuildTargetRefs(t *testing.T) {
@@ -65,6 +65,12 @@ func TestBuildCommand(t *testing.T) {
 				"--cache-from", previous},
 		},
 		{
+			name:    "legacy docker without cache",
+			builder: BuilderInfo{},
+			noCache: true,
+			want:    []string{"build", "-t", image, "--platform", "linux/amd64", "--no-cache"},
+		},
+		{
 			name:    "no cache: nothing imported, the cache is still saved",
 			builder: BuilderInfo{Buildx: true, Driver: "docker", ContainerdStore: true},
 			noCache: true,
@@ -86,6 +92,26 @@ func TestBuildCommand(t *testing.T) {
 				t.Errorf("unexpected command:\n got %v\nwant %v", cmd.Args(), c.want)
 			}
 		})
+	}
+}
+
+func TestCacheArgsOnlyImportOwnImages(t *testing.T) {
+	opts := BuildOptions{Builder: BuilderInfo{Buildx: true, Driver: "docker"}}
+
+	for _, from := range []string{
+		"evil.example.com/kool-dev/app:app-1",                         // another registry
+		"registry.example.com/other/app:app-1",                        // another repository
+		"registry.example.com/kool-dev/app:web-app-1",                 // another service
+		"registry.example.com/kool-dev/app:app-1,type=local,src=/etc", // smuggled options
+		"registry.example.com/kool-dev/app@sha256:" + strings.Repeat("b", 64),
+	} {
+		target := testTarget
+		target.CacheFrom = map[string]string{"app": from}
+
+		args := cacheArgs("app", target, opts)
+		if !reflect.DeepEqual(args, []string{"--cache-to", "type=inline"}) {
+			t.Errorf("expected %q not imported, got %v", from, args)
+		}
 	}
 }
 

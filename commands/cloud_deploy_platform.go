@@ -54,13 +54,6 @@ var detectBuilder = func() cloud.BuilderInfo {
 	return cloud.DetectBuilder(detectBuilderTimeout)
 }
 
-// resolveImageDigest reads the digest an image reference points at; a
-// variable so tests do not reach a registry
-var resolveImageDigest = cloud.ResolveImageDigest
-
-// namedImageTimeout bounds reading the digest of one image a service names
-const namedImageTimeout = 15 * time.Second
-
 // detectBuilderTimeout bounds each docker command that reads what the
 // local build can do
 const detectBuilderTimeout = 10 * time.Second
@@ -322,32 +315,19 @@ func digestSuffix(digest string) string {
 }
 
 // resolveNamedImages records, for each service that runs an image it names
-// (image:), the digest that image points at now, best effort: a registry
-// that does not answer leaves the tag alone on record
+// (image:), that reference. Its digest is not read: asking a registry for it
+// on every deploy spends pull quotas (Docker Hub's anonymous limit is shared
+// by CI runners), and the digest the cluster pulls is its own to report.
 func (d *KoolDeploy) resolveNamedImages(images api.DeployImages) {
 	if d.cloudConfig == nil || d.cloudConfig.Cloud == nil {
 		return
 	}
 
-	names := make([]string, 0, len(d.cloudConfig.Cloud.Services))
-	for name := range d.cloudConfig.Cloud.Services {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
-	for _, name := range names {
-		svc := d.cloudConfig.Cloud.Services[name]
+	for name, svc := range d.cloudConfig.Cloud.Services {
 		if svc == nil || svc.Build != nil || svc.Image == nil || strings.TrimSpace(*svc.Image) == "" {
 			continue
 		}
 
-		ref := strings.TrimSpace(*svc.Image)
-		image := api.DeployImage{Ref: ref, Source: api.ImageSourceImage}
-
-		if digest, err := resolveImageDigest(ref, namedImageTimeout); err == nil {
-			image.Digest = digest
-		}
-
-		images[name] = image
+		images[name] = api.DeployImage{Ref: strings.TrimSpace(*svc.Image), Source: api.ImageSourceImage}
 	}
 }

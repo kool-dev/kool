@@ -44,9 +44,10 @@ type DeployCreateResponse struct {
 	// accepted it; nil from a Kool.dev Cloud that does not know builds,
 	// which then expects this deploy's own images to be pushed.
 	UsedBuild *struct {
-		ID       int    `json:"id"`
-		ImageTag string `json:"image_tag"`
-		Platform string `json:"platform"`
+		ID       int          `json:"id"`
+		ImageTag string       `json:"image_tag"`
+		Platform string       `json:"platform"`
+		Images   DeployImages `json:"images"`
 	} `json:"build"`
 
 	// Warnings of the kool.cloud.yml validation: it deploys, but most
