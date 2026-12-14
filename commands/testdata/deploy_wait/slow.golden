@@ -1,0 +1,14 @@
+  > deploy: deploying
+  > 0:01 connecting
+  > 0:04 preparing
+  > 0:10 dry run
+  > 0:11 rolling out
+  … 1:11 still rolling out (app 0/1 ready)
+  ! 2:00 slower than usual: rolling out usually takes under 1m40s here. Now: app 0/1 ready.
+  … 3:00 still rolling out (app 0/1 ready)
+  > 3:12 finalizing
+  > deploy: success
+Deploy finished: app
+
+Access your environment at: https://app.example.com
+

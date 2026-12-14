@@ -1,0 +1,18 @@
+  > deploy: deploying
+  > 0:01 connecting
+  > 0:04 preparing
+  > 0:10 dry run
+  > 0:11 rolling out
+  … 1:11 still rolling out (app 0/1 ready)
+  … 2:11 still rolling out (app 0/1 ready)
+  … 3:11 still rolling out (app 0/1 ready)
+  ✗ 3:24 STUCK: this is on Kool's side, not your app. The Kool team was alerted at 10:03 UTC.
+      The deploy is waiting for a Kool deploy worker to pick it up.
+      Nothing to do on your end.
+      Waiting: Kool keeps trying until 10:12 UTC (9m left). Ctrl-C is safe: the deploy continues without you.
+  … 4:24 still rolling out (stuck 1m: waiting for a deploy worker)
+  > deploy: success
+Deploy finished: app
+
+Access your environment at: https://app.example.com
+

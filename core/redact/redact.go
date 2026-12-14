@@ -46,6 +46,13 @@ var (
 	keySepRe      = regexp.MustCompile(`([A-Za-z0-9_.\-]+)("?[ \t]*[=:][ \t]*"?)`)
 	valueRe       = regexp.MustCompile(`^[^\s"'&,;]+`)
 	tokenRunRe    = regexp.MustCompile(`[A-Za-z0-9_+/\-]{32,}={0,2}`)
+
+	// eventReasons are the Kubernetes event reasons that read like a
+	// credential name. In free text such as "app: <reason>: <message>"
+	// they are followed by a message, not a value to hide.
+	eventReasons = map[string]bool{
+		"FailedToRetrieveImagePullSecret": true,
+	}
 )
 
 // IsSensitiveKey tells whether a key, flag or variable name looks like it
@@ -133,6 +140,11 @@ func redactKeyValues(s string) string {
 			continue
 		}
 
+		if isEventReason(s[m[2]:m[3]], s[m[4]:m[5]]) {
+			// "FailedToRetrieveImagePullSecret: Unable to retrieve ..."
+			continue
+		}
+
 		start, end := valueBounds(s, m[1], s[m[4]:m[5]])
 		if start == end {
 			// blank value; keeping it shows the credential is missing
@@ -147,6 +159,12 @@ func redactKeyValues(s string) string {
 	redacted.WriteString(s[last:])
 
 	return redacted.String()
+}
+
+// isEventReason tells whether a pair is a Kubernetes event reason and its
+// message: one of eventReasons, exactly, followed by a bare colon
+func isEventReason(key, sep string) bool {
+	return eventReasons[key] && strings.TrimRight(sep, " \t") == ":"
 }
 
 // valueBounds finds the value of a credential-like pair that starts at

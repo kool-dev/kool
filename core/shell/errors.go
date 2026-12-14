@@ -27,10 +27,12 @@ func (e ErrExitable) Unwrap() error {
 
 // FieldsError carries machine-readable fields about an error (an error
 // code, a hint, a docs URL), added to the JSON error object in JSON
-// output mode; text output prints the error only
+// output mode; text output prints the error only. Empty Fields are left
+// out; Flags are true/false fields, always added.
 type FieldsError struct {
 	Err    error
 	Fields map[string]string
+	Flags  map[string]bool
 }
 
 func (e FieldsError) Error() string {
@@ -50,9 +52,13 @@ type ErrorFielder interface {
 	ErrorFields() map[string]any
 }
 
-// ErrorFields returns the fields of the described error
+// ErrorFields returns the fields and the flags of the described error; a
+// field wins over a flag of the same name
 func (e FieldsError) ErrorFields() map[string]any {
-	fields := make(map[string]any, len(e.Fields))
+	fields := make(map[string]any, len(e.Fields)+len(e.Flags))
+	for k, v := range e.Flags {
+		fields[k] = v
+	}
 	for k, v := range e.Fields {
 		fields[k] = v
 	}

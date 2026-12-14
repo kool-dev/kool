@@ -87,7 +87,7 @@ builder since Docker 23):
 
 	cmd.Flags().StringArrayVarP(&deploy.flags.DeployDomainExtras, "domain-extra", "", []string{}, "List of extra domain aliases")
 	cmd.Flags().BoolVarP(&deploy.flags.WwwRedirect, "www-redirect", "", false, "Redirect www to non-www domain")
-	cmd.Flags().UintVarP(&deploy.flags.Timeout, "timeout", "", 0, "Timeout in minutes for waiting the deployment to finish")
+	cmd.Flags().UintVarP(&deploy.flags.Timeout, "timeout", "", 0, "Timeout in minutes for waiting the deployment to finish (default: 15 minutes, or longer when Kool.dev Cloud reports a later deadline for the deploy)")
 	cmd.Flags().StringVarP(&deploy.flags.Platform, "platform", "", "", "Platform to build images for, such as linux/arm64, or a comma-separated list for a multi-platform image (default: the cluster's architecture, or linux/amd64 when Kool.dev Cloud does not report it)")
 
 	return
@@ -199,18 +199,25 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 	signal.Notify(interrupted, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(interrupted)
 
-	timeout := 15 * time.Minute
-	if d.flags.Timeout > 0 {
-		timeout = time.Duration(d.flags.Timeout) * time.Minute
-	} else if min, err := strconv.Atoi(d.env.Get("KOOL_API_TIMEOUT")); err == nil {
-		timeout = time.Duration(min) * time.Minute
-	}
+	// waits until the deadline Kool.dev Cloud reports for the deploy, unless
+	// a timeout was set (--timeout or KOOL_API_TIMEOUT)
+	waitTimeout, fixedTimeout := d.deployWaitTimeout()
+	waitTimer := newDeployWaitTimer(waitTimeout, fixedTimeout, time.Now())
+	defer waitTimer.stop()
 
 	// polling stops, with its sleep and status request, as soon as waiting
 	// ends: this command may run inside another kool command, which must not
 	// get status lines after it
 	polling, stopPolling := context.WithCancel(context.Background())
 	defer stopPolling()
+
+	const waitingMsg = "Waiting deploy to finish..."
+	s = utils.MakeSlowLoading(waitingMsg, "Deploy finished.", d.Shell().OutStream())
+
+	// the spinner line tells how the deploy goes, in a terminal; without
+	// one, lines on every change and a heartbeat do
+	watch := newDeployWatch(d.Shell(), time.Now, newSpinnerLine(s, waitingMsg, d.Shell().OutStream()))
+	watch.onDeadline = waitTimer.follow
 
 	var finishes = make(chan deployWaitResult, 1)
 
@@ -221,14 +228,12 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 			return checkDeployStatus(polling, deployCreated)
 		}, func(wait time.Duration) {
 			sleepContext(polling, wait)
-		})
+		}, watch)
 
 		finishes <- result
 	}(deployCreated, finishes)
 
-	s = utils.MakeSlowLoading("Waiting deploy to finish...", "Deploy finished.", d.Shell().OutStream())
-
-	err = d.waitDeploy(deployCreated, finishes, time.After(timeout), interrupted, func(succeeded bool) {
+	err = d.waitDeploy(deployCreated, finishes, waitTimer.C(), interrupted, func(succeeded bool) {
 		stopPolling()
 
 		if !succeeded {
@@ -239,6 +244,21 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 	})
 
 	return
+}
+
+// deployWaitTimeout is how long to wait for a started deploy to finish, and
+// whether the user set it (--timeout, or KOOL_API_TIMEOUT in minutes): only
+// the default follows the deadline Kool.dev Cloud reports for the deploy
+func (d *KoolDeploy) deployWaitTimeout() (timeout time.Duration, fixed bool) {
+	if d.flags.Timeout > 0 {
+		return time.Duration(d.flags.Timeout) * time.Minute, true
+	}
+
+	if min, err := strconv.Atoi(d.env.Get("KOOL_API_TIMEOUT")); err == nil {
+		return time.Duration(min) * time.Minute, true
+	}
+
+	return deployDefaultWaitTimeout, false
 }
 
 // deployPingInterval is how often the deploy is pinged while images build
@@ -332,7 +352,7 @@ func (d *KoolDeploy) waitDeploy(deployCreated *api.DeployCreateResponse, finishe
 
 	case <-timeout:
 		stopLoading(false)
-		err = withDeployLogs(fmt.Errorf("timeout waiting deploy to finish"), deployCreated.LogsUrl)
+		err = deployWaitTimeoutError(deployCreated)
 
 	case sig := <-interrupted:
 		stopLoading(false)
@@ -376,6 +396,18 @@ func deployInterruptedError(deployCreated *api.DeployCreateResponse, sig os.Sign
 	return shell.ErrExitable{Err: errors.New(msg.String()), Code: code}
 }
 
+// deployWaitTimeoutError tells that the CLI stopped waiting for a deploy
+// that may still be running on Kool.dev Cloud, and where to watch it
+func deployWaitTimeoutError(deployCreated *api.DeployCreateResponse) error {
+	msg := "timeout waiting deploy to finish: this only stopped waiting; the deploy may still be running on Kool.dev Cloud, and was neither cancelled nor reported as failed."
+
+	if deployCreated.LogsUrl != "" {
+		msg += " Its logs page shows how it ends."
+	}
+
+	return withFailureFields(withDeployLogs(errors.New(msg), deployCreated.LogsUrl), "", "", "", deployCreated.LogsUrl)
+}
+
 const (
 	// deployStatusPollInterval is the wait between deploy status checks
 	deployStatusPollInterval = 2 * time.Second
@@ -399,16 +431,20 @@ func isFinalDeployStatus(status string) bool {
 }
 
 // pollDeployStatus checks the deploy status until it reaches a final state,
-// printing every status change. A failed check is retried with a short
-// backoff, giving up after deployStatusMaxAttempts failures in a row. Once
-// ctx is done it stops and prints nothing else, returning ctx's error.
-func (d *KoolDeploy) pollDeployStatus(ctx context.Context, fetch func() (*api.DeployStatusResponse, error), wait func(time.Duration)) (status *api.DeployStatusResponse, err error) {
+// rendering each one through watch (nil: plain lines, see deployWatch). A
+// failed check is retried with a short backoff, giving up after
+// deployStatusMaxAttempts failures in a row. Once ctx is done it stops and
+// prints nothing else, returning ctx's error.
+func (d *KoolDeploy) pollDeployStatus(ctx context.Context, fetch func() (*api.DeployStatusResponse, error), wait func(time.Duration), watch *deployWatch) (status *api.DeployStatusResponse, err error) {
 	var (
-		current    *api.DeployStatusResponse
-		lastStatus string
-		failures   int
-		backoff    = deployStatusPollInterval
+		current  *api.DeployStatusResponse
+		failures int
+		backoff  = deployStatusPollInterval
 	)
+
+	if watch == nil {
+		watch = newDeployWatch(d.Shell(), time.Now, nil)
+	}
 
 	for ctx.Err() == nil {
 		if current, err = fetch(); ctx.Err() != nil {
@@ -422,7 +458,7 @@ func (d *KoolDeploy) pollDeployStatus(ctx context.Context, fetch func() (*api.De
 				return
 			}
 
-			d.Shell().Warning(fmt.Sprintf("  > could not check deploy status (attempt %d of %d), retrying in %s: %s", failures, deployStatusMaxAttempts, backoff, strings.TrimSpace(err.Error())))
+			watch.warning(fmt.Sprintf("  > could not check deploy status (attempt %d of %d), retrying in %s: %s", failures, deployStatusMaxAttempts, backoff, strings.TrimSpace(err.Error())))
 			wait(backoff)
 
 			if backoff *= 2; backoff > deployStatusMaxBackoff {
@@ -433,10 +469,7 @@ func (d *KoolDeploy) pollDeployStatus(ctx context.Context, fetch func() (*api.De
 
 		failures, backoff, status = 0, deployStatusPollInterval, current
 
-		if lastStatus != status.Status {
-			lastStatus = status.Status
-			progress(d.Shell(), "  > deploy:", lastStatus)
-		}
+		watch.update(status)
 
 		if isFinalDeployStatus(status.Status) {
 			return
@@ -474,19 +507,53 @@ func sleepContext(ctx context.Context, wait time.Duration) {
 
 // deployFailedError explains why a deploy did not succeed, with the reason
 // reported by Kool.dev Cloud, its error code and the page on how to fix it,
-// and where to find the full logs. The reason, hint and detail are redacted,
-// as they may quote the app's own output.
+// and where to find the full logs. When Kool.dev Cloud tells the failure is
+// on the cluster's side or on its own, that comes first, and its reason
+// follows, labelled: "Helm:" for the cluster's side (Helm's own words),
+// "Error:" for Kool's. The reason, hint and detail are
+// redacted, as they may quote the app's own output.
 func deployFailedError(status *api.DeployStatusResponse, logsURL string) error {
 	msg := "deploy failed"
 	if status.Status == "timedout" {
 		msg = "deploy timed out"
 	}
+
+	side := strings.TrimSpace(status.Side)
 	if status.IsCancelled() {
-		msg = "deploy cancelled"
+		msg, side = "deploy cancelled", ""
 	}
 
-	if reason := strings.TrimSpace(status.Error); reason != "" {
-		msg += ": " + redact.Text(reason)
+	reason := redact.Text(strings.TrimSpace(status.Error))
+
+	switch side {
+	case "cluster":
+		// nobody's fault: neither the app's nor a Kool.dev Cloud outage
+		if strings.TrimSpace(status.Code) == "cluster-unreachable" {
+			// Kool.dev Cloud could not reach it at all
+			msg += ": the cluster could not be reached. Your app is not the cause."
+		} else {
+			msg += ": the cluster stopped answering during the release. Your app is not the cause."
+		}
+		msg += stallLines(status.Progress, side)
+		msg += runningCheckLine(status, logsURL)
+		if reason != "" {
+			msg += "\nHelm: " + reason
+		}
+
+	case "kool":
+		msg += " on Kool's side."
+		msg += stallLines(status.Progress, side)
+		msg += runningCheckLine(status, logsURL)
+		if reason != "" {
+			// Kool.dev Cloud's own words, not Helm's
+			msg += "\nError: " + reason
+		}
+
+	default:
+		if reason != "" {
+			msg += ": " + reason
+		}
+		msg += runningCheckLine(status, logsURL)
 	}
 
 	if hint := strings.TrimSpace(status.Hint); hint != "" {
@@ -499,12 +566,68 @@ func deployFailedError(status *api.DeployStatusResponse, logsURL string) error {
 
 	msg += errorCodeLine(status.Code, status.DocsURL)
 
-	return withFailureFields(withDeployLogs(errors.New(msg), logsURL), status.Code, status.Hint, status.DocsURL, logsURL)
+	return withDeploySide(withFailureFields(withDeployLogs(errors.New(msg), logsURL), status.Code, status.Hint, status.DocsURL, logsURL), status)
+}
+
+// stallLines tells what the stall of a failed deploy was, when it was on
+// the same side as the failure; empty otherwise
+func stallLines(progress *api.DeployProgress, side string) (lines string) {
+	if progress == nil || progress.Stall == nil || progress.Stall.Side != side {
+		return
+	}
+
+	if message := panelText(progress.Stall.Message); message != "" {
+		lines += "\n" + message
+	}
+
+	if readings := panelText(progress.Stall.Readings); readings != "" {
+		lines += "\nReadings: " + readings
+	}
+
+	return
+}
+
+// runningCheckLine tells what is running after a failed deploy, once
+// Kool.dev Cloud checked it, or that it will check once the cluster answers
+// again; empty when there is nothing to tell
+func runningCheckLine(status *api.DeployStatusResponse, logsURL string) string {
+	check := status.RunningCheck
+
+	if check != nil && check.Status != "pending" {
+		if message := panelText(check.Message); message != "" {
+			return "\n" + message
+		}
+		return ""
+	}
+
+	if check == nil && strings.TrimSpace(status.Side) != "cluster" {
+		return ""
+	}
+
+	line := "\nKool will check what is running once the cluster answers; the deploy page will show it"
+	if logsURL = strings.TrimSpace(logsURL); logsURL != "" {
+		return line + ": " + logsURL
+	}
+
+	return line + "."
+}
+
+// withDeploySide adds whose side a failure is on (side) and whether the
+// deploy got stuck (stalled) to the --output json error object; stalled is
+// only known from a panel that reports progress
+func withDeploySide(fielded shell.FieldsError, status *api.DeployStatusResponse) error {
+	fielded.Fields["side"] = strings.TrimSpace(status.Side)
+
+	if status.Progress != nil {
+		fielded.Flags = map[string]bool{"stalled": status.Progress.Stall != nil}
+	}
+
+	return fielded
 }
 
 // withFailureFields adds the failure's code, hint, docs page and logs URL as
 // their own fields of the --output json error object; empty ones are left out
-func withFailureFields(err error, code, hint, docsURL, logsURL string) error {
+func withFailureFields(err error, code, hint, docsURL, logsURL string) shell.FieldsError {
 	return shell.FieldsError{Err: err, Fields: map[string]string{
 		"code":     strings.TrimSpace(code),
 		"hint":     redact.Text(strings.TrimSpace(hint)),

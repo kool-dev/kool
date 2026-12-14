@@ -48,6 +48,25 @@ func TestErrorFieldsDoNotChangeTextOutput(t *testing.T) {
 	}
 }
 
+func TestJSONErrorCarriesErrorFlags(t *testing.T) {
+	t.Setenv("KOOL_OUTPUT", "json")
+	s := NewShell()
+	var output bytes.Buffer
+	s.SetErrStream(&output)
+
+	s.Error(FieldsError{Err: errors.New("deploy failed"), Fields: map[string]string{"side": "cluster"},
+		Flags: map[string]bool{"stalled": false, "error": true}})
+
+	var payload map[string]interface{}
+	if err := json.Unmarshal(output.Bytes(), &payload); err != nil {
+		t.Fatalf("invalid diagnostic %q: %v", output.String(), err)
+	}
+
+	if payload["side"] != "cluster" || payload["stalled"] != false || payload["error"] != "deploy failed" {
+		t.Errorf("unexpected error object: %v", payload)
+	}
+}
+
 // apiLikeError carries fields of its own, as an API error does
 type apiLikeError struct{ code string }
 

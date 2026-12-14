@@ -15,6 +15,8 @@ func TestIsSensitiveKey(t *testing.T) {
 		"password", "DB_PASSWORD", "login", "token", "KOOL_API_TOKEN", "accessToken",
 		"client_secret", "APP_KEY", "AWS_ACCESS_KEY_ID", "apiKey", "DB_PASS",
 		"SENTRY_DSN", "Authorization", "--token", "aws_secret_access_key",
+		// a name shaped like an event reason may still be a credential's
+		"FailedPassword", "ErrorToken", "MissingSecret", "InvalidApiKey", "ErrorTrackingApiKey",
 	} {
 		if !IsSensitiveKey(key) {
 			t.Errorf("expected %q to be a sensitive key", key)
@@ -97,6 +99,26 @@ func TestJSONRedactsExecToken(t *testing.T) {
 	}
 }
 
+func TestJSONKeepsEventReasons(t *testing.T) {
+	const event = "app: FailedToRetrieveImagePullSecret: Unable to retrieve some image pull secrets (registry-credentials); attempting to pull the image may not succeed."
+
+	redacted := JSON([]byte(`{"detail":"` + event + `","FailedPassword":"hunter2","ClientSecret":"s3cr3tV4lue","password":"Unable"}`))
+
+	var doc map[string]string
+	if err := json.Unmarshal([]byte(redacted), &doc); err != nil {
+		t.Fatalf("redacted JSON must still be valid JSON: %v (%s)", err, redacted)
+	}
+
+	if doc["detail"] != event {
+		t.Errorf("expected the event reason and its message kept; got %s", redacted)
+	}
+
+	// JSON keys never get the exception
+	if doc["FailedPassword"] != Placeholder || doc["ClientSecret"] != Placeholder || doc["password"] != Placeholder {
+		t.Errorf("expected credentials redacted; got %s", redacted)
+	}
+}
+
 func TestJSONFallsBackToText(t *testing.T) {
 	for _, raw := range []string{
 		`<html>password=hunter2</html>`,
@@ -136,6 +158,31 @@ func TestText(t *testing.T) {
 		{`password='' token=""`, `password='' token=""`},
 		{`{"secret": "", "id": 1}`, `{"secret": "", "id": 1}`},
 		// not credentials
+		// Kubernetes event reasons and their messages stay readable
+		{
+			"app: FailedToRetrieveImagePullSecret: Unable to retrieve some image pull secrets (registry-credentials); attempting to pull the image may not succeed.",
+			"app: FailedToRetrieveImagePullSecret: Unable to retrieve some image pull secrets (registry-credentials); attempting to pull the image may not succeed.",
+		},
+		{
+			"app: FailedMount: MountVolume.SetUp failed for volume \"data\" : secret \"app-env\" not found",
+			"app: FailedMount: MountVolume.SetUp failed for volume \"data\" : secret \"app-env\" not found",
+		},
+		// while credentials named PascalCase are still masked
+		{"ClientSecret: s3cr3tV4lue", "ClientSecret: [REDACTED]"},
+		{"AwsSecretAccessKey: wJalrXUtnFEMI/K7MDENG", "AwsSecretAccessKey: [REDACTED]"},
+		{"password: Unable to retrieve", "password: [REDACTED] to retrieve"},
+		{"DbPassword: Correct horse battery", "DbPassword: [REDACTED] horse battery"},
+		{`{"secret":"Unable to retrieve"}`, `{"secret":"[REDACTED]"}`},
+		{"token=Unable", "token=[REDACTED]"},
+		{"FAILED_TOKEN=hunter2", "FAILED_TOKEN=[REDACTED]"},
+		// only the exact event reasons are let through, and only before a message
+		{"FailedPassword: hunter2", "FailedPassword: [REDACTED]"},
+		{"ErrorToken=hunter2", "ErrorToken=[REDACTED]"},
+		{"MissingSecret: hunter2xyz", "MissingSecret: [REDACTED]"},
+		{"InvalidApiKey=sk_live_abc", "InvalidApiKey=[REDACTED]"},
+		{"export ErrorTrackingApiKey=abc", "export ErrorTrackingApiKey=[REDACTED]"},
+		{"FailedToRetrieveImagePullSecret=hunter2", "FailedToRetrieveImagePullSecret=[REDACTED]"},
+		{`{"FailedPassword":"hunter2"}`, `{"FailedPassword":"[REDACTED]"}`},
 		{"Going to call: https://kool.dev/api/deploy/create?", "Going to call: https://kool.dev/api/deploy/create?"},
 		{"/Users/someone/Projects/Kool2026/apps/node-20/src", "/Users/someone/Projects/Kool2026/apps/node-20/src"},
 		{"dev-my-app-example-com-2026-11-27-production", "dev-my-app-example-com-2026-11-27-production"},
@@ -155,6 +202,10 @@ func TestArgs(t *testing.T) {
 	tests := []struct {
 		in, expected []string
 	}{
+		{
+			[]string{"run", "-e", "MissingSecret=hunter2", "FailedToRetrieveImagePullSecret=hunter2"},
+			[]string{"run", "-e", "MissingSecret=[REDACTED]", "FailedToRetrieveImagePullSecret=[REDACTED]"},
+		},
 		{
 			[]string{"login", "-u", "AWS", "--password-stdin", "123456789012.dkr.ecr.us-east-1.amazonaws.com"},
 			[]string{"login", "-u", "[REDACTED]", "--password-stdin", "123456789012.dkr.ecr.us-east-1.amazonaws.com"},

@@ -1,0 +1,10 @@
+  > deploy: deploying
+  > 0:01 connecting
+  > 0:04 preparing
+  > 0:10 dry run
+  > 0:11 rolling out
+  > deploy: success
+Deploy finished: app
+
+Access your environment at: https://app.example.com
+

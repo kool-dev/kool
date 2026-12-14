@@ -43,7 +43,7 @@ kool cloud deploy
       --domain-extra stringArray   List of extra domain aliases
   -h, --help                       help for deploy
       --platform string            Platform to build images for, such as linux/arm64, or a comma-separated list for a multi-platform image (default: the cluster's architecture, or linux/amd64 when Kool.dev Cloud does not report it)
-      --timeout uint               Timeout in minutes for waiting the deployment to finish
+      --timeout uint               Timeout in minutes for waiting the deployment to finish (default: 15 minutes, or longer when Kool.dev Cloud reports a later deadline for the deploy)
       --www-redirect               Redirect www to non-www domain
 ```
 

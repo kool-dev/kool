@@ -1,0 +1,24 @@
+  > deploy: deploying
+  > 0:01 connecting
+  > 0:04 preparing
+  > 0:10 dry run
+  > 0:11 rolling out
+  … 1:11 still rolling out (app 0/1 ready)
+  ! 2:00 slower than usual: rolling out usually takes under 1m40s here. Now: app 0/1 ready.
+  … 3:00 still rolling out (app 0/1 ready)
+  ✗ 3:24 STUCK: the cluster stopped answering. Your app is not the cause.
+      The Kubernetes API of cluster node-1 stopped answering.
+      Readings: memory pressure 61% · I/O pressure 88% · swap 92% full · load 9 on 2 CPUs
+      Fix:     Restart the control plane: https://kool.dev/deploys/44417#stall
+               or on the node: sudo systemctl restart k0scontroller
+      Waiting: Kool keeps trying until 10:12 UTC (9m left). Ctrl-C is safe: the deploy continues without you.
+      The team and the Kool team have been notified.
+  … 4:24 still rolling out (stuck 1m34s: node overloaded)
+  … 5:24 still rolling out (stuck 2m34s: node overloaded)
+  … 6:24 still rolling out (stuck 3m34s: node overloaded)
+  ✓ 7:05 the cluster is answering again (stuck for 4m15s)
+  > deploy: success
+Deploy finished: app
+
+Access your environment at: https://app.example.com
+

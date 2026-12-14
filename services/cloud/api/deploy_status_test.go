@@ -212,3 +212,135 @@ func TestDeployStatusDecodesEveryPanelShape(t *testing.T) {
 		})
 	}
 }
+
+// TestDeployStatusDecodesProgress decodes what a panel that follows the
+// rollout adds (DX-14), and the nulls it sends when it knows nothing
+func TestDeployStatusDecodesProgress(t *testing.T) {
+	raw := []byte(`{
+		"id": 44417, "status": "deploying", "side": null,
+		"progress": {
+			"step": "rollout", "step_label": "Rolling out", "elapsed_seconds": 222, "step_elapsed_seconds": 181,
+			"expected_seconds": 120, "state": "stalled",
+			"pods": {"app": {"ready": 0, "desired": 1, "observed_at": "2026-01-15T10:03:02Z"}},
+			"stall": {
+				"since": "2026-01-15T10:04:10Z", "ended_at": null, "seconds": 74, "reason": "cluster_api_unreachable",
+				"side": "cluster", "message": "The Kubernetes API of cluster node-1 stopped answering.",
+				"readings": "load 9 on 2 CPUs", "byoc": true, "fix_command": "sudo systemctl restart k0scontroller",
+				"action": {"id": "restart_control_plane", "label": "Restart the control plane", "url": "https://kool.dev/deploys/1#stall"},
+				"team_notified_at": "2026-01-15T10:04:11Z", "kool_team_notified_at": null
+			},
+			"deadline_at": "2026-01-15T10:12:30Z"
+		},
+		"running_check": {"status": "done", "checked_at": "2026-01-15T10:15:00Z", "running": "previous", "message": "Your previous version is running (app 1/1 ready)."}
+	}`)
+
+	resp := &DeployStatusResponse{}
+	if err := json.Unmarshal(raw, resp); err != nil {
+		t.Fatalf("unexpected error decoding status: %v", err)
+	}
+
+	p := resp.Progress
+	if p == nil || p.Step != "rollout" || p.StepLabel != "Rolling out" || p.ElapsedSeconds != 222 || p.StepElapsedSeconds != 181 ||
+		p.ExpectedSeconds == nil || *p.ExpectedSeconds != 120 || p.State != "stalled" || p.DeadlineAt != "2026-01-15T10:12:30Z" || !p.IsStalled() || !p.HasElapsed {
+		t.Fatalf("bad decoded progress: %+v", p)
+	}
+
+	if pods := p.Pods["app"]; pods != (DeployServicePods{0, 1, "2026-01-15T10:03:02Z"}) {
+		t.Errorf("bad decoded pods: %+v", p.Pods)
+	}
+
+	s := p.Stall
+	if s == nil || s.Seconds != 74 || s.Reason != "cluster_api_unreachable" || s.Side != "cluster" || !s.BYOC || s.EndedAt != "" ||
+		s.FixCommand != "sudo systemctl restart k0scontroller" || s.Action == nil || s.Action.URL != "https://kool.dev/deploys/1#stall" ||
+		s.TeamNotifiedAt != "2026-01-15T10:04:11Z" || s.KoolTeamNotifiedAt != "" {
+		t.Errorf("bad decoded stall: %+v", s)
+	}
+
+	if c := resp.RunningCheck; c == nil || c.Status != "done" || c.Running != "previous" || c.Message != "Your previous version is running (app 1/1 ready)." {
+		t.Errorf("bad decoded running check: %+v", c)
+	}
+
+	// before anything is known, and on deploys created before DX-14
+	resp = &DeployStatusResponse{}
+	if err := json.Unmarshal([]byte(`{"id": 1, "status": "failed", "side": "app", "progress": null, "running_check": null}`), resp); err != nil {
+		t.Fatalf("unexpected error decoding status: %v", err)
+	}
+
+	if resp.Side != "app" || resp.Progress != nil || resp.RunningCheck != nil || resp.Progress.IsStalled() {
+		t.Errorf("bad decoded status without progress: %+v", resp)
+	}
+
+	resp = &DeployStatusResponse{}
+	if err := json.Unmarshal([]byte(`{"id": 1, "status": "deploying", "progress": {"step": "queued", "expected_seconds": null, "state": "ok", "pods": {}, "stall": null, "deadline_at": null}}`), resp); err != nil {
+		t.Fatalf("unexpected error decoding status: %v", err)
+	}
+
+	if p := resp.Progress; p == nil || p.ExpectedSeconds != nil || p.Stall != nil || p.DeadlineAt != "" || len(p.Pods) != 0 || p.IsStalled() || p.HasElapsed {
+		t.Errorf("bad decoded queued progress: %+v", resp.Progress)
+	}
+}
+
+// TestDeployStatusToleratesOddExtras checks that the extras of a status in
+// a shape the CLI does not expect never fail the status check
+func TestDeployStatusToleratesOddExtras(t *testing.T) {
+	decode := func(raw string) *DeployStatusResponse {
+		t.Helper()
+		resp := &DeployStatusResponse{}
+		if err := json.Unmarshal([]byte(raw), resp); err != nil {
+			t.Fatalf("unexpected error decoding %s: %v", raw, err)
+		}
+		return resp
+	}
+
+	// PHP sends an empty map as a list, numbers may come as floats or
+	// strings, booleans as numbers
+	resp := decode(`{"id": 1, "status": "deploying", "progress": {"step": "rollout", "state": "stalled", "pods": [],
+		"elapsed_seconds": 222.0, "step_elapsed_seconds": "181", "expected_seconds": 120.0,
+		"stall": {"since": "2026-01-15T10:02:50Z", "seconds": 74.4, "side": "cluster", "byoc": 1, "action": "restart"}}}`)
+
+	p := resp.Progress
+	if p == nil || p.Pods == nil || len(p.Pods) != 0 || p.ElapsedSeconds != 222 || p.StepElapsedSeconds != 181 ||
+		p.ExpectedSeconds == nil || *p.ExpectedSeconds != 120 {
+		t.Fatalf("bad lenient progress: %+v", p)
+	}
+
+	if s := p.Stall; s == nil || s.Seconds != 74 || !s.BYOC || s.Side != "cluster" || s.Action != nil {
+		t.Errorf("bad lenient stall: %+v", p.Stall)
+	}
+
+	// an elapsed_seconds sent as null is not known
+	if p := decode(`{"id": 1, "status": "deploying", "progress": {"elapsed_seconds": null}}`).Progress; p == nil || p.HasElapsed {
+		t.Errorf("expected a null elapsed_seconds not known; got %+v", p)
+	}
+
+	// a service it cannot read is left out, the others are kept
+	resp = decode(`{"id": 1, "status": "deploying", "progress": {"step": "rollout", "pods": {"app": {"ready": "x"}, "worker": {"ready": 1.0, "desired": 1}}, "stall": "?"}}`)
+	if p := resp.Progress; p == nil || len(p.Pods) != 1 || p.Pods["worker"].Ready != 1 || p.Stall != nil {
+		t.Errorf("bad lenient pods: %+v", resp.Progress)
+	}
+
+	// extras it cannot read at all are nil, the status itself is kept
+	for _, raw := range []string{
+		`{"id": 1, "status": "deploying", "progress": "rolling out", "running_check": []}`,
+		`{"id": 1, "status": "deploying", "progress": {"step": 1}, "running_check": {"status": 2}}`,
+		`{"id": 1, "status": "deploying", "progress": {"elapsed_seconds": "soon"}}`,
+		`{"id": 1, "status": "deploying", "progress": {"stall": {"byoc": "maybe"}}}`,
+	} {
+		resp = decode(raw)
+		if resp.ID != 1 || resp.Status != "deploying" || resp.RunningCheck != nil {
+			t.Errorf("expected the status kept and the odd extras left out for %s; got %+v", raw, resp)
+		}
+		if strings.Contains(raw, `"stall"`) {
+			if resp.Progress == nil || resp.Progress.Stall != nil {
+				t.Errorf("expected only the stall left out for %s; got %+v", raw, resp.Progress)
+			}
+		} else if resp.Progress != nil {
+			t.Errorf("expected the progress left out for %s; got %+v", raw, resp.Progress)
+		}
+	}
+
+	// the status itself must still be read as before
+	if err := json.Unmarshal([]byte(`{"id": "x", "status": "deploying"}`), &DeployStatusResponse{}); err == nil {
+		t.Error("expected an unreadable status to fail as before")
+	}
+}

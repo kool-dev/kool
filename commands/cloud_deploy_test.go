@@ -229,7 +229,7 @@ func TestPollDeployStatusFinalStates(t *testing.T) {
 		fetch, calls := fakeDeployStatuses("building", "deploying", "deploying", final)
 		var waits []time.Duration
 
-		status, err := fake.pollDeployStatus(context.Background(), fetch, func(d time.Duration) { waits = append(waits, d) })
+		status, err := fake.pollDeployStatus(context.Background(), fetch, func(d time.Duration) { waits = append(waits, d) }, nil)
 
 		if err != nil {
 			t.Errorf("unexpected error polling until %s: %v", final, err)
@@ -256,7 +256,7 @@ func TestPollDeployStatusRetriesFailedChecks(t *testing.T) {
 	fetch, calls := fakeDeployStatuses("deploying", "", "", "", "deploying", "", "failed")
 	var waits []time.Duration
 
-	status, err := fake.pollDeployStatus(context.Background(), fetch, func(d time.Duration) { waits = append(waits, d) })
+	status, err := fake.pollDeployStatus(context.Background(), fetch, func(d time.Duration) { waits = append(waits, d) }, nil)
 
 	if err != nil {
 		t.Errorf("unexpected error when status checks recover: %v", err)
@@ -287,7 +287,7 @@ func TestPollDeployStatusGivesUp(t *testing.T) {
 	fetch, calls := fakeDeployStatuses("deploying", "", "", "", "", "", "success")
 	var waits []time.Duration
 
-	status, err := fake.pollDeployStatus(context.Background(), fetch, func(d time.Duration) { waits = append(waits, d) })
+	status, err := fake.pollDeployStatus(context.Background(), fetch, func(d time.Duration) { waits = append(waits, d) }, nil)
 
 	if err == nil || err.Error() != "failed checking deploy status 5 times in a row: 503 - unavailable" {
 		t.Errorf("unexpected error after failed status checks: %v", err)
@@ -316,7 +316,7 @@ func TestPollDeployStatusStopsOnceWaitingEnds(t *testing.T) {
 		if waits++; waits == 2 {
 			cancel()
 		}
-	})
+	}, nil)
 
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("expected polling to stop with the context error; got %v", err)
@@ -344,7 +344,7 @@ func TestPollDeployStatusStopsDuringCheck(t *testing.T) {
 		return nil, context.Canceled
 	}, func(time.Duration) {
 		t.Error("expected no wait once waiting ended")
-	})
+	}, nil)
 
 	if !errors.Is(err, context.Canceled) || status != nil {
 		t.Errorf("expected polling to stop with the context error; got %+v, %v", status, err)
@@ -395,12 +395,23 @@ func TestDeployFailedError(t *testing.T) {
 			"https://kool.dev/deploys/1",
 			"deploy failed: connect mysql://app:[REDACTED]@db/app failed\nHint: check DB_PASSWORD='[REDACTED]'\nDetail: DB_PASSWORD=[REDACTED] DB_HOST=db\nLogs available at: https://kool.dev/deploys/1",
 		},
+		{
+			// a Kubernetes event reason mentioning a secret is not a credential
+			api.DeployStatusResponse{Status: "failed", Error: "pods not ready",
+				Detail: "app: FailedToRetrieveImagePullSecret: Unable to retrieve some image pull secrets (registry-credentials); attempting to pull the image may not succeed."},
+			"",
+			"deploy failed: pods not ready\nDetail: app: FailedToRetrieveImagePullSecret: Unable to retrieve some image pull secrets (registry-credentials); attempting to pull the image may not succeed.",
+		},
 	}
 
 	for _, tt := range tests {
 		if err := deployFailedError(&tt.status, tt.logsURL); err.Error() != tt.expected {
 			t.Errorf("expected error %q; got %q", tt.expected, err.Error())
 		}
+	}
+
+	if err := deployFailedError(&tests[len(tests)-1].status, ""); !strings.Contains(err.Error(), "Unable to retrieve") {
+		t.Errorf("expected the event message kept readable; got %q", err.Error())
 	}
 }
 
