@@ -251,6 +251,11 @@ func (e *DefaultEndpoint) DoCall() (err error) {
 		return
 	}
 
+	if e.statusCode == http.StatusNoContent {
+		// nothing to parse, as from a DELETE
+		return
+	}
+
 	if err = json.Unmarshal(raw, e.response); err != nil {
 		err = fmt.Errorf("%v (parse error: %v", ErrUnexpectedResponse, err)
 	}
