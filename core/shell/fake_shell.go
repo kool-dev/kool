@@ -30,7 +30,11 @@ type FakeShell struct {
 	WarningOutput []interface{}
 	SuccessOutput []interface{}
 	InfoOutput    []interface{}
-	FOutput       string
+	// WarningLines, SuccessLines and InfoLines keep every message, in order
+	WarningLines []string
+	SuccessLines []string
+	InfoLines    []string
+	FOutput      string
 
 	CalledPrintln, CalledPrintf, CalledError, CalledWarning, CalledSuccess, CalledInfo bool
 
@@ -171,16 +175,19 @@ func (f *FakeShell) Error(err error) {
 func (f *FakeShell) Warning(out ...interface{}) {
 	f.CalledWarning = true
 	f.WarningOutput = out
+	f.WarningLines = append(f.WarningLines, fmt.Sprint(out...))
 }
 
 // Success is a mocked testing function
 func (f *FakeShell) Success(out ...interface{}) {
 	f.CalledSuccess = true
 	f.SuccessOutput = out
+	f.SuccessLines = append(f.SuccessLines, fmt.Sprint(out...))
 }
 
 // Info is a mocked testing function
 func (f *FakeShell) Info(out ...interface{}) {
 	f.CalledInfo = true
 	f.InfoOutput = out
+	f.InfoLines = append(f.InfoLines, fmt.Sprint(out...))
 }

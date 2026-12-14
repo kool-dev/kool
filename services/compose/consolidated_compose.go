@@ -14,12 +14,15 @@ import (
 )
 
 type DockerComposeConfig struct {
-	Services map[string]*struct {
-		Image   *interface{} `yaml:"image"`
-		Build   *interface{} `yaml:"build"`
-		Ports   []string     `yaml:"ports"`
-		Volumes []string     `yaml:"volumes"`
-	} `yaml:"services"`
+	Services map[string]*DockerComposeService `yaml:"services"`
+}
+
+// DockerComposeService is a docker-compose service, as far as kool reads it
+type DockerComposeService struct {
+	Image   *interface{} `yaml:"image"`
+	Build   *interface{} `yaml:"build"`
+	Ports   []string     `yaml:"ports"`
+	Volumes []string     `yaml:"volumes"`
 }
 
 func ParseConsolidatedDockerComposeConfig(workingDir string) (dockerComposeConfig *DockerComposeConfig, err error) {

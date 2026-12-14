@@ -1,11 +1,11 @@
 ---
 name: kool-cli
-description: Docker development environment CLI. Use for managing containers (start/stop/restart), executing commands in services, viewing logs, and running project scripts from kool.yml.
+description: The kool CLI - local Docker development (start/stop/restart containers, exec into services, logs, kool.yml scripts) and the kool cloud commands (deploy, logs, exec, destroy on Kool Cloud). Use when running kool commands. Writing kool.cloud.yml and a production Dockerfile is the kool-cloud-deploy skill.
 ---
 
 # Kool CLI
 
-Kool simplifies Docker-based development with commands for container lifecycle, service execution, and custom scripts.
+Kool simplifies Docker-based development with commands for container lifecycle, service execution, and custom scripts, and deploys the same project to Kool Cloud with `kool cloud`.
 
 ## Quick Reference
 
@@ -88,6 +88,47 @@ kool run <script>             # Run a script
 kool run <script> -- <args>   # Pass args (single-line scripts only)
 kool run -e VAR=1 <script>    # Run with environment variable
 ```
+
+## Kool Cloud (`kool cloud`)
+
+The full deploy guide (kool.cloud.yml, production Dockerfile, stack references) is the `kool-cloud-deploy` skill: https://kool.dev/skills/kool-cloud-deploy/SKILL.md. The commands:
+
+```bash
+kool cloud deploy --domain my-app.kool.cloud          # Build here, push, deploy; waits for the rollout
+kool cloud deploy --domain d --json                  # JSON result on stdout; a failure is one JSON object (code, hint, docs_url, logs_url) on stderr
+kool cloud logs --domain d app                       # Last 25 lines of a running service (-f, --tail 100)
+kool cloud logs --domain d -c daemon0 app            # A daemon's logs (daemon0, daemon1...)
+kool cloud exec --domain d app php artisan migrate   # Run a command in a running service
+kool cloud destroy --domain d                        # Delete the environment (destructive: ask first)
+kool cloud setup --yes                               # Writes kool.cloud.yml from docker-compose.yml without asking
+kool cloud setup --service app --public app --port app=80 --dry-run   # Pick services/port, print instead of writing
+```
+
+- **Token:** `KOOL_API_TOKEN` from the environment or the git-ignored `.env`. A first deploy to a new domain needs a project-scoped token. Never pass `--token`, never print or ask for the token in chat.
+- **Domain:** `--domain`, or `KOOL_DEPLOY_DOMAIN`. Run every command from the repo root.
+- **Foreground only:** a deploy takes minutes; run it with your longest tool timeout, never in the background. Never add `--verbose` (it prints secrets).
+- **Env vars** live in kool.cloud.yml: `environment:` as a map, or an env-file name (`environment: kool.deploy.env`, git-ignored, uploaded with the deploy). `"{{VAR}}"` is replaced by a variable set in the Kool panel; quote it. There is no CLI command to set variables.
+- **Databases** are kool.cloud.yml services too: a database container with `persists:` for its data, or `cloud: true` on a MySQL service for a managed database where the cluster offers one, read with `"{{KOOL_DATABASE_HOST}}"` and the other placeholders (https://kool.dev/docs/kool-cloud/managed-databases). There is no CLI database command; use `kool cloud exec` for a client inside the pod.
+- `logs` and `exec` reach running pods only.
+- **No prompts:** without a terminal (or with `--yes`, or `--json`) `kool cloud setup` never asks. It takes the flags, then defaults: every service with an image or build, `app` (or the first service with a port) public, each service's first port. `kool preset` and `kool create` take each question's default the same way; `--answer REF=value` sets one.
+- **`--json`** works on every `kool cloud` command (same as `--output json`). Results go to stdout and progress to stderr. `logs` and `exec` stream raw output; only their failures are JSON.
+
+**When a deploy fails**, the CLI prints `Error code: <code> (how to fix it: <url>)` (with `--output json`, the `code` and `docs_url` fields). Read the page as Markdown (`https://kool.dev/errors/<code>.md`), fix, deploy again:
+
+| Code | Do |
+|---|---|
+| `config-invalid` | Fix kool.cloud.yml at the file:line printed; every error is listed at once. |
+| `build-failed` | Fix the Dockerfile; reproduce with `docker build .`. |
+| `registry-failed` | Deploy again (each deploy gets fresh registry credentials); if the push keeps failing, check the network and shrink the image. |
+| `image-pull-failed` | Check the `image:` name and tag, or that the build pushed it. |
+| `crash-loop` | The container exits: run the image locally (`docker run`), fix its start command (`CMD`). |
+| `out-of-memory` | Raise `size:` on the service (`micro` is the default). |
+| `not-ready` | The new pods were not ready within the deploy's 5 minutes: the app must listen on 0.0.0.0 at `expose`, soon after it starts; check the port, env vars, database. |
+| `hook-failed` | A `before`/`after` command failed: run it locally, read `kool cloud logs`. |
+| `unschedulable` | The cluster has no room: lower `size`/`replicas`, or ask the human. |
+| `platform-timeout`, `cluster-unreachable`, `unknown-failure` | Not your code: deploy again once; if it repeats, tell the human with the logs URL. |
+| `deploy-cancelled` | The deploy was interrupted; nothing changed. Deploy again in the foreground. |
+| `cli-too-old` (HTTP 426) | Kool Cloud needs a newer kool CLI (`min_version`): ask the human to upgrade it (`curl -fsSL https://kool.dev/install \| bash`), then run the command again. |
 
 ## Global Options
 

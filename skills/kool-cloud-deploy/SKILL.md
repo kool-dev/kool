@@ -1,6 +1,6 @@
 ---
 name: kool-cloud-deploy
-description: Deploy an app to Kool Cloud (kool.dev) with `kool cloud deploy` - write kool.cloud.yml, a production Dockerfile and .dockerignore, deploy headless, read failures, verify with curl. Use when asked to deploy, ship, host or publish an app on Kool, Kool Cloud or a *.kool.cloud domain, or when the repo has a kool.cloud.yml. Local Docker work (kool start/exec/run) is the kool-cli skill.
+description: Deploy an app to Kool Cloud (kool.dev) with `kool cloud deploy` - write kool.cloud.yml, a production Dockerfile and .dockerignore, deploy headless, read failures, verify with curl. Use when asked to deploy, ship, host or publish an app on Kool, Kool Cloud or a *.kool.cloud domain, or when the repo has a kool.cloud.yml. The kool commands themselves (local Docker, kool cloud logs/exec, error codes) are the kool-cli skill.
 ---
 
 # Kool Cloud deploy
@@ -10,7 +10,8 @@ description: Deploy an app to Kool Cloud (kool.dev) with `kool cloud deploy` - w
 - `KOOL_API_TOKEN` set in the environment, or in the git-ignored `.env` that the CLI loads from the working directory. A new environment needs a **project-scoped** token. Never ask for the token in chat, never echo it, never pass `--token` (it shows in `ps` and shell history).
 - A domain: `<unique-name>.kool.cloud` has HTTPS at once; a custom domain needs its DNS pointed first (the panel shows the records).
 
-## Files: write them by hand (`kool cloud setup` exits without a TTY)
+## Files: write them, or start from `kool cloud setup --yes`
+With a docker-compose.yml, `kool cloud setup --yes` (kool 3.11 and later) writes a starting kool.cloud.yml from its services without asking; `--dry-run` prints it instead, and `--service`, `--public` and `--port <svc>=<port>` pick what it would default. It writes no production Dockerfile: review and complete what it wrote against the rules below. Older versions exit without a TTY, so write the files by hand:
 `kool.cloud.yml` at the repo root (`kool.deploy.yml` is the legacy name), a production `Dockerfile`, a `.dockerignore`, and optionally a git-ignored env file. No docker-compose.yml is needed. Smallest valid config:
 ```yaml
 # kool.cloud.yml
@@ -23,11 +24,11 @@ services:
 - `build`: a directory, or `{context: ., dockerfile: Dockerfile.prod, args: {K: "v"}}`. The map form needs `context`, and `dockerfile` is relative to the repo root. `image: name:tag` instead of `build` deploys a prebuilt image.
 - `public: true` on one service. A list `[{port: 80}, {port: 3000, path: /ws}]` routes a path prefix to another port, and strips the prefix.
 - `environment`: a map (plain env vars) or an env-file name (stored as a Secret). `"{{VAR}}"` is replaced by the environment variable VAR set in the Kool panel. Always quote placeholders; an unknown VAR stays literal.
-- `size`: `micro` (the default: 128m CPU, 256Mi RAM), `small`, `medium`, `large`, `xlarge`, `2xlarge`. Each size doubles the one before, trials cap at `medium`, and cron and hooks default to `medium`. `replicas: N` adds pods.
+- `size`: `micro`, then multiples of it: `small` ×2, `medium` ×4, `large` ×8, `xlarge` ×16, `2xlarge` ×32, `3xlarge` ×48, `4xlarge` ×64. On the shared Kool Cloud cluster `micro` is 128m CPU and 256Mi RAM and is the default; a BYOC cluster or an environment can set its own base and default size, so don't promise absolute numbers there. Trials cap at `medium`, and cron and hooks default to `medium`. `replicas: N` adds pods.
 - `persists: {size: 1Gi, paths: [{path: /app/data}]}` gives one disk per service. It makes every deploy stop-then-start (seconds of downtime) and pins the pods to one node. `sync: true` copies the image's copy of the path over the disk at **every pod start**: use it for skeleton folders, never for a database file. Relative paths need `root: /app`.
 - `daemons: [{command: [...], size: small}]` are long-running extra containers in the same pod (queue workers), named `daemon0`, `daemon1`. If one crash-loops, the deploy fails.
 - `cron: [{schedule: "*/5 * * * *", command: [...]}]` is a Kubernetes CronJob: a fresh pod per run, on the UTC clock.
-- `before: [[cmd, arg]]` runs as an init container of **every new pod**. That includes the first deploy (the docs saying otherwise are stale), but also every restart, reschedule and replica. If it fails, the pod never starts and the deploy fails.
+- `before: [[cmd, arg]]` runs as an init container of **every new pod**. That includes the first deploy, but also every restart, reschedule and replica. If it fails, the pod never starts and the deploy fails.
 - `after: [[cmd, arg]]` runs **once per deploy**, as a Job after the new pods are up. If it fails, the release rolls back.
 - Hooks, daemons and cron run with the same image, env and persisted paths. Their command is passed as **arguments to the image's ENTRYPOINT**, so start your app with `CMD`, and keep any `ENTRYPOINT` one that `exec`s its arguments.
 - Services reach each other by service name (`cache:6379`).
@@ -39,10 +40,12 @@ services:
 - **Add a `.dockerignore`**: `.git`, `.env*`, the env file, `node_modules`, build output, `*.db`, and `vendor` for PHP. Without it, secrets and host binaries end up in the image.
 - **Deploy** with `kool cloud deploy --domain <domain>` from the repo root, in the **foreground**, with your shell tool's longest timeout (20 minutes or more; a deploy usually takes 3 to 8 minutes, longer under QEMU). Never background it, and never end your turn while it runs. Interrupting it before `Deploy started.` cancels the deploy (kool 3.10 and later exit 130 on Ctrl-C, 143 on SIGTERM; nothing was deployed); after that line the rollout continues on the server.
 - **Never use `--verbose`.** It prints the registry password and every environment variable. Never paste output that holds secrets.
-- **Logs and shell:** `kool cloud logs --domain <d> <service>` (add `-c daemon0`, `-f` or `--tail 100`), and `kool cloud exec --domain <d> <service> <cmd>` (don't add `--`). Both see running pods only. They use your local `kubectl`, or else pull the `kooldev/toolkit:full` image.
+- **Logs, shell, destroy:** see the `kool cloud` section of the kool-cli skill (https://kool.dev/skills/kool-cli/SKILL.md). `kool cloud exec --domain <d> <service> <cmd>` takes the command as it is (don't add `--`).
 - **Verify.** `Deploy finished` means the rollout finished, not that the app works. Run `curl -sS -o /dev/null -w '%{http_code}\n' https://<domain>/`, then a real page or API call, checking its content.
 
 ## When it fails
+A failed deploy prints the reason, a `Hint:` and `Error code: <code> (how to fix it: <url>)` (kool 3.10 and later); with `--output json` it is one object with `code`, `hint`, `docs_url` and `logs_url` (each when known). What to do for each code is the table in the kool-cli skill, and every fix page is Markdown at `https://kool.dev/errors/<code>.md`. The messages below come without a code, mostly before anything is built:
+
 | CLI prints | Do |
 |---|---|
 | `could not find required file 'kool.cloud.yml'`, `no kool.cloud.yml config files found` | Run from the repo root and create the file. |
@@ -52,7 +55,8 @@ services:
 | `yaml: ...`, `cannot unmarshal` | Fix the YAML: `expose` must be an int and `{{ }}` must be quoted. |
 | `missing deploy domain` | Pass `--domain <domain>`. |
 | `missing Kool.dev Cloud API token` | Ask the human to export `KOOL_API_TOKEN`. |
-| `setup command is not available in non-interactive mode` | Write the files yourself. |
+| `setup command is not available in non-interactive mode` (kool 3.10 and older) | Write the files yourself, or upgrade and use `kool cloud setup --yes`. |
+| `426 - ...`, `Error code: cli-too-old` | Kool Cloud needs a newer kool CLI: ask the human to upgrade it. |
 | `file not found, not including on tarball: X` | Create X (the env file) first, or the deploy fails on the server. |
 | `401 - Unauthenticated.` | The token is wrong or revoked: ask the human. |
 | `402 - Your trial has expired...` | The human must add a payment method. |
@@ -60,19 +64,21 @@ services:
 | `token > This token is scoped to environment 'X'` | Deploy to domain X. |
 | `environment > Token does not have permission for this environment.` | Another team owns the domain: pick another name. |
 | `deploy > Kool Cloud no longer builds images...` | Upgrade the kool CLI. |
-| A Docker build error | Fix the Dockerfile; reproduce with `docker build .`. |
+| `building images failed: ...` with no `Error code:` line | Fix the Dockerfile; reproduce with `docker build .`. |
 | `qemu: uncaught target signal 11`, `exec format error` during the build | Move that step into a `$BUILDPLATFORM` stage. |
 | `Cannot connect to the Docker daemon` | Ask the human to start Docker. |
-| `deploy failed` | Read the reason; see below. |
+| `deploy failed` and nothing after it (kool 3.9 and older) | Read the reason from the API; see below. |
 | `timeout waiting deploy to finish` | The CLI stopped waiting (15 minutes; 3.9.0 also stops on one failed status check). Check the status and curl the URL before redeploying. |
 | `500 - Server Error` from `logs` or `exec` | Nothing is running for that service yet, for example because the first deploy rolled back. |
 
-**Reading why a deploy failed.** Don't use `--verbose`. Take the ID from `Logs available at: https://kool.dev/deploys/<ID>?source=cli` and run this (the `printf` keeps the token out of argv):
+**Reading why a deploy failed with an older CLI.** Don't use `--verbose`. Take the ID from `Logs available at: https://kool.dev/deploys/<ID>?source=cli` and run this (the `printf` keeps the token out of argv):
 ```bash
 curl -sS -H @<(printf 'Authorization: Bearer %s\n' "$KOOL_API_TOKEN") -H 'Accept: application/json' \
   "https://kool.dev/api/deploy/<ID>/status" | jq -r '.status, .error'
 ```
-Without `jq`, drop the pipe: the JSON is small. Newer CLIs print the reason after `deploy failed:` themselves.
+Without `jq`, drop the pipe: the JSON is small.
+
+**Common reasons** (whatever printed them):
 - `context deadline exceeded`, or pods not ready: the new pods were not ready within 5 minutes and the deploy rolled back. A container must accept TCP on `expose` within about 40 seconds of starting. Suspects, in order:
   - a wrong-arch image;
   - the app listening on 127.0.0.1 or on another port;
@@ -87,6 +93,7 @@ Without `jq`, drop the pipe: the JSON is small. Newer CLIs print the reason afte
 
 ## Stack references (read the one that matches)
 - Laravel: [references/laravel.md](references/laravel.md)
+- Laravel Octane (Swoole, RoadRunner): [references/laravel-octane.md](references/laravel-octane.md), on top of the Laravel one
 - Static HTML: [references/static.md](references/static.md)
 - Vite/React SPA: [references/spa.md](references/spa.md)
 - Next.js, with Prisma and SQLite: [references/nextjs.md](references/nextjs.md)

@@ -34,6 +34,8 @@ type DefaultParser struct {
 	presetID string
 
 	execRunner *automate.Executor
+
+	useDefaults bool
 }
 
 // Parser holds presets parsing logic
@@ -46,6 +48,9 @@ type Parser interface {
 	Add(string, shell.Shell) error
 
 	PrepareExecutor(shell.Shell, automate.Answers, bool)
+	// SetUseDefaults makes questions without an answer take their default
+	// instead of prompting; call it before PrepareExecutor
+	SetUseDefaults(bool)
 }
 
 // NewParser creates a new preset default parser
@@ -188,6 +193,13 @@ func (p *DefaultParser) Create(preset string) (err error) {
 func (p *DefaultParser) PrepareExecutor(sh shell.Shell, answers automate.Answers, noInteraction bool) {
 	p.execRunner = automate.NewExecutor(sh, p.getSourceFile)
 	p.execRunner.SetAnswers(answers, noInteraction)
+	p.execRunner.SetUseDefaults(p.useDefaults)
+}
+
+// SetUseDefaults makes questions without an answer take their default
+// instead of prompting; call it before PrepareExecutor
+func (p *DefaultParser) SetUseDefaults(useDefaults bool) {
+	p.useDefaults = useDefaults
 }
 
 func (p *DefaultParser) Add(recipe string, sh shell.Shell) (err error) {

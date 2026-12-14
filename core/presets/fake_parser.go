@@ -19,6 +19,8 @@ type FakeParser struct {
 		NoInteraction bool
 	}
 
+	CalledSetUseDefaults []bool
+
 	MockExists     bool
 	MockGetTags    []string
 	MockGetPresets map[string]string
@@ -74,4 +76,9 @@ func (f *FakeParser) Add(tag string, sh shell.Shell) (err error) {
 	f.CalledAdd = true
 	err = f.MockAdd
 	return
+}
+
+// SetUseDefaults records whether defaults were asked for
+func (f *FakeParser) SetUseDefaults(useDefaults bool) {
+	f.CalledSetUseDefaults = append(f.CalledSetUseDefaults, useDefaults)
 }

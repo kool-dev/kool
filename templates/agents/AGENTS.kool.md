@@ -7,12 +7,13 @@
 - `kool logs -f <service>`
 - `kool run <script>`; list scripts with `kool run --json`
 
-**Deploy to Kool Cloud.** The full guide is the `kool-cloud-deploy` skill (github.com/kool-dev/kool, `skills/kool-cloud-deploy`). Docs: https://kool.dev/docs/kool-cloud/kool-cloud-yml-reference
+**Deploy to Kool Cloud.** The full guide is the `kool-cloud-deploy` skill: https://kool.dev/skills/kool-cloud-deploy/SKILL.md (`kool agents install` puts it where your agent reads skills). Docs: https://kool.dev/docs/kool-cloud/kool-cloud-yml-reference
 
-- **Files.** Write them by hand: `kool cloud setup` needs a TTY.
+- **Files.** With a docker-compose.yml, `kool cloud setup --yes` writes kool.cloud.yml from it without asking (kool 3.11 and later; `--service`, `--public`, `--port <svc>=<port>`, `--dry-run`); review what it wrote. Otherwise, or on older versions, write them by hand.
   - `kool.cloud.yml` at the repo root, plus a production `Dockerfile` and a `.dockerignore` (`.git`, `.env*`, env files, `node_modules`, build output, `*.db`).
   - No docker-compose.yml is needed. If one exists, its services deploy too, unless kool.cloud.yml sets `deploy: false` on them.
   - Minimal config: `services: {app: {build: ., expose: <port>, public: true}}`. `build` is a directory, not a Dockerfile path. `expose` is an integer and is required by `public`. The app must listen on 0.0.0.0:<port>.
+- **Output.** Add `--json` (or `--output json`) to a `kool cloud` command: the result is JSON on stdout, progress goes to stderr, and a failure is one JSON object (`error`, `code`, `hint`, `docs_url`). `cli-too-old` means upgrade the CLI.
 - **Token.** It comes from `KOOL_API_TOKEN` in the environment or the git-ignored `.env`. Never pass `--token`, never print the token, never ask for it in chat.
 - **Deploy.** Run `kool cloud deploy --domain <unique-name>.kool.cloud` from the repo root, in the foreground, with the longest tool timeout (20 minutes or more). Never background it, and never end the session while it runs.
 - **Architecture.** Don't pass `--platform`: the CLI builds for the cluster's architecture as Kool Cloud reports it (linux/amd64 on the shared cloud), and linux/amd64 when it reports none. For a BYOC cluster, pass `--platform linux/arm64` only if the CLI says Kool Cloud did not report the architecture and the user says its nodes are arm64. When the machine's architecture differs from the cluster's (Apple Silicon to amd64), build JS/assets in a `FROM --platform=$BUILDPLATFORM` stage (needs BuildKit), because QEMU can segfault.
@@ -23,6 +24,7 @@
   - Hook, `daemons` and `cron` commands are passed as arguments to the image ENTRYPOINT, so start the app with `CMD`.
 - **Debug.**
   - `kool cloud logs --domain <d> <service>` (daemons: `-c daemon0`) and `kool cloud exec --domain <d> <service> <cmd>`.
+  - With the `kool` MCP server connected (https://kool.dev/mcp, set up by `kool agents install`), its tools give an environment's status, explain a failed deploy and read deploy logs. Deploying new code is still `kool cloud deploy`.
   - On `deploy failed`, read `.error` from `GET https://kool.dev/api/deploy/<ID>/status`. The ID is in the printed `Logs available at:` URL; the skill shows a token-safe curl.
   - "Pods not ready" or `context deadline exceeded` means the new pods weren't ready within 5 minutes and the deploy rolled back. Common causes:
     - a wrong-arch image;
