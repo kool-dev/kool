@@ -16,3 +16,8 @@ func SetBaseURL(url string) {
 func SetCliVersion(v string) {
 	cliVersion = v
 }
+
+// BaseURL is the Kool API URL endpoints are called on
+func BaseURL() string {
+	return apiBaseURL
+}

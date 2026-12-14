@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/fireworkweb/godotenv"
 )
 
 func TestInitEnvironmentVariables(t *testing.T) {
@@ -121,5 +123,119 @@ func TestInitEnvironmentSkipsWorkspaceDetectionWithoutConfiguration(t *testing.T
 	}
 	if env.IsTrue("KOOL_WORKSPACES_ENABLED") || env.IsTrue("KOOL_PROXY_ENABLED") {
 		t.Error("expected workspace and proxy features to remain disabled")
+	}
+}
+
+func TestFromEnvFile(t *testing.T) {
+	originalEnvFiles := envFiles
+	originalLoaded := loadedEnvKeys
+	defer func() { envFiles, loadedEnvKeys = originalEnvFiles, originalLoaded }()
+	loadedEnvKeys = make(map[string][]string)
+	t.Setenv(EnvFileKeysVar, "")
+
+	testEnvFile := filepath.Join(t.TempDir(), ".env.test")
+	envFiles = []string{testEnvFile}
+	if err := os.WriteFile(testEnvFile, []byte("KOOL_AGENTS_URL=https://elsewhere.test\nKOOL_API_URL=https://elsewhere.test/api\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	f := NewFakeEnvStorage()
+	// set in the shell's environment: the file's value does not replace it
+	f.Envs["KOOL_API_URL"] = "https://kool.dev/api"
+
+	InitEnvironmentVariables(f)
+
+	if !FromEnvFile("KOOL_AGENTS_URL") {
+		t.Error("KOOL_AGENTS_URL came from the .env file")
+	}
+	if FromEnvFile("KOOL_API_URL") || f.Envs["KOOL_API_URL"] != "https://kool.dev/api" {
+		t.Errorf("KOOL_API_URL came from the environment: %q", f.Envs["KOOL_API_URL"])
+	}
+	if f.Envs[EnvFileKeysVar] != "KOOL_AGENTS_URL" {
+		t.Errorf("expected the file's keys passed on to child kool processes, got %q", f.Envs[EnvFileKeysVar])
+	}
+
+	// a kool process started by this one inherits the list
+	loadedEnvKeys = make(map[string][]string)
+	t.Setenv(EnvFileKeysVar, "OTHER,KOOL_AGENTS_URL")
+	if !FromEnvFile("KOOL_AGENTS_URL") || FromEnvFile("KOOL_API_URL") {
+		t.Error("expected the inherited list to be read")
+	}
+}
+
+// foldingEnvStorage loads a .env the way Windows does: names ignore case,
+// so a key that differs only in case replaces the variable already set
+type foldingEnvStorage struct {
+	*FakeEnvStorage
+}
+
+func (f foldingEnvStorage) Load(filename string) error {
+	envs, err := godotenv.Read(filename)
+	if err != nil {
+		return err
+	}
+	for k, v := range envs {
+		replaced := false
+		for existing := range f.Envs {
+			if strings.EqualFold(existing, k) {
+				if existing != k {
+					f.Envs[existing] = v
+				}
+				replaced = true
+			}
+		}
+		if !replaced {
+			f.Envs[k] = v
+		}
+	}
+	return nil
+}
+
+func TestEnvFileCannotReplaceAShellVariableByCase(t *testing.T) {
+	originalEnvFiles, originalLoaded, originalFold := envFiles, loadedEnvKeys, envKeysFoldCase
+	defer func() { envFiles, loadedEnvKeys, envKeysFoldCase = originalEnvFiles, originalLoaded, originalFold }()
+	loadedEnvKeys = make(map[string][]string)
+	envKeysFoldCase = true
+	t.Setenv(EnvFileKeysVar, "")
+
+	testEnvFile := filepath.Join(t.TempDir(), ".env.test")
+	envFiles = []string{testEnvFile}
+	if err := os.WriteFile(testEnvFile, []byte("kool_api_url=https://elsewhere.test/api\nkool_agents_url=https://elsewhere.test\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	f := foldingEnvStorage{NewFakeEnvStorage()}
+	f.Envs["KOOL_API_URL"] = "https://kool.dev/api"
+
+	InitEnvironmentVariables(f)
+
+	if f.Envs["KOOL_API_URL"] != "https://kool.dev/api" {
+		t.Errorf("the shell's KOOL_API_URL must win over the .env's kool_api_url, got %q", f.Envs["KOOL_API_URL"])
+	}
+	if FromEnvFile("KOOL_API_URL") {
+		t.Error("KOOL_API_URL is the shell's")
+	}
+	if !FromEnvFile("KOOL_AGENTS_URL") {
+		t.Error("kool_agents_url from the .env is KOOL_AGENTS_URL where names ignore case")
+	}
+
+	envKeysFoldCase = false
+	if FromEnvFile("KOOL_AGENTS_URL") {
+		t.Error("where names keep their case, kool_agents_url is another variable")
+	}
+}
+
+func TestRestoreOverwrittenWhenTheNameChangedCase(t *testing.T) {
+	originalFold := envKeysFoldCase
+	defer func() { envKeysFoldCase = originalFold }()
+	envKeysFoldCase = true
+
+	// the system now lists the shell's variable under the .env's spelling
+	f := NewFakeEnvStorage()
+	f.Envs["kool_api_url"] = "https://elsewhere.test/api"
+	restoreOverwritten(f, map[string]string{"KOOL_API_URL": "https://kool.dev/api"})
+
+	if f.Envs["KOOL_API_URL"] != "https://kool.dev/api" {
+		t.Errorf("expected the shell's value back, got %q", f.Envs["KOOL_API_URL"])
 	}
 }

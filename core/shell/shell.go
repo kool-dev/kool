@@ -372,12 +372,12 @@ func Error(err error) {
 
 // Warning warning message
 func Warning(out ...interface{}) {
-	NewShell().Warning(out)
+	NewShell().Warning(out...)
 }
 
 // Success success message
 func Success(out ...interface{}) {
-	NewShell().Success(out)
+	NewShell().Success(out...)
 }
 
 func (s *DefaultShell) execute(cmd *exec.Cmd) (err error) {

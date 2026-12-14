@@ -34,6 +34,8 @@ type Executor struct {
 	answers Answers
 	// noInteraction fails questions without an answer instead of prompting
 	noInteraction bool
+	// useDefaults takes a question's default answer instead of prompting
+	useDefaults bool
 	// copiedFiles contains files available to a following replace action
 	copiedFiles []string
 }
@@ -59,8 +61,26 @@ func (e *Executor) SetAnswers(answers Answers, noInteraction bool) {
 	e.noInteraction = noInteraction
 }
 
+// SetUseDefaults makes a question without an answer take its default (when
+// it has one) instead of prompting, as happens without a terminal
+func (e *Executor) SetUseDefaults(useDefaults bool) {
+	e.useDefaults = useDefaults
+}
+
 func (e *Executor) canPrompt() bool {
-	return !e.noInteraction && e.sh.IsTerminal()
+	return !e.noInteraction && !e.useDefaults && e.sh.IsTerminal()
+}
+
+// takesDefaults tells whether a question without an answer takes its
+// default: with --yes, or without a terminal; never with --no-interaction
+// alone, which requires every answer
+func (e *Executor) takesDefaults() bool {
+	return e.useDefaults || (!e.noInteraction && !e.sh.IsTerminal())
+}
+
+// tookDefault says which default a question took, and how to pick another
+func (e *Executor) tookDefault(ref, question, value string) {
+	e.sh.Printf("→ %s %s (default; --answer '%s=<value>' for another)\n", question, value, questionKey(ref, question))
 }
 
 func (e *Executor) missingAnswer(ref, question string, options []apiOption) error {
@@ -285,6 +305,9 @@ func (e *Executor) prompt(action *Action) (err error) {
 		}
 		pick = option.Value
 		e.sh.Printf("→ %s %s\n", action.Prompt, pick)
+	} else if _, hasDefault := optionsMap[action.Default]; hasDefault && e.takesDefaults() {
+		pick = action.Default
+		e.tookDefault(action.Ref, action.Prompt, pick)
 	} else if !e.canPrompt() {
 		return e.missingAnswer(action.Ref, action.Prompt, labelOptions(optionsList))
 	} else if pick, err = e.prompter.Ask(action.Prompt, optionsList); err != nil {
@@ -310,6 +333,9 @@ func (e *Executor) inputValue(action *Action) (err error) {
 	value, found := e.answers.lookup(action.Ref, action.Input)
 	if found {
 		e.sh.Printf("→ %s %s\n", action.Input, value)
+	} else if action.Default != "" && e.takesDefaults() {
+		value = action.Default
+		e.tookDefault(action.Ref, action.Input, value)
 	} else if !e.canPrompt() {
 		return e.missingAnswer(action.Ref, action.Input, nil)
 	} else if value, err = e.input.Input(action.Input, action.Default); err != nil {
@@ -393,6 +419,15 @@ func (e *Executor) api(action *Action) (err error) {
 				return
 			}
 			continue
+		}
+		if defaultValue != "" && e.takesDefaults() {
+			if option, matchErr := matchOption(defaultValue, values); matchErr == nil && option.Value == defaultValue {
+				e.tookDefault(field.Ref, field.Prompt, option.Label)
+				if err = e.setAPIValue(field.Ref, option.Value); err != nil {
+					return
+				}
+				continue
+			}
 		}
 		if !e.canPrompt() {
 			return e.missingAnswer(field.Ref, field.Prompt, values)

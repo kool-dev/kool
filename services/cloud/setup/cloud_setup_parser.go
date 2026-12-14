@@ -25,7 +25,8 @@ func (s *DefaultCloudSetupParser) ConfigFilePath() string {
 }
 
 func (s *DefaultCloudSetupParser) HasDeployConfig() (has bool) {
-	_, err := os.Stat(s.ConfigFilePath())
+	// Lstat: a symbolic link, even a broken one, is a config kool keeps
+	_, err := os.Lstat(s.ConfigFilePath())
 
 	return err == nil
 }

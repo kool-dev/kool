@@ -13,14 +13,13 @@ services:
   app:
     # ...
 
-    # The 'before' hook is a special section where we can define commands to be executed
-    # right before a new deployment happens.
-    # ATTENTION: current limitation - can only have a 'before' hook after a first deploy has created the environment.
+    # The 'before' hook runs as an init container of every new pod, before the
+    # app container starts. That includes the first deploy, and also every restart,
+    # reschedule and extra replica, so keep it idempotent.
     before:
       - [ sh, run-database-migrations.sh, arg1, arg2 ]
 
-    # The 'after' hook is a special section where we can define procedures to be executed
-    # right after a new deployment finishes.
+    # The 'after' hook runs once per deploy, as a Job, after the new pods are up.
     after:
       - [ sh, run-cache-version-update.sh, arg1, arg2 ]
 ```
@@ -29,6 +28,7 @@ services:
 
 Please notice that these lifecycle hooks are required for the new deploy to be successful—this means that **if any of them fail**—either `before` or `after` newly deployed container versions are running—**the whole deploy is going to be rolled back**. As you can imagine, this poses a challenge, especially on database migrations since they can be problematic and not backwards compatible with the previously running container version.
 
-## Limitations
+## When each hook runs
 
-The `before` hook can only be used after a first deploy has succeded for your environment - that is a limitation that should be lifted in the future, but currently can halt your first deploy if it includes a `before` hook.
+- `before` runs as an init container of **every new pod**: on the first deploy, on every later deploy, and whenever a pod is restarted, rescheduled or added by `replicas`. If it fails, the pod never starts and the deploy fails. Because it can run many times, and in parallel when there are several replicas, keep it idempotent.
+- `after` runs **once per deploy**, as a Job, after the new pods are up. If it fails, the release is rolled back.

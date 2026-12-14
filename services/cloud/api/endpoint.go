@@ -236,10 +236,17 @@ func (e *DefaultEndpoint) DoCall() (err error) {
 		// something went wrong
 		apiErr := new(ErrAPI)
 		if err = json.Unmarshal(raw, apiErr); err != nil {
-			err = fmt.Errorf("%v (parse error: %v)", ErrUnexpectedResponse, err)
-			return
+			if e.statusCode != http.StatusUpgradeRequired {
+				err = fmt.Errorf("%v (parse error: %v)", ErrUnexpectedResponse, err)
+				return
+			}
+			// a 426 says enough without a body: the CLI is too old
+			apiErr, err = new(ErrAPI), nil
 		}
 		apiErr.Status = e.statusCode
+		if apiErr.IsCLITooOld() {
+			apiErr.cliTooOld(resp.Header.Get(MinCLIVersionHeader), cliVersion)
+		}
 		err = apiErr
 		return
 	}

@@ -375,6 +375,7 @@ func TestAddCommands(t *testing.T) {
 	AddCommands(root)
 
 	var subcommands = map[string]bool{
+		"agents":      false,
 		"completion":  false,
 		"create":      false,
 		"cloud":       false,
