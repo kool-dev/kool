@@ -29,3 +29,5 @@ It prints the local address to use - `localhost.kool.cloud:<port>`, a name that 
 The tunnel goes through the cluster API, on port 6443. Some networks (corporate, hotel or public Wi-Fi) block that port; the command tells you so when it can't reach it.
 
 The API token needs the `exec` permission. For more details [check out the command documentation](/docs/commands/kool-cloud-tunnel).
+
+To reach a database, pass its name or ID instead of a service: `kool cloud tunnel --database db-orders` (`kool cloud db list` shows them). See [Managed databases](/docs/kool-cloud/managed-databases).

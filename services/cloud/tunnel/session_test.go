@@ -779,6 +779,47 @@ func TestRunAPIErrors(t *testing.T) {
 	}
 }
 
+func TestRunDatabaseAPIErrors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status      int
+		body        string
+		expected    []string
+		notExpected []string
+	}{
+		"permission by name": {403, `{"message":"This action is unauthorized."}`, []string{"'database' permission to open a tunnel to a database"}, nil},
+		"permission already said": {403, `{"message":"This API token lacks the 'database' permission.","code":"missing_permission"}`,
+			[]string{"lacks the 'database' permission"}, []string{"The API token needs"}},
+		"not found hint": {404, `{"message":"Database \"db-orders\" not found in team \"T\".","code":"database_not_found"}`,
+			[]string{"not found in team", "kool cloud db list"}, nil},
+		"ambiguous hint": {409, `{"message":"The name \"orders\" matches 2 databases.","code":"database_name_ambiguous","ids":[7,9]}`,
+			[]string{"matches 2 databases", "Pass the id instead"}, nil},
+		"API hint wins": {404, `{"message":"Database not found.","code":"database_not_found","hint":"Ask your team owner."}`,
+			nil, []string{"kool cloud db list"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.panel.openStatus, h.panel.openBody = tc.status, tc.body
+			h.options.Request = api.TunnelOpenRequest{Database: "db-orders"}
+			h.start()
+
+			err := h.wait(t)
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			for _, expected := range tc.expected {
+				if !strings.Contains(err.Error(), expected) {
+					t.Errorf("expected %q in %q", expected, err.Error())
+				}
+			}
+			for _, unexpected := range tc.notExpected {
+				if strings.Contains(err.Error(), unexpected) {
+					t.Errorf("did not expect %q in %q", unexpected, err.Error())
+				}
+			}
+		})
+	}
+}
+
 func TestRunLocalPortInUse(t *testing.T) {
 	busy, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

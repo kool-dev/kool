@@ -45,15 +45,30 @@ A managed database is not reachable from the internet. To use it from your machi
 # the database service of an environment
 kool cloud tunnel database --domain app.example.com
 
-# or a managed database by its ID, no environment needed
+# or any database of your team by its name or ID, no environment needed
+kool cloud tunnel --database db-orders
 kool cloud tunnel --database 42
 ```
+
+`kool cloud db list` lists the databases your API token reaches - the managed databases and the shared databases of your environments' services - with their name, kind, engine, version, status, where they run and ID. The names are the ones the dashboard shows; a managed database also answers to the name it was created with (`orders` for `db-orders`). Database names are unique within a team.
 
 The command prints a ready-to-use URL, such as `mysql://app:****@localhost.kool.cloud:54321/app`, and keeps the tunnel open until you press Ctrl-C. The password is masked unless you pass `--show-password`; `--json` prints the connection details as one JSON object, for scripts and coding agents. `localhost.kool.cloud` points to `127.0.0.1`: the tunnel listens on your machine only (where the name doesn't resolve to `127.0.0.1` alone, the command prints `127.0.0.1` instead). A tunnel lasts at most 8 hours, then closes itself (exit status 1); run the command again to reopen it.
 
 TLS works through the tunnel, but the server certificate won't match `localhost`: use `ssl-mode=REQUIRED` (MySQL) or `sslmode=require` (PostgreSQL) rather than `VERIFY_IDENTITY` / `verify-full`.
 
-The API token needs the `database` permission. For more details [check out the command documentation](/docs/commands/kool-cloud-tunnel).
+#### Reading a database's credentials
+
+`kool cloud db secret` prints what an application connects with - host, port, database, username, password and a connection URL:
+
+```bash
+kool cloud db secret db-orders
+kool cloud db secret db-orders --field password   # one value alone, for scripts
+kool cloud db secret db-orders --json
+```
+
+The host is the address inside the cluster, which your deployed services use; from your machine, open a tunnel. The credentials are printed on stdout only, every read is recorded in your team's activity log, and admin passwords are never returned.
+
+The API token needs the `database` permission. A token scoped to one environment reaches only the managed databases linked to that environment and that environment's own shared databases; use a team or project token for the others. For more details check out the [`kool cloud tunnel`](/docs/commands/kool-cloud-tunnel) and [`kool cloud db`](/docs/commands/kool-cloud-db) command documentation.
 
 #### Caveats of using managed shared database
 

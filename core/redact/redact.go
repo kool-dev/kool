@@ -42,7 +42,7 @@ var (
 	loginFlags = map[string]bool{"u": true, "username": true, "p": true}
 
 	bearerRe      = regexp.MustCompile(`(?i)\b(bearer\s+)[A-Za-z0-9._~+/=\-]+`)
-	urlUserinfoRe = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.\-]*://[^\s:/@]+:)[^\s/@]+@`)
+	urlUserinfoRe = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.\-]*://[^\s:/@]*:)[^\s/@]+@`)
 	keySepRe      = regexp.MustCompile(`([A-Za-z0-9_.\-]+)("?[ \t]*[=:][ \t]*"?)`)
 	valueRe       = regexp.MustCompile(`^[^\s"'&,;]+`)
 	tokenRunRe    = regexp.MustCompile(`[A-Za-z0-9_+/\-]{32,}={0,2}`)
