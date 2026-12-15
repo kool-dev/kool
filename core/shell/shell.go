@@ -287,6 +287,30 @@ type ReportedError struct{ Err error }
 func (e ReportedError) Error() string { return e.Err.Error() }
 func (e ReportedError) Unwrap() error { return e.Err }
 
+// plainMessager is an error with a plain form for the JSON error object (an
+// API error, whose Error() frames it for a terminal: status line, hint,
+// error code), the rest being fields of their own
+type plainMessager interface {
+	error
+	PlainMessage() string
+}
+
+// jsonErrorMessage is the "error" of the JSON error object: err's message,
+// with an error in its tree that has a plain form replaced by that form, so
+// a wrapping context ("deploy failed: …") is kept
+func jsonErrorMessage(err error) string {
+	msg := err.Error()
+
+	var plain plainMessager
+	if errors.As(err, &plain) {
+		if framed := plain.Error(); framed != "" && strings.Contains(msg, framed) {
+			msg = strings.Replace(msg, framed, plain.PlainMessage(), 1)
+		}
+	}
+
+	return strings.TrimSpace(msg)
+}
+
 // Error error output
 func (s *DefaultShell) Error(err error) {
 	var reported ReportedError
@@ -294,7 +318,7 @@ func (s *DefaultShell) Error(err error) {
 		return
 	}
 	if s.IsJSONOutput() {
-		out := map[string]interface{}{"error": err.Error(), "suggestions": []string{}}
+		out := map[string]interface{}{"error": jsonErrorMessage(err), "suggestions": []string{}}
 		for k, v := range errorFields(err) {
 			if _, taken := out[k]; !taken {
 				out[k] = v

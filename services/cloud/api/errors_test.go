@@ -118,3 +118,23 @@ func TestConfigIssueLocation(t *testing.T) {
 		t.Error("an issue without file nor path should be headed by its code")
 	}
 }
+
+func TestErrAPIPlainMessage(t *testing.T) {
+	plain := &ErrAPI{Status: 404, Message: "Database \"x\" not found.", Hint: "run kool cloud db list", Code: "database_not_found"}
+	if got := plain.PlainMessage(); got != `Database "x" not found.` {
+		t.Fatalf("PlainMessage() = %q", got)
+	}
+
+	withFields := &ErrAPI{Status: 422, Message: "The given data was invalid.", Errors: map[string]interface{}{
+		"name":   []interface{}{"The name is taken."},
+		"engine": []interface{}{"The engine is invalid."},
+	}}
+	if got := withFields.PlainMessage(); got != "The given data was invalid.\nengine > The engine is invalid.\nname > The name is taken." {
+		t.Fatalf("PlainMessage() = %q", got)
+	}
+
+	empty := &ErrAPI{Status: 500}
+	if got := empty.PlainMessage(); got == "" {
+		t.Fatal("PlainMessage() of an error with no message must not be empty")
+	}
+}
