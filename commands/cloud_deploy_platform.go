@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 // defaultBuildPlatform is what deploy images are built for when neither the
@@ -45,7 +46,17 @@ var platformVariant = regexp.MustCompile(`^v[0-9]+$`)
 
 // buildPushImage builds and pushes one service image; a variable so tests
 // can see what it is called with
-var buildPushImage = cloud.BuildPushImageForDeploy
+var buildPushImage = cloud.BuildPushImage
+
+// detectBuilder reads what the local Docker build can do; a variable so
+// tests can choose
+var detectBuilder = func() cloud.BuilderInfo {
+	return cloud.DetectBuilder(detectBuilderTimeout)
+}
+
+// detectBuilderTimeout bounds each docker command that reads what the
+// local build can do
+const detectBuilderTimeout = 10 * time.Second
 
 // platformArch returns the CPU architecture of an image platform written
 // linux/<arch>[/<variant>] (linux/arm64, linux/arm64/v8) or as a bare known
@@ -242,15 +253,31 @@ func (d *KoolDeploy) unpinnedServices(arch string) (names []string) {
 // buildImages builds and pushes the image of every service that has one to
 // build, for platform. A failure is reported to the deploy with reportError
 // and returned.
-func (d *KoolDeploy) buildImages(deployCreated *api.DeployCreateResponse, platform string, reportError func(error) error) (err error) {
+func (d *KoolDeploy) buildImages(target cloud.BuildTarget, platform string, reportError func(error) error) (images api.DeployImages, err error) {
+	images = api.DeployImages{}
+
+	services := d.buildingServices()
+	if len(services) == 0 {
+		return
+	}
+
 	d.Shell().Info("Building images...")
 
-	for _, svcName := range d.buildingServices() {
+	opts := cloud.BuildOptions{
+		Platform: platform,
+		NoCache:  d.flags.NoCache,
+		Builder:  detectBuilder(),
+	}
+
+	d.Shell().Info("  > Build cache: ", buildCacheLine(opts.Builder))
+
+	for _, svcName := range services {
 		svc := d.cloudConfig.Cloud.Services[svcName]
 
 		d.Shell().Info("  > Build deploy image for service '", svcName, "'")
 
-		if err = buildPushImage(svcName, svc, deployCreated, platform); err != nil {
+		var image api.DeployImage
+		if image, err = buildPushImage(svcName, svc, target, opts); err != nil {
 			if reportErr := reportError(err); reportErr != nil {
 				d.Shell().Error(fmt.Errorf("error reporting build error: %v", reportErr))
 			}
@@ -258,8 +285,49 @@ func (d *KoolDeploy) buildImages(deployCreated *api.DeployCreateResponse, platfo
 			return
 		}
 
-		d.Shell().Info("  > Image for service '", svcName, "' built & pushed successfully.")
+		images[svcName] = image
+
+		d.Shell().Info("  > Image for service '", svcName, "' built & pushed successfully", digestSuffix(image.Digest), ".")
 	}
 
 	return
+}
+
+// buildCacheLine tells which build cache the build uses
+func buildCacheLine(info cloud.BuilderInfo) string {
+	switch info.Cache() {
+	case cloud.CacheRegistry:
+		return "registry (every build stage's layers are kept next to the images and reused by the next build, on any machine)"
+	case cloud.CacheInline:
+		return "inline (the final stage's layers are reused from the image deployed last; a builder with the containerd image store or 'docker buildx create' keeps every stage)"
+	default:
+		return "none (docker buildx not found: only this machine's own layer cache applies)"
+	}
+}
+
+// digestSuffix is " (sha256:0123456789ab)" for a known digest
+func digestSuffix(digest string) string {
+	if len(digest) < len("sha256:")+12 {
+		return ""
+	}
+
+	return " (" + digest[:len("sha256:")+12] + ")"
+}
+
+// resolveNamedImages records, for each service that runs an image it names
+// (image:), that reference. Its digest is not read: asking a registry for it
+// on every deploy spends pull quotas (Docker Hub's anonymous limit is shared
+// by CI runners), and the digest the cluster pulls is its own to report.
+func (d *KoolDeploy) resolveNamedImages(images api.DeployImages) {
+	if d.cloudConfig == nil || d.cloudConfig.Cloud == nil {
+		return
+	}
+
+	for name, svc := range d.cloudConfig.Cloud.Services {
+		if svc == nil || svc.Build != nil || svc.Image == nil || strings.TrimSpace(*svc.Image) == "" {
+			continue
+		}
+
+		images[name] = api.DeployImage{Ref: strings.TrimSpace(*svc.Image), Source: api.ImageSourceImage}
+	}
 }
