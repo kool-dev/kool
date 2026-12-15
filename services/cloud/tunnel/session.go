@@ -801,6 +801,9 @@ func (e *redactedError) Error() string { return e.msg }
 func (e *redactedError) Is(target error) bool { return errors.Is(e.err, target) }
 
 func describeRequest(req api.TunnelOpenRequest) string {
+	if req.Database != "" {
+		return fmt.Sprintf("database %s", req.Database)
+	}
 	if req.DatabaseID != 0 {
 		return fmt.Sprintf("database %d", req.DatabaseID)
 	}
@@ -835,9 +838,13 @@ func openError(err error, req api.TunnelOpenRequest) error {
 	case http.StatusUnauthorized:
 		msg += " - check your KOOL_API_TOKEN."
 	case http.StatusForbidden:
-		if req.DatabaseID != 0 {
+		// Only for a 403 that is about the token's permissions and doesn't
+		// already say which one it needs
+		switch {
+		case apiErr.Code != "" || strings.Contains(strings.ToLower(msg), "permission"):
+		case req.IsDatabase():
 			msg += "\nThe API token needs the 'database' permission to open a tunnel to a database."
-		} else {
+		default:
 			msg += "\nThe API token needs the 'exec' permission to open a tunnel to a service ('database' for a managed database service)."
 		}
 	case http.StatusUnprocessableEntity:
@@ -850,6 +857,10 @@ func openError(err error, req api.TunnelOpenRequest) error {
 		}
 	case http.StatusTooManyRequests:
 		msg += "\nClose another tunnel of your team, or wait for one to expire, and try again."
+	}
+
+	if hint := api.DatabaseErrorHint(apiErr.Code); hint != "" && strings.TrimSpace(apiErr.Hint) == "" {
+		msg += "\n" + hint
 	}
 
 	return &apiError{msg: msg, err: apiErr}

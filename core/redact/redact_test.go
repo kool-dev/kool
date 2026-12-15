@@ -140,6 +140,8 @@ func TestText(t *testing.T) {
 		{"Authorization: Bearer abc.def-123", "Authorization: [REDACTED] [REDACTED]"},
 		{"got bearer abc123", "got bearer [REDACTED]"},
 		{"mysql://root:hunter2@db:3306/app", "mysql://root:[REDACTED]@db:3306/app"},
+		{"redis://:hunter2@cache:6379", "redis://:[REDACTED]@cache:6379"},
+		{"https://kool.dev:443/path", "https://kool.dev:443/path"},
 		{"https://kool.dev/api/deploy/status?id=12&token=abc", "https://kool.dev/api/deploy/status?id=12&token=[REDACTED]"},
 		{"DB_PASSWORD=hunter2 DB_HOST=db", "DB_PASSWORD=[REDACTED] DB_HOST=db"},
 		{`{"secret": "hunter2", "id": 1}`, `{"secret": "[REDACTED]", "id": 1}`},
