@@ -166,7 +166,9 @@ func TestCloudTunnelArgs(t *testing.T) {
 		"both":                   {[]string{"database", "--database", "4", "--domain", "app.example.com"}, "either a SERVICE or --database"},
 		"two services":           {[]string{"app", "worker", "--domain", "app.example.com"}, "expected one SERVICE"},
 		"service without domain": {[]string{"database"}, "missing deploy domain"},
-		"bad database id":        {[]string{"--database", "0"}, "--database takes the ID"},
+		"bad database id":        {[]string{"--database", "0"}, "--database takes the id or the name"},
+		"bad database name":      {[]string{"--database", "db/orders"}, "--database takes the id or the name"},
+		"database with spaces":   {[]string{"--database", "my db"}, "--database takes the id or the name"},
 		"port with database":     {[]string{"--database", "4", "--port", "5432"}, "--port is for a SERVICE tunnel"},
 		"bad port":               {[]string{"app", "--port", "70000", "--domain", "app.example.com"}, "not a valid port"},
 		"bad local port":         {[]string{"app", "--local-port", "-1", "--domain", "app.example.com"}, "not a valid port"},
@@ -181,6 +183,31 @@ func TestCloudTunnelArgs(t *testing.T) {
 
 			if len(fakeAPI.opened) != 0 {
 				t.Errorf("no tunnel must be opened on bad arguments")
+			}
+		})
+	}
+}
+
+func TestCloudTunnelDatabaseByName(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ref      string
+		expected api.TunnelOpenRequest
+	}{
+		"release name":       {"db-orders", api.TunnelOpenRequest{Database: "db-orders"}},
+		"create name":        {"orders", api.TunnelOpenRequest{Database: "orders"}},
+		"shared name":        {"e12_mysql", api.TunnelOpenRequest{Database: "e12_mysql"}},
+		"numeric id":         {"4242", api.TunnelOpenRequest{DatabaseID: 4242}},
+		"name with a number": {"12orders", api.TunnelOpenRequest{Database: "12orders"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, fakeAPI, _, _ := newTestTunnelCommand(t, "--database", tc.ref)
+
+			if err := root.Execute(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			if len(fakeAPI.opened) != 1 || fakeAPI.opened[0] != tc.expected {
+				t.Errorf("expected %+v, got %+v", tc.expected, fakeAPI.opened)
 			}
 		})
 	}

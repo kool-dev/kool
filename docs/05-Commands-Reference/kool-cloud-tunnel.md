@@ -1,12 +1,13 @@
 ## kool cloud tunnel
 
-Open a local port to a service of a Kool.dev Cloud environment or to a managed database
+Open a local port to a service of a Kool.dev Cloud environment or to a database
 
 ### Synopsis
 
 Opens a tunnel from a local port, on 127.0.0.1 only, to a port of SERVICE in
-the environment set by --domain (or KOOL_DEPLOY_DOMAIN), or to the managed
-database --database ID (no domain needed). It prints the address to connect
+the environment set by --domain (or KOOL_DEPLOY_DOMAIN), or to the database
+--database ID or NAME, as 'kool cloud db list' and the dashboard show it (no
+domain needed). It prints the address to connect
 to - a full URL for a database, with the password masked unless --show-password -
 and stays open until Ctrl-C, reconnecting on the same local port if the
 connection drops. Ctrl-C closes the tunnel and exits with status 0.
@@ -26,7 +27,7 @@ The API token (KOOL_API_TOKEN) needs the 'exec' permission for a service and
 the 'database' permission for a database.
 
 ```
-kool cloud tunnel [SERVICE] [--database ID]
+kool cloud tunnel [SERVICE] [--database ID|NAME]
 ```
 
 ### Examples
@@ -34,18 +35,19 @@ kool cloud tunnel [SERVICE] [--database ID]
 ```
   kool cloud tunnel database --domain app.example.com
   kool cloud tunnel app --port 8080 --local-port 8080
+  kool cloud tunnel --database db-orders
   kool cloud tunnel --database 42 --show-password --json
 ```
 
 ### Options
 
 ```
-      --database int     ID of the managed database to open a tunnel to, instead of a SERVICE
-  -h, --help             help for tunnel
-      --json             Print the connection details as one JSON object on stdout once open; everything else goes to stderr
-      --local-port int   Local port to listen on (127.0.0.1); a free one by default
-      --port int         Port of the SERVICE to reach, when it listens on several
-      --show-password    Print the database password instead of masking it
+      --database string   ID or NAME of the database to open a tunnel to, instead of a SERVICE (kool cloud db list shows them)
+  -h, --help              help for tunnel
+      --json              Print the connection details as one JSON object on stdout once open; everything else goes to stderr
+      --local-port int    Local port to listen on (127.0.0.1); a free one by default
+      --port int          Port of the SERVICE to reach, when it listens on several
+      --show-password     Print the database password instead of masking it
 ```
 
 ### Options inherited from parent commands

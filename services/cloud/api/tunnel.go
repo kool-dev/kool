@@ -15,13 +15,20 @@ const TunnelStatusStarting = "starting"
 const TunnelStatusReady = "ready"
 
 // TunnelOpenRequest is the body to open a tunnel session: either a service
-// of an environment (Domain + Service) or a managed database (DatabaseID)
+// of an environment (Domain + Service) or a database, by id (DatabaseID) or
+// by name (Database)
 type TunnelOpenRequest struct {
 	Domain     string `json:"domain,omitempty"`
 	Service    string `json:"service,omitempty"`
 	Port       int    `json:"port,omitempty"`
 	Cluster    string `json:"cluster,omitempty"`
 	DatabaseID int64  `json:"database_id,omitempty"`
+	Database   string `json:"database,omitempty"`
+}
+
+// IsDatabase tells whether the request is a tunnel to a database
+func (r TunnelOpenRequest) IsDatabase() bool {
+	return r.DatabaseID != 0 || r.Database != ""
 }
 
 // TunnelSession is a tunnel session, as the open and refresh endpoints
