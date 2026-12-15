@@ -144,6 +144,34 @@ func (e *ErrAPI) ConfigWarnings() (warnings []ConfigIssue) {
 	return
 }
 
+// PlainMessage is the error without its terminal framing: no status line,
+// and no hint, error code or docs page, which the JSON error object carries
+// as fields of their own. Field and config errors follow the message, one
+// per line.
+func (e *ErrAPI) PlainMessage() string {
+	msg := strings.TrimSpace(e.Message)
+
+	if configErrors := e.ConfigErrors(); len(configErrors) > 0 {
+		msg += "\n" + strings.TrimSpace(RenderConfigIssues(configErrors, "✗"))
+	} else if len(e.Errors) > 0 {
+		keys := make([]string, 0, len(e.Errors))
+		for k := range e.Errors {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+
+		for _, k := range keys {
+			msg += fmt.Sprintf("\n%s > %v", k, firstMessage(e.Errors[k]))
+		}
+	}
+
+	if msg == "" {
+		return strings.TrimSpace(e.Error())
+	}
+
+	return strings.TrimSpace(msg)
+}
+
 // Error returns the string representation for the error
 func (e *ErrAPI) Error() string {
 	if configErrors := e.ConfigErrors(); len(configErrors) > 0 {
