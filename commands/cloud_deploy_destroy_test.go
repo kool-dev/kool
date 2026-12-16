@@ -184,7 +184,10 @@ func TestDeployDestroyConfirmation(t *testing.T) {
 }
 
 func TestDeployDestroyCancelledFailsTheCommand(t *testing.T) {
-	for _, input := range []string{"", "other.com\n"} {
+	for input, want := range map[string]string{
+		"":            "cancelled: domain.com was not destroyed, nothing was deleted",
+		"other.com\n": `"other.com" is not domain.com: nothing was deleted`,
+	} {
 		destroy := fakeDestroy(false)
 		fake := destroy.shell.(*shell.FakeShell)
 		fake.MockIsTerminal = true
@@ -196,8 +199,8 @@ func TestDeployDestroyCancelledFailsTheCommand(t *testing.T) {
 		cmd.SilenceUsage = true
 
 		// main exits 1 on any error the command returns
-		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "nothing was deleted") {
-			t.Errorf("input %q: expected the command to fail with nothing deleted, got %v", input, err)
+		if err := cmd.Execute(); err == nil || err.Error() != want {
+			t.Errorf("input %q: expected the command to fail with %q, got %v", input, want, err)
 		}
 
 		if fake.CalledSuccess {
