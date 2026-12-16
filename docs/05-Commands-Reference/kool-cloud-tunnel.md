@@ -55,6 +55,8 @@ kool cloud tunnel [SERVICE] [--database ID|NAME]
 ```
       --domain string        Environment domain name to deploy to
       --output string        Output format: json (machine-readable). For 'kool run', place before the script name.
+      --project string       With a kool cloud login: the id or name of the project a new environment belongs to (env: KOOL_CLOUD_PROJECT)
+      --team string          With a kool cloud login: the id of the team to act on, when the domain or database does not say (env: KOOL_CLOUD_TEAM)
       --token string         Token to authenticate with Kool.dev Cloud API. Prefer the KOOL_API_TOKEN environment variable, read when --token is not given: a --token value shows up in the process list
       --verbose              Increases output verbosity
   -w, --working_dir string   Changes the working directory for the command

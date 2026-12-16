@@ -1,0 +1,688 @@
+package commands
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"kool-dev/kool/core/environment"
+	"kool-dev/kool/core/shell"
+	"kool-dev/kool/services/cloud/api"
+	"kool-dev/kool/services/cloud/auth"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
+)
+
+// Commands of kool cloud that handle the login themselves: they need no
+// token resolved before they run (whoami does, but says who it is itself)
+var cloudAuthCommands = map[string]bool{"login": true, "logout": true, "whoami": true}
+
+// variables so tests can fake time, the browser, stdin and the host name
+var (
+	authNow                    = time.Now
+	authWait                   = time.After
+	authOpenBrowser            = openBrowser
+	authHostname               = os.Hostname
+	authStdin        io.Reader = os.Stdin
+	authStdinIsTTY             = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
+	authReadPassword           = func() ([]byte, error) { return term.ReadPassword(int(os.Stdin.Fd())) }
+	authPromptSelect           = shell.NewPromptSelect
+)
+
+// isCloudAuthCommand tells whether cmd is kool cloud login, logout or whoami
+func isCloudAuthCommand(cmd *cobra.Command) bool {
+	return cmd.Parent() != nil && cmd.Parent().Name() == "cloud" && cloudAuthCommands[cmd.Name()]
+}
+
+// cloudAuth is the token a cloud command uses and where it came from
+type cloudAuth struct {
+	source       auth.Source
+	login        *auth.Credential
+	loginExpired bool
+	candidates   auth.Candidates
+}
+
+// home is the user's home directory, where the login is stored
+func authHome(env environment.EnvStorage) string {
+	if home := env.Get("HOME"); home != "" {
+		return home
+	}
+	if runtime.GOOS == "windows" {
+		return env.Get("USERPROFILE")
+	}
+	return ""
+}
+
+// resolveCloudAuth picks the token of a cloud command (auth.Precedence: an
+// explicit --token, then the login, then KOOL_API_TOKEN) and points the API
+// client at it. An expired login is skipped, and said so.
+func resolveCloudAuth(env environment.EnvStorage, flagToken string) (a cloudAuth, warning string) {
+	login, err := auth.Load(authHome(env), api.BaseURL())
+	if err != nil {
+		warning = fmt.Sprintf("Ignoring your kool cloud login: %v", err)
+	}
+
+	a.login = login
+	a.candidates = auth.Candidates{Flag: flagToken, Env: env.Get("KOOL_API_TOKEN")}
+
+	if login != nil {
+		if login.Expired(authNow()) {
+			a.loginExpired = true
+		} else {
+			a.candidates.Login = login.Token
+		}
+	}
+
+	var token string
+	token, a.source = auth.Resolve(a.candidates)
+
+	switch a.source {
+	case auth.SourceLogin:
+		api.SetAuthToken(token)
+	case auth.SourceFlag:
+		// as before: --token is shared with the rest of kool as KOOL_API_TOKEN
+		env.Set("KOOL_API_TOKEN", token)
+		api.SetAuthToken("")
+	default:
+		api.SetAuthToken("")
+	}
+
+	return
+}
+
+// missingTokenError explains that no token is available
+func (a cloudAuth) missingTokenError() error {
+	if a.loginExpired {
+		return fmt.Errorf("your kool cloud login (%s) expired on %s - run kool cloud login again, or set the KOOL_API_TOKEN environment variable", a.login.Who(), a.login.ExpiresAt.Local().Format("2006-01-02"))
+	}
+
+	return fmt.Errorf("missing Kool.dev Cloud API token - run kool cloud login, or set the KOOL_API_TOKEN environment variable (preferred over --token, whose value shows up in the process list)")
+}
+
+// notice is the one line, on stderr, that says whose authority a command
+// acts under
+func (a cloudAuth) notice() string {
+	var expired string
+	if a.loginExpired {
+		expired = fmt.Sprintf("Your kool cloud login expired on %s (run kool cloud login again). ", a.login.ExpiresAt.Local().Format("2006-01-02"))
+	}
+
+	switch a.source {
+	case auth.SourceLogin:
+		msg := fmt.Sprintf("Acting as %s (kool cloud login)", a.login.Who())
+		if a.candidates.Env != "" {
+			msg += "; KOOL_API_TOKEN is set but not used (pass --token to use another token)"
+		}
+		return msg
+	case auth.SourceFlag:
+		return expired + "Using the API token from --token"
+	case auth.SourceEnv:
+		return expired + "Using the API token in KOOL_API_TOKEN"
+	}
+
+	return ""
+}
+
+// applyCloudTarget sends --team and --project (or KOOL_CLOUD_TEAM and
+// KOOL_CLOUD_PROJECT) with every call: where a login acts
+func applyCloudTarget(env environment.EnvStorage, team, project string) {
+	if team == "" {
+		team = env.Get("KOOL_CLOUD_TEAM")
+	}
+	if project == "" {
+		project = env.Get("KOOL_CLOUD_PROJECT")
+	}
+
+	api.SetTarget(team, project)
+}
+
+// NewCloudLoginCommand initializes the kool cloud login command
+func NewCloudLoginCommand(cloud *Cloud) *cobra.Command {
+	var noBrowser, withToken bool
+
+	cmd := &cobra.Command{
+		Use:   "login",
+		Short: "Log in to Kool.dev Cloud as yourself, in every team you belong to",
+		Long: `Logs the kool CLI in to Kool.dev Cloud as you. The login acts as your user,
+in every team you belong to, with what you may do there: deploy, run commands,
+read logs and database credentials. It is stored in ~/.kool/credentials.json
+(readable by you only), lasts 90 days, shows up on the API tokens page of your
+account as "kool CLI login on <this computer>", and can be revoked there or with
+kool cloud logout.
+
+kool cloud login shows a one-time code and opens Kool.dev in your browser, where
+you approve it. On a server or over SSH, pass --no-browser and open the link
+on any device where you are logged in to Kool.dev.
+
+For CI and agents, pipe an API token instead: kool cloud login --with-token
+reads it from stdin, never from the command line.
+
+Which token a kool cloud command uses: --token, when given; otherwise your
+login; otherwise the KOOL_API_TOKEN environment variable. So a project .env
+that sets KOOL_API_TOKEN does not override your login on your machine, and CI
+without a login keeps using KOOL_API_TOKEN. Each command says on stderr whose
+authority it acts under.
+
+With a login, a command finds the team from the environment's domain or the
+database it names. To create a new environment, say which project it belongs to
+with --project (or KOOL_CLOUD_PROJECT); when a request needs a team, --team (or
+KOOL_CLOUD_TEAM).`,
+		Example: `  kool cloud login
+  kool cloud login --no-browser
+  echo "$KOOL_TOKEN" | kool cloud login --with-token`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+			defer stop()
+
+			if withToken {
+				return cloudLoginWithToken(ctx, cloud)
+			}
+
+			return cloudLoginDevice(ctx, cloud, noBrowser)
+		},
+
+		DisableFlagsInUseLine: true,
+	}
+
+	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "Do not open a browser: print the link and the code to open on any device")
+	cmd.Flags().BoolVar(&withToken, "with-token", false, "Read an API token from stdin and store it as your login, instead of the browser flow (for CI and agents)")
+
+	return cmd
+}
+
+// cloudLoginDevice runs the device flow: a code to approve in the browser
+func cloudLoginDevice(ctx context.Context, cloud *Cloud, noBrowser bool) (err error) {
+	var (
+		client   = api.NewAuth()
+		sh       = cloud.Shell()
+		stderr   = sh.ErrStream()
+		hostname = loginHostname()
+		start    *api.DeviceLogin
+	)
+
+	if start, err = client.StartLogin(ctx, hostname); err != nil {
+		return loginUnsupported(err)
+	}
+
+	link := start.VerificationURIComplete
+	if link == "" {
+		link = start.VerificationURI
+	}
+
+	_, _ = fmt.Fprintf(stderr, "First copy your one-time code: %s\n", start.UserCode)
+
+	opened := false
+	if !noBrowser && canOpenBrowser(cloud.env) {
+		_, _ = fmt.Fprintf(stderr, "Opening %s in your browser: check the code there, and approve.\n", link)
+		opened = authOpenBrowser(link) == nil
+	}
+	if !opened {
+		_, _ = fmt.Fprintf(stderr, "Open %s in a browser where you are logged in to Kool.dev, check the code, and approve.\n", link)
+	}
+	_, _ = fmt.Fprintln(stderr, "Waiting for the approval...")
+
+	var (
+		interval = time.Duration(max(start.Interval, 1)) * time.Second
+		deadline = authNow().Add(time.Duration(max(start.ExpiresIn, 1)) * time.Second)
+		token    *api.LoginToken
+		code     string
+		next     int
+	)
+
+	for {
+		select {
+		case <-ctx.Done():
+			return errors.New("login cancelled")
+		case <-authWait(interval):
+		}
+
+		if authNow().After(deadline) {
+			return errors.New("the code expired before it was approved - run kool cloud login again")
+		}
+
+		if token, code, next, err = client.PollLogin(ctx, start.DeviceCode); err != nil {
+			return err
+		}
+
+		switch code {
+		case "":
+			return saveLogin(ctx, cloud, token)
+		case api.DeviceAuthorizationPending:
+			continue
+		case api.DeviceSlowDown:
+			if next > 0 {
+				interval = time.Duration(next) * time.Second
+			} else {
+				interval += 5 * time.Second
+			}
+		case api.DeviceAccessDenied:
+			return errors.New("the login was denied in the browser")
+		case api.DeviceExpiredToken:
+			return errors.New("the code expired or was already used - run kool cloud login again")
+		default:
+			return fmt.Errorf("unexpected answer from Kool.dev Cloud: %s", code)
+		}
+	}
+}
+
+// saveLogin stores the token an approved login received, replacing (and
+// revoking) the login stored before
+func saveLogin(ctx context.Context, cloud *Cloud, token *api.LoginToken) error {
+	credential := auth.Credential{
+		APIURL:    api.BaseURL(),
+		Token:     token.AccessToken,
+		TokenID:   token.TokenID,
+		TokenName: token.TokenName,
+		Kind:      "user",
+		UserName:  token.User.Name,
+		UserEmail: token.User.Email,
+		CreatedAt: authNow().UTC(),
+	}
+
+	if expires, err := time.Parse(time.RFC3339, token.ExpiresAt); err == nil {
+		credential.ExpiresAt = &expires
+	}
+
+	return storeLogin(ctx, cloud, credential)
+}
+
+func storeLogin(ctx context.Context, cloud *Cloud, credential auth.Credential) error {
+	home := authHome(cloud.env)
+	previous, _ := auth.Load(home, api.BaseURL())
+
+	if err := auth.Save(home, credential); err != nil {
+		return fmt.Errorf("could not store the login: %v", err)
+	}
+
+	// The login replaced is revoked, best effort: one login per computer
+	if previous != nil && previous.Token != credential.Token && previous.Kind == "user" {
+		_ = api.NewAuth().RevokeLogin(ctx, previous.Token)
+	}
+
+	sh := cloud.Shell()
+	if sh.IsJSONOutput() {
+		return printJSONResult(sh, map[string]any{
+			"user":       map[string]string{"name": credential.UserName, "email": credential.UserEmail},
+			"kind":       credential.Kind,
+			"token_name": credential.TokenName,
+			"expires_at": formatExpiry(credential.ExpiresAt, time.RFC3339),
+			"api_url":    api.BaseURL(),
+		})
+	}
+
+	who := credential.Who()
+	if credential.UserName != "" && credential.UserEmail != "" {
+		who = fmt.Sprintf("%s <%s>", credential.UserName, credential.UserEmail)
+	}
+	sh.Success(fmt.Sprintf("Logged in as %s.", who))
+
+	if credential.ExpiresAt != nil {
+		sh.Println(fmt.Sprintf("The login lasts until %s; kool cloud logout revokes it.", credential.ExpiresAt.Local().Format("2006-01-02")))
+	} else {
+		sh.Println("The login does not expire; kool cloud logout forgets it.")
+	}
+	if cloud.env.Get("KOOL_API_TOKEN") != "" {
+		sh.Println("It is used instead of KOOL_API_TOKEN; pass --token to use another token for one command.")
+	}
+
+	return nil
+}
+
+// cloudLoginWithToken stores an API token read from stdin as the login,
+// after checking with Kool.dev Cloud whose it is
+func cloudLoginWithToken(ctx context.Context, cloud *Cloud) (err error) {
+	var token string
+	if token, err = readTokenFromStdin(cloud.Shell().ErrStream()); err != nil {
+		return
+	}
+
+	who, _, err := api.NewAuth().WhoAmI(ctx, token)
+	if err != nil {
+		var apiErr *api.ErrAPI
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusUnauthorized {
+			return errors.New("this token is not accepted by Kool.dev Cloud (wrong, expired or revoked)")
+		}
+		return loginUnsupported(err)
+	}
+
+	credential := auth.Credential{
+		APIURL:    api.BaseURL(),
+		Token:     token,
+		UserName:  who.User.Name,
+		UserEmail: who.User.Email,
+		CreatedAt: authNow().UTC(),
+	}
+
+	if who.Token != nil {
+		credential.TokenID = who.Token.ID
+		credential.TokenName = who.Token.Name
+		credential.Kind = who.Token.Kind
+		if who.Token.ExpiresAt != nil {
+			if expires, perr := time.Parse(time.RFC3339, *who.Token.ExpiresAt); perr == nil {
+				credential.ExpiresAt = &expires
+			}
+		}
+	}
+
+	return storeLogin(ctx, cloud, credential)
+}
+
+// readTokenFromStdin reads a token piped in, or typed without echo on a
+// terminal: never from the command line, where ps and the shell history
+// would keep it
+func readTokenFromStdin(prompt io.Writer) (string, error) {
+	var raw []byte
+
+	if authStdinIsTTY() {
+		_, _ = fmt.Fprint(prompt, "Paste your Kool.dev API token (input hidden): ")
+		line, err := authReadPassword()
+		_, _ = fmt.Fprintln(prompt)
+		if err != nil {
+			return "", err
+		}
+		raw = line
+	} else {
+		line, err := bufio.NewReader(io.LimitReader(authStdin, 4096)).ReadString('\n')
+		if err != nil && err != io.EOF {
+			return "", err
+		}
+		raw = []byte(line)
+	}
+
+	token := strings.TrimSpace(string(raw))
+	if token == "" {
+		return "", errors.New("no token on stdin - pipe one in: echo \"$TOKEN\" | kool cloud login --with-token")
+	}
+
+	return token, nil
+}
+
+// loginUnsupported explains an older Kool.dev Cloud without the login API
+func loginUnsupported(err error) error {
+	var apiErr *api.ErrAPI
+	if errors.As(err, &apiErr) && (apiErr.Status == http.StatusNotFound || apiErr.Status == http.StatusMethodNotAllowed) {
+		return fmt.Errorf("%s does not support kool cloud login yet - use an API token in KOOL_API_TOKEN", api.BaseURL())
+	}
+
+	return err
+}
+
+// NewCloudLogoutCommand initializes the kool cloud logout command
+func NewCloudLogoutCommand(cloud *Cloud) *cobra.Command {
+	return &cobra.Command{
+		Use:   "logout",
+		Short: "Revoke your kool cloud login and forget it on this computer",
+		Long: `Revokes the token of your kool cloud login on Kool.dev Cloud, and deletes it
+from ~/.kool/credentials.json. KOOL_API_TOKEN and --token are not affected.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return cloudLogout(cloud)
+		},
+
+		DisableFlagsInUseLine: true,
+	}
+}
+
+func cloudLogout(cloud *Cloud) (err error) {
+	var (
+		sh    = cloud.Shell()
+		home  = authHome(cloud.env)
+		login *auth.Credential
+	)
+
+	if login, err = auth.Load(home, api.BaseURL()); err != nil {
+		return
+	}
+
+	if login == nil {
+		sh.Println(fmt.Sprintf("Not logged in to %s.", api.BaseURL()))
+		return nil
+	}
+
+	revokeErr := error(nil)
+	if login.Kind == "user" || login.Kind == "" {
+		revokeErr = api.NewAuth().RevokeLogin(context.Background(), login.Token)
+	}
+
+	var apiErr *api.ErrAPI
+	if revokeErr != nil && errors.As(revokeErr, &apiErr) && (apiErr.Status == http.StatusUnauthorized || apiErr.Code == "not_a_login_token") {
+		// already revoked or expired, or a pasted API token: nothing to revoke
+		revokeErr = nil
+	}
+
+	if err = auth.Delete(home, api.BaseURL()); err != nil {
+		return
+	}
+
+	if revokeErr != nil {
+		name := login.TokenName
+		if name == "" {
+			name = "the kool CLI login"
+		}
+		sh.Warning(fmt.Sprintf("Forgot the login on this computer, but could not revoke it on Kool.dev Cloud (%v): revoke \"%s\" on the API tokens page of your account.", strings.TrimSpace(revokeErr.Error()), name))
+	} else {
+		sh.Success(fmt.Sprintf("Logged out %s.", login.Who()))
+	}
+
+	if cloud.env.Get("KOOL_API_TOKEN") != "" {
+		sh.Println("KOOL_API_TOKEN is still set: kool cloud commands use it.")
+	}
+
+	return nil
+}
+
+// NewCloudWhoamiCommand initializes the kool cloud whoami command
+func NewCloudWhoamiCommand(cloud *Cloud) *cobra.Command {
+	return &cobra.Command{
+		Use:   "whoami",
+		Short: "Show who kool cloud commands act as, with which token, and where",
+		Long: `Shows who kool cloud commands act as: your name and email, where the token
+comes from (--token, your kool cloud login, or KOOL_API_TOKEN), its kind and
+scope (a login reaches every team you belong to; an API token one team, project
+or environment), its permissions, the teams and projects it reaches, and when
+it expires.
+
+With --json, the answer of Kool.dev Cloud is printed on stdout, with the token
+source added.`,
+		Example: `  kool cloud whoami
+  kool cloud whoami --json`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return cloudWhoami(cloud)
+		},
+
+		DisableFlagsInUseLine: true,
+	}
+}
+
+var sourceLabels = map[auth.Source]string{
+	auth.SourceFlag:  "--token",
+	auth.SourceLogin: "kool cloud login",
+	auth.SourceEnv:   "KOOL_API_TOKEN",
+}
+
+func cloudWhoami(cloud *Cloud) (err error) {
+	sh := cloud.Shell()
+
+	who, raw, err := api.NewAuth().WhoAmI(context.Background(), "")
+	if err != nil {
+		var apiErr *api.ErrAPI
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusUnauthorized {
+			if cloud.auth.source == auth.SourceLogin {
+				return errors.New("your kool cloud login is no longer valid (revoked or expired) - run kool cloud login again")
+			}
+			return fmt.Errorf("the token from %s is not accepted by Kool.dev Cloud (wrong, expired or revoked)", sourceLabels[cloud.auth.source])
+		}
+		return loginUnsupported(err)
+	}
+
+	if sh.IsJSONOutput() {
+		var body map[string]any
+		if err = json.Unmarshal(raw, &body); err != nil {
+			return err
+		}
+		body["source"] = string(cloud.auth.source)
+		body["api_url"] = api.BaseURL()
+		return printJSONResult(sh, body)
+	}
+
+	out := sh.OutStream()
+	name := who.User.Email
+	if who.User.Name != "" {
+		name = fmt.Sprintf("%s <%s>", who.User.Name, who.User.Email)
+	}
+	_, _ = fmt.Fprintf(out, "Acting as:   %s\n", name)
+	_, _ = fmt.Fprintf(out, "Token from:  %s\n", sourceLabels[cloud.auth.source])
+
+	if who.Token != nil {
+		_, _ = fmt.Fprintf(out, "Token:       %s\n", who.Token.Name)
+		_, _ = fmt.Fprintf(out, "Kind:        %s (%s)\n", who.Token.Kind, who.Token.Scope)
+		_, _ = fmt.Fprintf(out, "Permissions: %s\n", strings.ReplaceAll(strings.Join(who.Token.Permissions, ", "), "*", "all"))
+
+		expiry := "never"
+		if who.Token.ExpiresAt != nil {
+			if t, perr := time.Parse(time.RFC3339, *who.Token.ExpiresAt); perr == nil {
+				expiry = fmt.Sprintf("%s (in %d days)", t.Local().Format("2006-01-02"), int(time.Until(t).Hours()/24))
+			}
+		}
+		_, _ = fmt.Fprintf(out, "Expires:     %s\n", expiry)
+	}
+
+	if len(who.Teams) == 0 {
+		_, _ = fmt.Fprintln(out, "Teams:       none")
+		return nil
+	}
+
+	_, _ = fmt.Fprintln(out, "Teams:")
+	for _, team := range who.Teams {
+		projects := make([]string, 0, len(team.Projects))
+		for _, p := range team.Projects {
+			projects = append(projects, fmt.Sprintf("%d (%s)", p.ID, p.Name))
+		}
+		line := fmt.Sprintf("  %d  %s (%s)", team.ID, team.Name, team.Role)
+		if len(projects) > 0 {
+			line += "  projects: " + strings.Join(projects, ", ")
+		}
+		_, _ = fmt.Fprintln(out, line)
+	}
+
+	return nil
+}
+
+// pickLoginTarget lets a person pick the project (or team) Kool.dev Cloud
+// asked a login for, and sends it from then on. False when there is nothing
+// to pick or nobody to ask (not a terminal, --json): the error stands.
+func pickLoginTarget(sh shell.Shell, err error) (picked bool, perr error) {
+	var apiErr *api.ErrAPI
+	if !errors.As(err, &apiErr) || sh.IsJSONOutput() || !sh.IsTerminal() {
+		return false, nil
+	}
+
+	var (
+		choices  []api.Choice
+		question string
+		project  = apiErr.Code == "project_required"
+	)
+
+	switch apiErr.Code {
+	case "project_required":
+		choices, question = apiErr.Projects, "Which project does the new environment belong to?"
+	case "team_required":
+		choices, question = apiErr.Teams, "Which team?"
+	default:
+		return false, nil
+	}
+
+	if len(choices) == 0 {
+		return false, nil
+	}
+
+	options := make([]string, len(choices))
+	for i, c := range choices {
+		options[i] = fmt.Sprintf("%d - %s", c.ID, c.Name)
+		if c.Team != "" {
+			options[i] += fmt.Sprintf(" (team %s)", c.Team)
+		}
+	}
+
+	answer, perr := authPromptSelect().Ask(question, options)
+	if perr != nil {
+		return false, perr
+	}
+
+	for i, option := range options {
+		if option != answer {
+			continue
+		}
+		team, proj := api.Target()
+		if project {
+			proj = fmt.Sprint(choices[i].ID)
+		} else {
+			team = fmt.Sprint(choices[i].ID)
+		}
+		api.SetTarget(team, proj)
+		_, _ = fmt.Fprintf(sh.ErrStream(), "Next time, skip this question with %s.\n", targetHint(project, choices[i].ID))
+		return true, nil
+	}
+
+	return false, nil
+}
+
+func targetHint(project bool, id int64) string {
+	if project {
+		return fmt.Sprintf("--project %d (or KOOL_CLOUD_PROJECT=%d in your .env)", id, id)
+	}
+	return fmt.Sprintf("--team %d (or KOOL_CLOUD_TEAM=%d)", id, id)
+}
+
+// loginHostname names this computer in the login's token name
+func loginHostname() string {
+	name, err := authHostname()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(name)
+}
+
+// canOpenBrowser tells whether a browser can be opened here: not over SSH,
+// and with a display on Linux
+func canOpenBrowser(env environment.EnvStorage) bool {
+	if env.Get("SSH_CONNECTION") != "" || env.Get("SSH_TTY") != "" {
+		return false
+	}
+	if runtime.GOOS == "linux" && env.Get("DISPLAY") == "" && env.Get("WAYLAND_DISPLAY") == "" {
+		return false
+	}
+	return true
+}
+
+func openBrowser(url string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	default:
+		cmd = exec.Command("xdg-open", url)
+	}
+	return cmd.Start()
+}
+
+func formatExpiry(t *time.Time, layout string) any {
+	if t == nil {
+		return nil
+	}
+	return t.UTC().Format(layout)
+}

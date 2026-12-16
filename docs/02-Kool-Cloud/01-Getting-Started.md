@@ -28,11 +28,14 @@ Supporting a wide range of features you will find no limits on any requirements 
 
 # Getting Started Steps
 
-1. [Sign up for Kool.dev Cloud](https://kool.dev/register) and get your access token.
-	- You can store your token in your `.env` file if you are using one:
+1. [Sign up for Kool.dev Cloud](https://kool.dev/register), then log in the kool CLI as yourself:
+	- Run [`kool cloud login`](/docs/commands-reference/kool-cloud-login): it shows a one-time code and opens Kool.dev in your browser, where you approve it (`--no-browser` on a server). The login acts as you, in every team you belong to, for 90 days; [`kool cloud whoami`](/docs/commands-reference/kool-cloud-whoami) shows who you are acting as, and [`kool cloud logout`](/docs/commands-reference/kool-cloud-logout) revokes it.
+	- For CI, use an API token from your account instead. Store it in your `.env` file if you are using one:
 		- `echo "KOOL_API_TOKEN=<my-token>" >> .env`
-	- Or you can store your token in a real environment variable:
+	- Or in a real environment variable:
 		- `export KOOL_API_TOKEN="<my token>"`
+	- Which token a command uses: `--token` when given, otherwise your login, otherwise `KOOL_API_TOKEN`. Each `kool cloud` command says on stderr whose authority it acts under.
+	- With a login, the environment's domain tells which team a command acts on. To create a new environment, say which project it belongs to with `--project` (or `KOOL_CLOUD_PROJECT` in your `.env`).
 1. Configure your deployment with files directly in your application root folder. For that, you can use [`kool cloud setup`](/docs/commands-reference/kool-cloud-setup) to help guide you in creating the following files (without a terminal, or with `--yes`, it asks nothing and takes defaults; see its `--help`):
 	- `kool.deploy.yml` - a "mirror" of your `docker-compose.yml` file, with extra pieces of data for customizing your cloud deployment.
 	- `Dockerfile` - usually, you are going to need to build your app for deployment if you haven't already.

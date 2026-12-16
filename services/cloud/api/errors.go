@@ -69,6 +69,35 @@ type ErrAPI struct {
 	// Ports are the ports a service listens on, sent when a tunnel to it
 	// needs one picked
 	Ports []any `json:"ports"`
+
+	// Teams and Projects are the choices Kool.dev Cloud lists when a login
+	// (user-level token) has to say which team or project it acts on
+	Teams    []Choice `json:"teams"`
+	Projects []Choice `json:"projects"`
+
+	// RawError, ErrorDescription and Interval are a device-flow answer
+	// (RFC 8628); see OAuthError. Other answers send "error": true, so the
+	// field takes any JSON value.
+	RawError         any    `json:"error"`
+	ErrorDescription string `json:"error_description"`
+	Interval         int    `json:"interval"`
+}
+
+// OAuthError is the device-flow error code (authorization_pending,
+// slow_down, access_denied, expired_token), or empty
+func (e *ErrAPI) OAuthError() string {
+	if s, ok := e.RawError.(string); ok {
+		return s
+	}
+	return ""
+}
+
+// Choice is a team or a project Kool.dev Cloud offers to pick from
+type Choice struct {
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	TeamID int64  `json:"team_id,omitempty"`
+	Team   string `json:"team,omitempty"`
 }
 
 // IsCLITooOld tells whether Kool.dev Cloud refused this CLI as too old
