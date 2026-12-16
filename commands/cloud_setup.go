@@ -255,6 +255,14 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 		return
 	}
 
+	// the build and image setup copies into kool.cloud.yml are taken as
+	// docker-compose.yml writes them: a ${VARIABLE} is never replaced by
+	// this shell's value (a token, a local tag) in a file that is committed
+	writtenConfig := composeConfig
+	if written, writtenErr := compose.ParseConsolidatedDockerComposeConfigAsWritten(s.env.Get("PWD")); writtenErr == nil {
+		writtenConfig = written
+	}
+
 	var serviceNames []string
 
 	for serviceName = range composeConfig.Services {
@@ -299,6 +307,7 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 			answer    string
 
 			composeService = composeConfig.Services[serviceName]
+			writtenService = writtenConfig.Services[serviceName]
 			deployable     = composeService.Build != nil || composeService.Image != nil
 		)
 
@@ -340,10 +349,16 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 		if composeService.Build != nil {
 			// kool cloud deploy builds only what kool.cloud.yml says, so the
 			// service's build goes there as docker-compose.yml has it
-			build, buildFilePath, dropped, buildErr := cloudBuildFromCompose(*composeService.Build)
+			_, buildFilePath, _, buildErr := cloudBuildFromCompose(*composeService.Build)
 			if buildErr != nil {
 				err = fmt.Errorf("build config error: service '%s': %v", serviceName, buildErr)
 				return
+			}
+			build, _, dropped, _ := cloudBuildFromCompose(*composeService.Build)
+			if writtenService != nil && writtenService.Build != nil {
+				if writtenBuild, _, writtenDropped, writtenErr := cloudBuildFromCompose(*writtenService.Build); writtenErr == nil {
+					build, dropped = writtenBuild, writtenDropped
+				}
 			}
 			deployConfig.Services[serviceName].Build = &build
 			if len(dropped) > 0 {
@@ -366,7 +381,15 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 
 			// the image it runs, unless a Dockerfile is written for it below
 			image := strings.TrimSpace(fmt.Sprint(*composeService.Image))
-			deployConfig.Services[serviceName].Image = &image
+			if writtenService != nil && writtenService.Image != nil {
+				image = strings.TrimSpace(fmt.Sprint(*writtenService.Image))
+			}
+			if strings.Contains(image, "$") {
+				// Kool.dev Cloud reads it from docker-compose.yml as it is
+				postInstructions = append(postInstructions, fmt.Sprintf("⇒ Service '%s' runs image '%s', named with variables: kool.cloud.yml leaves it to docker-compose.yml. Set image: on it in %s to deploy a fixed one.", serviceName, image, setup.KoolDeployFile))
+			} else {
+				deployConfig.Services[serviceName].Image = &image
+			}
 
 			// no build config: an image with bind-mounted folders runs local
 			// files that the image doesn't have
@@ -649,25 +672,33 @@ func cloudBuildFromCompose(build interface{}) (out interface{}, dockerfile strin
 
 	if raw, has := entries["args"]; has && raw != nil {
 		args := map[string]interface{}{}
+		// a KEY without a value takes it from the shell when it is set,
+		// and leaves the Dockerfile's default otherwise, which
+		// kool.cloud.yml has no way to say: it is left out, with a note
+		add := func(key string, value interface{}) {
+			if value == nil {
+				dropped = append(dropped, "args."+key)
+				return
+			}
+			args[key] = value
+		}
 		switch list := raw.(type) {
 		case map[string]interface{}:
 			for key, value := range list {
-				args[key] = value
+				add(key, value)
 			}
 		case map[interface{}]interface{}:
 			for key, value := range list {
-				args[fmt.Sprint(key)] = value
+				add(fmt.Sprint(key), value)
 			}
 		case []interface{}:
-			// KEY=value; a bare KEY takes its value from the shell, which
-			// kool.cloud.yml has no way to say
+			// KEY=value
 			for _, item := range list {
-				key, value, hasValue := strings.Cut(fmt.Sprint(item), "=")
-				if !hasValue {
-					dropped = append(dropped, "args."+key)
-					continue
+				if key, value, hasValue := strings.Cut(fmt.Sprint(item), "="); hasValue {
+					add(key, value)
+				} else {
+					add(key, nil)
 				}
-				args[key] = value
 			}
 		}
 		if len(args) > 0 {

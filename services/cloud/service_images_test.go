@@ -12,6 +12,7 @@ func TestValidateConfigRefusesAServiceWithNothingToRun(t *testing.T) {
 		name      string
 		compose   string // "" writes no docker-compose.yml
 		cloud     string
+		sent      []string // COMPOSE_FILE
 		wantError []string
 	}{
 		{
@@ -33,6 +34,25 @@ func TestValidateConfigRefusesAServiceWithNothingToRun(t *testing.T) {
 			wantError: []string{"service 'worker' builds its image in docker-compose.yml"},
 		},
 		{
+			name:      "image in kool.cloud.yml over a build in docker-compose.yml, where the build wins",
+			compose:   "services:\n  app:\n    build: .\n",
+			cloud:     "services:\n  app:\n    image: nginx\n",
+			wantError: []string{"kool.cloud.yml only sets `image`", "Add `build: .` to services.app"},
+		},
+		{
+			name:      "COMPOSE_FILE naming docker-compose.yml",
+			compose:   "services:\n  app:\n    build: .\n",
+			cloud:     "services:\n  app:\n    image: nginx\n",
+			sent:      []string{"./docker-compose.yml", "docker-compose.prod.yml"},
+			wantError: []string{"service 'app' builds its image in docker-compose.yml"},
+		},
+		{
+			name:    "COMPOSE_FILE without docker-compose.yml: Kool.dev Cloud merges over nothing",
+			compose: "services:\n  app:\n    build: .\n  extra:\n    build: .\n",
+			cloud:   "services:\n  app:\n    image: nginx\n",
+			sent:    []string{"compose.prod.yml"},
+		},
+		{
 			name:      "neither build nor image anywhere",
 			compose:   "services:\n  tooling:\n    command: [\"true\"]\n",
 			cloud:     "services:\n  app:\n    expose: 80\n",
@@ -47,7 +67,7 @@ func TestValidateConfigRefusesAServiceWithNothingToRun(t *testing.T) {
 		{name: "image in kool.cloud.yml", cloud: "services:\n  app:\n    image: nginx\n"},
 		{name: "image from docker-compose.yml, merged by Kool.dev Cloud", compose: "services:\n  db:\n    image: mysql:8\n", cloud: "services:\n  db:\n    expose: 3306\n"},
 		{name: "deploy: false", compose: "services:\n  app:\n    build: .\n  tooling: {}\n", cloud: "services:\n  app:\n    build: .\n  tooling:\n    deploy: false\n"},
-		{name: "imageFrom", compose: "services:\n  app:\n    build: .\n  worker:\n    build: .\n", cloud: "services:\n  app:\n    build: .\n  worker:\n    imageFrom: app\n"},
+		{name: "imageFrom", compose: "services:\n  app:\n    build: .\n  worker:\n    command: [work]\n", cloud: "services:\n  app:\n    build: .\n  worker:\n    imageFrom: app\n"},
 		{name: "managed database", cloud: "services:\n  app:\n    image: nginx\n  database:\n    cloud: true\n  cache:\n    cloud:\n      type: redis\n"},
 		{name: "unreadable docker-compose.yml is Kool.dev Cloud's to report", compose: "services: [", cloud: "services:\n  app:\n    expose: 80\n"},
 	}
@@ -68,6 +88,7 @@ func TestValidateConfigRefusesAServiceWithNothingToRun(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			config.ComposeFiles = tc.sent
 
 			err = ValidateConfig(config)
 			if len(tc.wantError) == 0 {

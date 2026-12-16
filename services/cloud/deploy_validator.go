@@ -34,6 +34,11 @@ type DeployConfig struct {
 
 	Cloud *CloudConfig
 
+	// ComposeFiles are the docker-compose files kool cloud deploy sends with
+	// kool.cloud.yml (COMPOSE_FILE), relative to Meta.WorkingDir or
+	// absolute; none means docker-compose.yml
+	ComposeFiles []string
+
 	// Warnings found reading the file locally, before any network call; the
 	// file still deploys, Kool.dev Cloud validates it fully
 	Warnings []string
@@ -309,16 +314,36 @@ func ValidateConfig(deployConfig *DeployConfig) (err error) {
 }
 
 // composeBaseFiles are the files Kool.dev Cloud merges kool.cloud.yml over:
-// the first of them in the project
+// the first of them that the deploy sends
 var composeBaseFiles = []string{"docker-compose.yml", "kool.services.yml"}
 
 // readComposeServices are the services of the file kool.cloud.yml is merged
-// over, as Kool.dev Cloud reads it; ok is false when that file is there but
-// can't be read, and nothing can be told about what it defines
-func readComposeServices(workingDir string) (services map[string]map[string]interface{}, ok bool) {
+// over, as Kool.dev Cloud reads it from what the deploy sends; ok is false
+// when that file is there but can't be read, and nothing can be told about
+// what it defines
+func readComposeServices(workingDir string, sent []string) (services map[string]map[string]interface{}, ok bool) {
 	services = map[string]map[string]interface{}{}
 
+	if len(sent) == 0 {
+		sent = []string{"docker-compose.yml"}
+	}
+	isSent := map[string]bool{}
+	for _, file := range sent {
+		if filepath.IsAbs(file) {
+			rel, err := filepath.Rel(workingDir, file)
+			if err != nil {
+				continue
+			}
+			file = rel
+		}
+		isSent[filepath.ToSlash(filepath.Clean(file))] = true
+	}
+
 	for _, name := range composeBaseFiles {
+		if !isSent[name] {
+			continue
+		}
+
 		content, err := os.ReadFile(filepath.Join(workingDir, name))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -411,7 +436,7 @@ func setFlowStyle(node *yaml3.Node) {
 // passes Kool.dev Cloud's own check, nothing is built for it, and the deploy
 // fails minutes later pulling an image nobody pushed.
 func checkServiceImages(deployConfig *DeployConfig) error {
-	compose, readable := readComposeServices(deployConfig.Meta.WorkingDir)
+	compose, readable := readComposeServices(deployConfig.Meta.WorkingDir, deployConfig.ComposeFiles)
 	if !readable {
 		// Kool.dev Cloud reports the broken file itself
 		return nil
@@ -448,17 +473,29 @@ func checkServiceImages(deployConfig *DeployConfig) error {
 			continue
 		}
 
+		var ownBuild, ownImage bool
 		if own != nil {
-			if own.ImageFrom != nil || (own.Build != nil && isSet(*own.Build)) || (own.Image != nil && isSet(*own.Image)) {
+			if own.ImageFrom != nil {
+				// Kool.dev Cloud checks the service it names
 				continue
 			}
+			ownBuild = own.Build != nil && isSet(*own.Build)
+			ownImage = own.Image != nil && isSet(*own.Image)
 		}
 
 		switch {
+		case ownBuild:
+			// kool cloud deploy builds it
 		case isSet(base["build"]):
-			problems = append(problems, fmt.Sprintf("service '%s' builds its image in docker-compose.yml, but %s has no `build` for it, and kool cloud deploy builds only what %s says: nothing would be built, and the deploy would fail pulling an image that was never pushed. Add `%s` to services.%s in %s (or `deploy: false` to leave it out)", name, file, file, composeBuildHint(base["build"]), name, file))
-		case isSet(base["image"]):
-			// Kool.dev Cloud runs docker-compose.yml's image
+			// merged, docker-compose.yml's build takes precedence over any
+			// image, and Kool.dev Cloud waits for an image built for it
+			reason := fmt.Sprintf("%s has no `build` for it", file)
+			if ownImage {
+				reason = fmt.Sprintf("%s only sets `image`, and Kool.dev Cloud merges %s over docker-compose.yml, where a build takes precedence over an image", file, file)
+			}
+			problems = append(problems, fmt.Sprintf("service '%s' builds its image in docker-compose.yml, but %s, and kool cloud deploy builds only what %s says: nothing would be built, and the deploy would fail pulling an image that was never pushed. Add `%s` to services.%s in %s (or `deploy: false` to leave it out)", name, reason, file, composeBuildHint(base["build"]), name, file))
+		case ownImage, isSet(base["image"]):
+			// Kool.dev Cloud runs that image
 		default:
 			problems = append(problems, fmt.Sprintf("service '%s' has no `build` or `image`, so there is nothing to run. Add `build: .` to services.%s in %s to build the project's Dockerfile, or `image: <name>:<tag>` to run a published image (or `deploy: false` to leave it out)", name, name, file))
 		}

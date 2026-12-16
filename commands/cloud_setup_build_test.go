@@ -55,6 +55,18 @@ func TestCloudSetupKeepsTheComposeBuildOrImage(t *testing.T) {
 			wantNote:  "builds with args.FROM_SHELL, target in docker-compose.yml",
 		},
 		{
+			name:      "map args without a value",
+			compose:   "services:\n  app:\n    build:\n      context: .\n      args:\n        VERSION: 2\n        FROM_SHELL:\n    ports: [\"80:80\"]\n",
+			wantBuild: map[string]interface{}{"context": ".", "args": map[string]interface{}{"VERSION": 2}},
+			wantNote:  "builds with args.FROM_SHELL in docker-compose.yml",
+		},
+		{
+			name:      "variables are kept as written, never filled in from this shell",
+			compose:   "services:\n  app:\n    build:\n      context: .\n      args:\n        NPM_TOKEN: ${KOOL_TEST_NPM_TOKEN}\n    ports: [\"80:80\"]\n  worker:\n    image: registry.test/app:${KOOL_TEST_TAG}\n",
+			wantBuild: map[string]interface{}{"context": ".", "args": map[string]interface{}{"NPM_TOKEN": "${KOOL_TEST_NPM_TOKEN}"}},
+			wantNote:  "Service 'worker' runs image 'registry.test/app:${KOOL_TEST_TAG}', named with variables",
+		},
+		{
 			name:      "image only",
 			compose:   "services:\n  app:\n    image: nginx:alpine\n    ports: [\"80:80\"]\n",
 			wantImage: "nginx:alpine",
@@ -68,6 +80,8 @@ func TestCloudSetupKeepsTheComposeBuildOrImage(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("KOOL_TEST_NPM_TOKEN", "a-secret-value")
+			t.Setenv("KOOL_TEST_TAG", "local")
 			s, dir, err := newHeadlessSetup(t, tc.compose, tc.args...)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
@@ -84,6 +98,9 @@ func TestCloudSetupKeepsTheComposeBuildOrImage(t *testing.T) {
 			out := strings.Join(s.shell.(*shell.FakeShell).InfoLines, "\n")
 			if tc.wantNote != "" && !strings.Contains(out, tc.wantNote) {
 				t.Errorf("expected the note %q, got:\n%s", tc.wantNote, out)
+			}
+			if config := readCloudYml(t, dir); strings.Contains(config, "a-secret-value") || strings.Contains(config, ":local") {
+				t.Errorf("a value of this shell was written into kool.cloud.yml:\n%s", config)
 			}
 			if strings.Contains(out, "builds its image from ''") {
 				t.Errorf("the Dockerfile a build reads must be named:\n%s", out)
