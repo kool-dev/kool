@@ -3,6 +3,7 @@ package commands
 import (
 	"errors"
 	"fmt"
+	"kool-dev/kool/core/ui"
 	"kool-dev/kool/services/cloud"
 	"kool-dev/kool/services/cloud/api"
 	"strconv"
@@ -96,10 +97,13 @@ func (b *kloudBuild) Execute(args []string) (err error) {
 	}
 
 	var created *api.BuildCreateResponse
+	step := startStep(d.Shell(), "Creating build")
 	if created, err = buildCreate(d.env.Get("KOOL_DEPLOY_DOMAIN"), platformField(requestedPlatform)); err != nil {
+		step.Fail("Could not create the build")
 		err = buildAPIError(err)
 		return
 	}
+	step.Done(fmt.Sprintf("Build %d created", created.Build.ID))
 
 	buildID := created.Build.ID
 	platform := d.buildPlatform(requestedPlatform, &created.DeployCreateResponse)
@@ -118,8 +122,8 @@ func (b *kloudBuild) Execute(args []string) (err error) {
 
 	id := strconv.Itoa(buildID)
 
-	d.Shell().Success("Build ", id, " is ready. Deploy it with:")
-	d.Shell().Success("  kool cloud deploy --use-build=", id)
+	d.Shell().Success(ui.DefaultSymbols().Success, " Build ", id, " is ready. Deploy it with:")
+	d.Shell().Info("  kool cloud deploy --use-build=", id)
 
 	if d.Shell().IsJSONOutput() {
 		err = printJSONResult(d.Shell(), buildResultJSON{
@@ -174,7 +178,7 @@ func checkUseBuild(id string) (build *api.BuildShowResponse, err error) {
 			msg += ": " + strings.TrimSpace(build.Error)
 		}
 
-		return nil, errors.New(msg + " Run kool cloud build again.")
+		return nil, errors.New(strings.TrimRight(msg, ".") + ". Run kool cloud build again.")
 	}
 
 	return

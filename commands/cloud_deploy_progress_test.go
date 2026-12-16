@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"kool-dev/kool/core/shell"
+	"kool-dev/kool/core/ui"
 	"kool-dev/kool/services/cloud/api"
 	"os"
 	"path/filepath"
@@ -16,7 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/briandowns/spinner"
+	"github.com/mattn/go-runewidth"
 )
 
 var updateGolden = flag.Bool("update-golden", false, "rewrite the golden files of the deploy output tests")
@@ -686,64 +687,50 @@ func TestDeployProgressFormats(t *testing.T) {
 }
 
 func TestSpinnerLine(t *testing.T) {
-	s := spinner.New(spinner.CharSets[21], time.Hour)
-
-	// a spinner that does not spin (no terminal) has no live line
-	if live := newSpinnerLine(s, "Waiting deploy to finish...", &bytes.Buffer{}); live != nil {
-		t.Errorf("expected no live line without a spinning spinner; got %#v", live)
+	// no live line without a terminal on both stdout and stderr
+	if live := newSpinnerLine(shell.NewShell(), "Deploying:"); live != nil {
+		t.Errorf("expected no live line without a terminal; got %#v", live)
 	}
 
 	var (
-		out   bytes.Buffer
+		out   lockedBuffer
 		width = 80
-		live  = &spinnerLine{s, "Waiting deploy to finish...", &out, func() int { return width }}
+		s     = ui.NewSpinner(&out, "Deploying:").WithWidth(func() int { return width })
+		live  = &spinnerLine{s, "Deploying:"}
 	)
 
-	// the spinner measures its line in bytes, against the terminal width
-	fitsOneRow := func() {
-		t.Helper()
-		if line := "\r" + " " + "⠼" + s.Suffix; len(line) >= width {
-			t.Errorf("expected the spinner line within %d bytes; got %d: %q", width, len(line), line)
-		}
-	}
+	s.Start()
+	defer s.Stop()
 
-	live.SetText("")
-	if s.Suffix != " Waiting deploy to finish..." {
-		t.Errorf("unexpected spinner suffix %q", s.Suffix)
+	lastFrame := func() string {
+		frames := strings.Split(out.String(), "\r\x1b[K")
+		return frames[len(frames)-1]
 	}
 
 	live.SetText("rolling out | app 1/2 ready | 0:52")
-	if s.Suffix != " Waiting deploy to finish... rolling out | app 1/2 ready | 0:52" {
-		t.Errorf("unexpected spinner suffix %q", s.Suffix)
+	if got := lastFrame(); !strings.HasSuffix(got, " Deploying: rolling out | app 1/2 ready | 0:52") {
+		t.Errorf("unexpected spinner line %q", got)
 	}
-	fitsOneRow()
 
 	// the label goes first when both do not fit
-	live.SetText("rolling out | app 1/2 ready | worker 1/1 | queue 0/1 | 0:52")
-	if s.Suffix != " rolling out | app 1/2 ready | worker 1/1 | queue 0/1 | 0:52" {
-		t.Errorf("unexpected spinner suffix %q", s.Suffix)
+	width = 50
+	live.SetText("rolling out | app 1/2 ready | worker 1/1 | 0:52")
+	if got := lastFrame(); !strings.HasSuffix(got, " rolling out | app 1/2 ready | worker 1/1 | 0:52") || strings.Contains(got, "Deploying") {
+		t.Errorf("unexpected spinner line %q", got)
 	}
-	fitsOneRow()
 
-	// then the text is cut, on a character boundary
-	for _, width = range []int{80, 40, 24} {
+	// then the text is cut to the width, in columns: never a wrapped line
+	for _, width = range []int{80, 40, 24, 8} {
 		live.SetText(strings.Repeat("ação ", 30))
-		fitsOneRow()
-		if !strings.HasSuffix(s.Suffix, "...") || !utf8.ValidString(s.Suffix) {
-			t.Errorf("expected the text cut with ...; got %q", s.Suffix)
+		if got := lastFrame(); runewidth.StringWidth(got) >= width || !utf8.ValidString(got) {
+			t.Errorf("expected the line within %d columns; got %q", width, got)
 		}
-	}
-
-	width = 8
-	live.SetText("rolling out")
-	if s.Suffix != " " {
-		t.Errorf("expected nothing on a terminal too narrow; got %q", s.Suffix)
 	}
 
 	var printed bool
 	live.Above(func() { printed = true })
-	if !printed || out.Len() != 0 {
-		t.Errorf("expected lines printed as they are while the spinner is stopped; got %q", out.String())
+	if !printed {
+		t.Error("expected the lines printed above the spinner")
 	}
 }
 
@@ -830,7 +817,7 @@ func TestDeployWaitPanelShapes(t *testing.T) {
 		{at: 92 * time.Second, status: api.DeployStatusResponse{ID: 44417, Type: "start", Status: "success"}},
 	}, nil)
 
-	if err != nil || !strings.HasPrefix(output, "  > deploy: deploying\n  > deploy: success\nDeploy finished: app\n") {
+	if err != nil || !strings.HasPrefix(output, "  > deploy: deploying\n  > deploy: success\n✓ Deploy finished: app\n") {
 		t.Errorf("unexpected output without progress: %v\n%s", err, output)
 	}
 }

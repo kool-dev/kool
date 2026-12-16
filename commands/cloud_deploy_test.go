@@ -45,6 +45,7 @@ func fakeKoolDeploy(pwd string) *KoolDeploy {
 		environment.NewFakeEnvStorage(),
 		nil,
 		nil,
+		time.Time{},
 	}
 }
 

@@ -72,6 +72,15 @@ func NewSpinner(out io.Writer, text string) *Spinner {
 	}
 }
 
+// WithWidth makes the spinner take its terminal width from width
+func (s *Spinner) WithWidth(width func() int) *Spinner {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.width = width
+	return s
+}
+
 // ShowElapsed adds the time since Start after the text, once it reaches a
 // second
 func (s *Spinner) ShowElapsed() *Spinner {
@@ -185,6 +194,11 @@ func (s *Spinner) Stop() {
 	s.mu.Unlock()
 
 	<-done
+}
+
+// Width is the width of the terminal the spinner draws on
+func (s *Spinner) Width() int {
+	return s.width()
 }
 
 // Active tells whether the spinner is drawing
