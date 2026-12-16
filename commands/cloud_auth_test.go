@@ -2,7 +2,9 @@ package commands
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"kool-dev/kool/core/environment"
 	"kool-dev/kool/services/cloud/api"
@@ -235,7 +237,7 @@ func TestCloudLoginWhoamiLogoutEndToEnd(t *testing.T) {
 	if fake.dbListTeam[0] != "4" {
 		t.Errorf("expected --team sent as %s; got %v", api.TeamHeader, fake.dbListTeam)
 	}
-	if !strings.Contains(stderr.String(), "Acting as dev@example.com (kool cloud login)") || !strings.Contains(stderr.String(), "KOOL_API_TOKEN is set but not used") {
+	if !strings.Contains(stderr.String(), "Acting as dev@example.com (kool cloud login) on team 4") || !strings.Contains(stderr.String(), "KOOL_API_TOKEN is set but not used") {
 		t.Errorf("expected the disclosure on stderr; got %q", stderr)
 	}
 	var rows []map[string]any
@@ -430,5 +432,47 @@ func TestCloudLogoutJSONKeepsStdoutPure(t *testing.T) {
 	var body map[string]any
 	if err := json.Unmarshal(out.Bytes(), &body); err != nil || body["logged_out"] != true || body["revoked"] != true {
 		t.Errorf("expected one JSON object on stdout; got %q (%v)", out, err)
+	}
+}
+
+func TestVerificationLinkKeepsTheAPIScheme(t *testing.T) {
+	old := api.BaseURL()
+	api.SetBaseURL("https://kool.dev/api")
+	t.Cleanup(func() { api.SetBaseURL(old) })
+
+	if _, err := verificationLink("http://kool.dev/cli/login"); err == nil {
+		t.Error("expected an http link refused for an https API")
+	}
+}
+
+func TestSaveLoginRefusesAnApprovalWithoutToken(t *testing.T) {
+	withFakeCloudAPI(t)
+	home := t.TempDir()
+	env := testAuthEnv(t, home)
+	if err := auth.Save(home, auth.Credential{APIURL: api.BaseURL(), Token: testLoginToken, Origin: auth.OriginDevice}); err != nil {
+		t.Fatal(err)
+	}
+
+	cloud := NewCloud()
+	cloud.env = env
+	if err := saveLogin(context.Background(), cloud, &api.LoginToken{}); err == nil {
+		t.Error("expected an approval without a token refused")
+	}
+	if stored, _ := auth.Load(home, api.BaseURL()); stored == nil || stored.Token != testLoginToken {
+		t.Errorf("expected the good login kept; got %+v", stored)
+	}
+}
+
+func TestTransientPollErrors(t *testing.T) {
+	for err, want := range map[error]bool{
+		&api.ErrAPI{Status: 502}:       true,
+		&api.ErrAPI{Status: 429}:       true,
+		&api.ErrAPI{Status: 400}:       false,
+		&api.ErrAPI{Status: 404}:       false,
+		errors.New("connection reset"): true,
+	} {
+		if got := transientPollError(err); got != want {
+			t.Errorf("transientPollError(%v) = %v; want %v", err, got, want)
+		}
 	}
 }

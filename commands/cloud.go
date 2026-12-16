@@ -109,11 +109,13 @@ Precedence: --token, then your login, then KOOL_API_TOKEN (see kool cloud login 
 
 			// which token: --token, then the login, then KOOL_API_TOKEN
 			// (cloud_auth.go); login and logout handle their own
+			target := applyCloudTarget(cloud.env, cloud.flags.Team, cloud.flags.Project)
 			if !isCloudAuthCommand(cmd) || cmd.Name() == "whoami" {
 				var warning string
 				cloud.auth, warning = resolveCloudAuth(cloud.env, cloud.flags.Token)
+				cloud.auth.target = target
 				if warning != "" {
-					cloud.Shell().Warning(warning)
+					_, _ = fmt.Fprintln(cloud.Shell().ErrStream(), warning)
 				}
 				if cloud.auth.source == "" && requiredFlags {
 					err = cloud.auth.missingTokenError()
@@ -125,7 +127,6 @@ Precedence: --token, then your login, then KOOL_API_TOKEN (see kool cloud login 
 					}
 				}
 			}
-			applyCloudTarget(cloud.env, cloud.flags.Team, cloud.flags.Project)
 
 			return
 		},

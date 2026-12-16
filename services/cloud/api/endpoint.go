@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"kool-dev/kool/core/environment"
@@ -20,7 +21,23 @@ type HTTPRequester interface {
 	Do(*http.Request) (*http.Response, error)
 }
 
-var httpRequester HTTPRequester = http.DefaultClient
+var httpRequester HTTPRequester = &http.Client{CheckRedirect: keepCredentialsHome}
+
+// keepCredentialsHome follows a redirect only to the same scheme and host:
+// Go would otherwise send the Authorization header on to a subdomain, or
+// from https down to http
+func keepCredentialsHome(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+
+	first := via[0].URL
+	if req.URL.Scheme != first.Scheme || !strings.EqualFold(req.URL.Host, first.Host) {
+		return http.ErrUseLastResponse
+	}
+
+	return nil
+}
 
 // verboseOutput is where --verbose prints the API calls and responses,
 // always with credentials redacted

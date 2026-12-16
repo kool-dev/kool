@@ -56,6 +56,9 @@ type cloudAuth struct {
 	login        *auth.Credential
 	loginExpired bool
 	candidates   auth.Candidates
+	// target is what a login acts on, as the disclosure says it: the
+	// domain, team and project, each marked when a .env file set it
+	target string
 }
 
 // home is the user's home directory, where the login is stored
@@ -126,7 +129,10 @@ func (a cloudAuth) notice() string {
 
 	switch a.source {
 	case auth.SourceLogin:
-		msg := fmt.Sprintf("Acting as %s (kool cloud login)", a.login.Who())
+		msg := fmt.Sprintf("Acting as %s (kool cloud login)", printable(a.login.Who()))
+		if a.target != "" {
+			msg += " on " + a.target
+		}
 		if a.candidates.Env != "" {
 			msg += "; KOOL_API_TOKEN is set but not used (pass --token to use another token)"
 		}
@@ -141,16 +147,35 @@ func (a cloudAuth) notice() string {
 }
 
 // applyCloudTarget sends --team and --project (or KOOL_CLOUD_TEAM and
-// KOOL_CLOUD_PROJECT) with every call: where a login acts
-func applyCloudTarget(env environment.EnvStorage, team, project string) {
-	if team == "" {
-		team = env.Get("KOOL_CLOUD_TEAM")
-	}
-	if project == "" {
-		project = env.Get("KOOL_CLOUD_PROJECT")
+// KOOL_CLOUD_PROJECT) with every call: where a login acts. It returns how
+// the disclosure line describes it: a login reaches every team of its user,
+// so values a cloned repository's .env chose are pointed out.
+func applyCloudTarget(env environment.EnvStorage, team, project string) (described string) {
+	var parts []string
+
+	describe := func(label, flagValue, envKey string) string {
+		value := flagValue
+		if value == "" {
+			value = env.Get(envKey)
+		}
+		if value == "" {
+			return ""
+		}
+		part := fmt.Sprintf("%s %s", label, printable(value))
+		if flagValue == "" && envFromFile(envKey) {
+			part += " (from .env)"
+		}
+		parts = append(parts, part)
+		return value
 	}
 
+	describe("domain", "", "KOOL_DEPLOY_DOMAIN")
+	team = describe("team", team, "KOOL_CLOUD_TEAM")
+	project = describe("project", project, "KOOL_CLOUD_PROJECT")
+
 	api.SetTarget(team, project)
+
+	return strings.Join(parts, ", ")
 }
 
 // NewCloudLoginCommand initializes the kool cloud login command
@@ -264,6 +289,11 @@ func cloudLoginDevice(ctx context.Context, cloud *Cloud, noBrowser bool) (err er
 		}
 
 		if token, code, next, err = client.PollLogin(ctx, start.DeviceCode); err != nil {
+			// a network hiccup, a 5xx or a 429 is retried until the code
+			// expires; anything else ends the login
+			if ctx.Err() == nil && transientPollError(err) {
+				continue
+			}
 			return err
 		}
 
@@ -273,17 +303,15 @@ func cloudLoginDevice(ctx context.Context, cloud *Cloud, noBrowser bool) (err er
 		case api.DeviceAuthorizationPending:
 			continue
 		case api.DeviceSlowDown:
-			if next > 0 {
-				interval = time.Duration(next) * time.Second
-			} else {
-				interval += 5 * time.Second
-			}
+			// RFC 8628 section 3.5: 5 seconds more, or what the server
+			// asks for if that is longer
+			interval = max(interval+5*time.Second, time.Duration(next)*time.Second)
 		case api.DeviceAccessDenied:
 			return errors.New("the login was denied in the browser")
 		case api.DeviceExpiredToken:
 			return errors.New("the code expired or was already used - run kool cloud login again")
 		default:
-			return fmt.Errorf("unexpected answer from Kool.dev Cloud: %s", code)
+			return fmt.Errorf("unexpected answer from Kool.dev Cloud: %s", printable(code))
 		}
 	}
 }
@@ -291,6 +319,12 @@ func cloudLoginDevice(ctx context.Context, cloud *Cloud, noBrowser bool) (err er
 // saveLogin stores the token an approved login received, replacing (and
 // revoking) the login stored before
 func saveLogin(ctx context.Context, cloud *Cloud, token *api.LoginToken) error {
+	// an approval without a token is no login: never replace (and revoke)
+	// a good one with it
+	if token == nil || strings.TrimSpace(token.AccessToken) == "" {
+		return errors.New("the login was approved but no token came back - run kool cloud login again")
+	}
+
 	credential := auth.Credential{
 		APIURL:    api.BaseURL(),
 		Token:     token.AccessToken,
@@ -590,7 +624,7 @@ func cloudWhoami(cloud *Cloud) (err error) {
 	if who.Token != nil {
 		_, _ = fmt.Fprintf(out, "Token:       %s\n", printable(who.Token.Name))
 		_, _ = fmt.Fprintf(out, "Kind:        %s (%s)\n", printable(who.Token.Kind), printable(who.Token.Scope))
-		_, _ = fmt.Fprintf(out, "Permissions: %s\n", strings.ReplaceAll(strings.Join(who.Token.Permissions, ", "), "*", "all"))
+		_, _ = fmt.Fprintf(out, "Permissions: %s\n", printable(strings.ReplaceAll(strings.Join(who.Token.Permissions, ", "), "*", "all")))
 
 		expiry := "never"
 		if who.Token.ExpiresAt != nil {
@@ -652,9 +686,9 @@ func pickLoginTarget(sh shell.Shell, err error) (picked bool, perr error) {
 
 	options := make([]string, len(choices))
 	for i, c := range choices {
-		options[i] = fmt.Sprintf("%d - %s", c.ID, c.Name)
+		options[i] = fmt.Sprintf("%d - %s", c.ID, printable(c.Name))
 		if c.Team != "" {
-			options[i] += fmt.Sprintf(" (team %s)", c.Team)
+			options[i] += fmt.Sprintf(" (team %s)", printable(c.Team))
 		}
 	}
 
@@ -688,6 +722,16 @@ func targetHint(project bool, id int64) string {
 	return fmt.Sprintf("--team %d (or KOOL_CLOUD_TEAM=%d)", id, id)
 }
 
+// transientPollError tells whether a failed poll is worth retrying: no
+// answer at all, a server error, or a rate limit
+func transientPollError(err error) bool {
+	var apiErr *api.ErrAPI
+	if errors.As(err, &apiErr) {
+		return apiErr.Status >= 500 || apiErr.Status == http.StatusTooManyRequests
+	}
+	return true
+}
+
 // deviceInterval is how long to wait between polls: what the server said,
 // or the 5 seconds RFC 8628 (section 3.2) says when it says nothing
 func deviceInterval(interval int) time.Duration {
@@ -713,7 +757,8 @@ func verificationLink(raw string) (string, error) {
 	link, err := url.Parse(strings.TrimSpace(raw))
 	base, baseErr := url.Parse(api.BaseURL())
 
-	if err != nil || baseErr != nil || (link.Scheme != "https" && link.Scheme != "http") || link.Host == "" || !strings.EqualFold(link.Host, base.Host) {
+	if err != nil || baseErr != nil || (link.Scheme != "https" && link.Scheme != "http") || link.Host == "" ||
+		!strings.EqualFold(link.Host, base.Host) || !strings.EqualFold(link.Scheme, base.Scheme) {
 		return "", fmt.Errorf("unexpected login page from Kool.dev Cloud (%q); not opening it", printable(raw))
 	}
 
