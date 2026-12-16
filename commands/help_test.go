@@ -360,3 +360,21 @@ func TestUnknownSubcommandWithJSONOutputFromEnvironment(t *testing.T) {
 		t.Errorf("expected no text usage with KOOL_OUTPUT=json, got %q", out.String())
 	}
 }
+
+func TestUnknownSubcommandOutputTextOverridesEnvironment(t *testing.T) {
+	t.Setenv("KOOL_OUTPUT", "json")
+
+	root, out := newHelpTestRoot(t, "cloud", "deplyo", "--output", "text")
+
+	if err := root.Execute(); err == nil || !strings.HasPrefix(err.Error(), `unknown command "deplyo"`) {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if env := environment.NewEnvStorage().Get("KOOL_OUTPUT"); env != "text" {
+		t.Errorf("expected --output text to win over KOOL_OUTPUT=json for main to print the error, got %q", env)
+	}
+
+	if !strings.HasPrefix(out.String(), "Usage:  kool cloud") {
+		t.Errorf("expected the text usage with --output text, got %q", out.String())
+	}
+}
