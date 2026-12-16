@@ -191,12 +191,15 @@ KOOL_CLOUD_TEAM).`,
   echo "$KOOL_TOKEN" | kool cloud login --with-token`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if withToken {
+				// no interrupt handler here: Ctrl-C must still end a read
+				// waiting on stdin
+				return cloudLoginWithToken(context.Background(), cloud)
+			}
+
+			// Ctrl-C ends the polling cleanly
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
-
-			if withToken {
-				return cloudLoginWithToken(ctx, cloud)
-			}
 
 			return cloudLoginDevice(ctx, cloud, noBrowser)
 		},
@@ -242,7 +245,7 @@ func cloudLoginDevice(ctx context.Context, cloud *Cloud, noBrowser bool) (err er
 	_, _ = fmt.Fprintln(stderr, "Waiting for the approval...")
 
 	var (
-		interval = time.Duration(max(start.Interval, 1)) * time.Second
+		interval = deviceInterval(start.Interval)
 		deadline = authNow().Add(deviceLifetime(start.ExpiresIn))
 		token    *api.LoginToken
 		code     string
@@ -464,6 +467,9 @@ func cloudLogout(cloud *Cloud) (err error) {
 	}
 
 	if login == nil {
+		if sh.IsJSONOutput() {
+			return printJSONResult(sh, map[string]any{"logged_out": false, "revoked": false, "api_url": api.BaseURL()})
+		}
 		sh.Println(fmt.Sprintf("Not logged in to %s.", api.BaseURL()))
 		return nil
 	}
@@ -494,16 +500,25 @@ func cloudLogout(cloud *Cloud) (err error) {
 		if name == "" {
 			name = "the kool CLI login"
 		}
-		sh.Warning(fmt.Sprintf("Forgot the login on this computer, but could not revoke it on Kool.dev Cloud (%v): revoke \"%s\" on the API tokens page of your account.", strings.TrimSpace(revokeErr.Error()), name))
-	} else {
-		sh.Success(fmt.Sprintf("Logged out %s.", login.Who()))
-		if !login.Revocable() {
-			sh.Println("The API token itself is still valid: revoke it on the API tokens page if you no longer need it.")
-		}
+		sh.Warning(fmt.Sprintf("Forgot the login on this computer, but could not revoke it on Kool.dev Cloud (%v): revoke \"%s\" on the API tokens page of your account.", strings.TrimSpace(revokeErr.Error()), printable(name)))
+	} else if !sh.IsJSONOutput() {
+		sh.Success(fmt.Sprintf("Logged out %s.", printable(login.Who())))
 	}
 
+	if !login.Revocable() {
+		progress(sh, "The API token itself is still valid: revoke it on the API tokens page if you no longer need it.")
+	}
 	if cloud.env.Get("KOOL_API_TOKEN") != "" {
-		sh.Println("KOOL_API_TOKEN is still set: kool cloud commands use it.")
+		progress(sh, "KOOL_API_TOKEN is still set: kool cloud commands use it.")
+	}
+
+	if sh.IsJSONOutput() {
+		return printJSONResult(sh, map[string]any{
+			"logged_out": true,
+			"revoked":    login.Revocable() && revokeErr == nil,
+			"user":       login.UserEmail,
+			"api_url":    api.BaseURL(),
+		})
 	}
 
 	return nil
@@ -671,6 +686,15 @@ func targetHint(project bool, id int64) string {
 		return fmt.Sprintf("--project %d (or KOOL_CLOUD_PROJECT=%d in your .env)", id, id)
 	}
 	return fmt.Sprintf("--team %d (or KOOL_CLOUD_TEAM=%d)", id, id)
+}
+
+// deviceInterval is how long to wait between polls: what the server said,
+// or the 5 seconds RFC 8628 (section 3.2) says when it says nothing
+func deviceInterval(interval int) time.Duration {
+	if interval <= 0 {
+		interval = 5
+	}
+	return time.Duration(interval) * time.Second
 }
 
 // deviceLifetime is how long to poll: what the server said, or the 10

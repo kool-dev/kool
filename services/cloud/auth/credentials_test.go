@@ -106,3 +106,23 @@ func TestNoHomeNoLogin(t *testing.T) {
 		t.Error("expected an error saving without a home")
 	}
 }
+
+func TestSaveTightensAWritableDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no unix modes")
+	}
+
+	home := t.TempDir()
+	if err := os.MkdirAll(home+"/.kool", 0o777); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(home+"/.kool", 0o777)
+
+	if err := Save(home, Credential{APIURL: "https://kool.dev/api", Token: "secret"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if info, _ := os.Stat(home + "/.kool"); info.Mode().Perm()&0o022 != 0 {
+		t.Errorf("expected nobody else able to write to ~/.kool; got %v", info.Mode().Perm())
+	}
+}

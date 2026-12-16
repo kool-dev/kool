@@ -124,6 +124,14 @@ func (e *ErrAPI) ErrorFields() map[string]any {
 		fields["current_version"] = e.CurrentVersion
 	}
 
+	// the teams or projects to pick from, when a login must say which
+	if len(e.Teams) > 0 {
+		fields["teams"] = e.Teams
+	}
+	if len(e.Projects) > 0 {
+		fields["projects"] = e.Projects
+	}
+
 	return fields
 }
 

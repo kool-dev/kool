@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 )
 
 // DeviceLogin is the start of a `kool cloud login` device flow (RFC 8628)
@@ -137,8 +138,15 @@ func (a *Auth) WhoAmI(ctx context.Context, token string) (who *WhoAmI, raw json.
 	return
 }
 
-// RevokeLogin revokes a login token on Kool.dev Cloud (logout)
+// RevokeLogin revokes a login token on Kool.dev Cloud (logout). Bounded:
+// a panel that never answers does not hang the caller.
 func (a *Auth) RevokeLogin(ctx context.Context, token string) error {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+	}
+
 	e := a.newEndpoint("DELETE")
 	e.SetContext(ctx)
 	e.SetPath("auth/token")

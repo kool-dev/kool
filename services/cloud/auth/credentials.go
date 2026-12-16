@@ -185,6 +185,21 @@ func write(path string, file *credentialsFile) (err error) {
 		return
 	}
 
+	// An existing ~/.kool (it also holds the proxy's files) is kept as it
+	// is, except that nobody else may write to it: whoever can could
+	// replace the credentials file.
+	if runtime.GOOS != "windows" {
+		var info os.FileInfo
+		if info, err = os.Stat(dir); err != nil {
+			return
+		}
+		if perm := info.Mode().Perm(); perm&0o022 != 0 {
+			if err = os.Chmod(dir, perm&^0o022); err != nil {
+				return fmt.Errorf("%s is writable by others and could not be fixed: %v", dir, err)
+			}
+		}
+	}
+
 	raw, err := json.MarshalIndent(file, "", "  ")
 	if err != nil {
 		return

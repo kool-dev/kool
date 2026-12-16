@@ -405,3 +405,30 @@ func TestPrintableDropsTerminalEscapes(t *testing.T) {
 		t.Errorf("unexpected %q", got)
 	}
 }
+
+func TestDeviceIntervalDefaultsToFiveSeconds(t *testing.T) {
+	if deviceInterval(0) != 5*time.Second || deviceInterval(-1) != 5*time.Second || deviceInterval(7) != 7*time.Second {
+		t.Errorf("unexpected intervals: %v %v %v", deviceInterval(0), deviceInterval(-1), deviceInterval(7))
+	}
+}
+
+func TestCloudLogoutJSONKeepsStdoutPure(t *testing.T) {
+	withFakeCloudAPI(t)
+	home := t.TempDir()
+	env := testAuthEnv(t, home)
+	env.Set("KOOL_API_TOKEN", testProjectToken)
+	if err := auth.Save(home, auth.Credential{APIURL: api.BaseURL(), Token: testLoginToken, Origin: auth.OriginDevice, UserEmail: "dev@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+
+	root, out, _, _ := newTestAuthRoot(t, env)
+	root.SetArgs([]string{"cloud", "logout", "--json"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("logout --json failed: %v", err)
+	}
+
+	var body map[string]any
+	if err := json.Unmarshal(out.Bytes(), &body); err != nil || body["logged_out"] != true || body["revoked"] != true {
+		t.Errorf("expected one JSON object on stdout; got %q (%v)", out, err)
+	}
+}
