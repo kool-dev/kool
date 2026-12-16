@@ -352,3 +352,18 @@ func TestStepWithEmptyFramesFallsBack(t *testing.T) {
 		t.Fatal("the spinner drew nothing")
 	}
 }
+
+func TestSpinnerInitialTextIsOneLine(t *testing.T) {
+	out := &syncBuffer{}
+	s := NewSpinner(out, "Creating\ndeploy")
+	s.frames = []string{"|"}
+	s.width = func() int { return 80 }
+	s.interval = time.Hour
+
+	s.Start()
+	s.Stop()
+
+	if got := out.String(); got != clearLine+"| Creating deploy"+clearLine {
+		t.Fatalf("unexpected output %q", got)
+	}
+}

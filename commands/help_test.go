@@ -267,3 +267,34 @@ func TestRunHelpListsScripts(t *testing.T) {
 		t.Fatalf("kool run --help does not list the scripts before LEARN MORE:\n%s", help)
 	}
 }
+
+func TestUnknownSubcommandWithJSONOutput(t *testing.T) {
+	t.Setenv("KOOL_OUTPUT", "")
+
+	root, out := newHelpTestRoot(t, "cloud", "deplyo", "--json")
+
+	if err := root.Execute(); err == nil || !strings.HasPrefix(err.Error(), `unknown command "deplyo"`) {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if env := environment.NewEnvStorage().Get("KOOL_OUTPUT"); env != "json" {
+		t.Errorf("expected JSON output mode set for main to print the error, got %q", env)
+	}
+
+	if out.Len() != 0 {
+		t.Errorf("expected no text usage in JSON mode, got %q", out.String())
+	}
+}
+
+func TestUsageLineMentionsInheritedFlags(t *testing.T) {
+	root, _ := newHelpTestRoot(t)
+
+	destroy, _, err := root.Find([]string{"cloud", "destroy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := usageLine(destroy); got != "kool cloud destroy [flags]" {
+		t.Fatalf("unexpected usage line %q", got)
+	}
+}
