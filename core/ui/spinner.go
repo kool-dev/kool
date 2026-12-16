@@ -68,8 +68,14 @@ func NewSpinner(out io.Writer, text string) *Spinner {
 		interval: spinnerInterval,
 		width:    func() int { return TerminalWidth(out) },
 		now:      time.Now,
-		text:     text,
+		text:     oneLine(text),
 	}
+}
+
+// oneLine joins the lines of text, and its runs of spaces, with one space:
+// a spinner line must never span two rows
+func oneLine(text string) string {
+	return strings.Join(strings.Fields(text), " ")
 }
 
 // ShowElapsed adds the time since Start after the text, once it reaches a
@@ -153,7 +159,7 @@ func (s *Spinner) SetText(text string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.text = strings.Join(strings.Fields(text), " ")
+	s.text = oneLine(text)
 	s.draw()
 }
 

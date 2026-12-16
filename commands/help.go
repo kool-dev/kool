@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"kool-dev/kool/core/environment"
 	"kool-dev/kool/core/ui"
 	"strings"
 
@@ -138,7 +139,29 @@ func subcommandArgs(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
+	if jsonOutputRequested(cmd) {
+		// cobra validates arguments before the pre-run hooks set the JSON
+		// output mode up: set it here, so main prints the error as the
+		// JSON object on stderr, with no text usage
+		environment.NewEnvStorage().Set("KOOL_OUTPUT", "json")
+		cmd.SilenceUsage = true
+	}
+
 	return unknownCommandError(cmd, args[0])
+}
+
+// jsonOutputRequested tells whether the parsed flags of cmd ask for JSON
+// output: --output json, or kool cloud's --json
+func jsonOutputRequested(cmd *cobra.Command) bool {
+	if output := cmd.Flags().Lookup("output"); output != nil && strings.EqualFold(output.Value.String(), "json") {
+		return true
+	}
+
+	if flag := cmd.Flags().Lookup("json"); flag != nil && flag.Value.Type() == "bool" && flag.Value.String() == "true" {
+		return true
+	}
+
+	return false
 }
 
 // unknownCommandError says name is no command of cmd, with the commands it
@@ -263,7 +286,7 @@ func usageLine(cmd *cobra.Command) string {
 	}
 
 	line := cmd.UseLine()
-	if !strings.Contains(line, "[flags]") && !strings.Contains(line, "[OPTIONS]") && visibleFlags(cmd.NonInheritedFlags()) != nil {
+	if !strings.Contains(line, "[flags]") && !strings.Contains(line, "[OPTIONS]") && (visibleFlags(cmd.LocalFlags()) != nil || visibleFlags(cmd.InheritedFlags()) != nil) {
 		line += " [flags]"
 	}
 
