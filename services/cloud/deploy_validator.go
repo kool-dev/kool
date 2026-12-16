@@ -39,6 +39,10 @@ type DeployConfig struct {
 	// absolute; none means docker-compose.yml
 	ComposeFiles []string
 
+	// UsesBuild is set when the deploy runs the images of a build made
+	// before (--use-build): nothing is built for it
+	UsesBuild bool
+
 	// Warnings found reading the file locally, before any network call; the
 	// file still deploys, Kool.dev Cloud validates it fully
 	Warnings []string
@@ -401,13 +405,17 @@ func isCloudDatabase(cloud interface{}) bool {
 }
 
 // composeBuildHint is the build key to copy into kool.cloud.yml for a
-// docker-compose build
+// docker-compose build, in the form kool.cloud.yml takes
 func composeBuildHint(build interface{}) string {
-	if folder, isString := build.(string); isString {
-		return "build: " + strings.TrimSpace(folder)
+	converted, _, _, err := ComposeBuild(build)
+	if err != nil {
+		return "build: ."
+	}
+	if folder, isString := converted.(string); isString {
+		return "build: " + folder
 	}
 
-	out, err := yaml3.Marshal(map[string]interface{}{"build": build})
+	out, err := yaml3.Marshal(map[string]interface{}{"build": converted})
 	if err != nil {
 		return "build: ."
 	}
@@ -460,8 +468,11 @@ func checkServiceImages(deployConfig *DeployConfig) error {
 		own := deployConfig.Cloud.Services[name]
 		base := compose[name]
 
-		deploy, cloud := base["deploy"], base["cloud"]
+		deploy, cloud, imageFrom := base["deploy"], base["cloud"], base["imageFrom"]
 		if own != nil {
+			if own.ImageFrom != nil {
+				imageFrom = own.ImageFrom
+			}
 			if own.Deploy != nil {
 				deploy = own.Deploy
 			}
@@ -473,12 +484,13 @@ func checkServiceImages(deployConfig *DeployConfig) error {
 			continue
 		}
 
+		if imageFrom != nil {
+			// Kool.dev Cloud checks the service it names
+			continue
+		}
+
 		var ownBuild, ownImage bool
 		if own != nil {
-			if own.ImageFrom != nil {
-				// Kool.dev Cloud checks the service it names
-				continue
-			}
 			ownBuild = own.Build != nil && isSet(*own.Build)
 			ownImage = own.Image != nil && isSet(*own.Image)
 		}
@@ -486,6 +498,9 @@ func checkServiceImages(deployConfig *DeployConfig) error {
 		switch {
 		case ownBuild:
 			// kool cloud deploy builds it
+		case deployConfig.UsesBuild && isSet(base["build"]):
+			// the build's images are deployed: Kool.dev Cloud checks the
+			// build holds one for it
 		case isSet(base["build"]):
 			// merged, docker-compose.yml's build takes precedence over any
 			// image, and Kool.dev Cloud waits for an image built for it

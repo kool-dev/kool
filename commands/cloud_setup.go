@@ -13,6 +13,7 @@ import (
 	"kool-dev/kool/services/compose"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -255,12 +256,13 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 		return
 	}
 
-	// the build and image setup copies into kool.cloud.yml are taken as
-	// docker-compose.yml writes them: a ${VARIABLE} is never replaced by
-	// this shell's value (a token, a local tag) in a file that is committed
-	writtenConfig := composeConfig
-	if written, writtenErr := compose.ParseConsolidatedDockerComposeConfigAsWritten(s.env.Get("PWD")); writtenErr == nil {
-		writtenConfig = written
+	// the build args and image setup copies into kool.cloud.yml are taken
+	// as docker-compose.yml writes them: a ${VARIABLE} is never replaced by
+	// this shell's value (a token, a local tag) in a file that is committed.
+	// Read that way, a file may not parse: then neither is copied.
+	writtenConfig, writtenErr := compose.ParseConsolidatedDockerComposeConfigAsWritten(s.env.Get("PWD"))
+	if writtenErr != nil {
+		writtenConfig = &compose.DockerComposeConfig{}
 	}
 
 	var serviceNames []string
@@ -349,15 +351,35 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 		if composeService.Build != nil {
 			// kool cloud deploy builds only what kool.cloud.yml says, so the
 			// service's build goes there as docker-compose.yml has it
-			_, buildFilePath, _, buildErr := cloudBuildFromCompose(*composeService.Build)
+			_, buildFilePath, _, buildErr := cloud.ComposeBuild(*composeService.Build)
 			if buildErr != nil {
 				err = fmt.Errorf("build config error: service '%s': %v", serviceName, buildErr)
 				return
 			}
-			build, _, dropped, _ := cloudBuildFromCompose(*composeService.Build)
-			if writtenService != nil && writtenService.Build != nil {
-				if writtenBuild, _, writtenDropped, writtenErr := cloudBuildFromCompose(*writtenService.Build); writtenErr == nil {
-					build, dropped = writtenBuild, writtenDropped
+			// context and dockerfile are paths, as this shell fills them
+			// in; args are values, copied as written
+			build, _, dropped, _ := cloud.ComposeBuild(*composeService.Build)
+			if config, isMap := build.(map[string]interface{}); isMap {
+				substitutedArgs, hasArgs := config["args"].(map[string]interface{})
+				delete(config, "args")
+				var writtenBuild interface{}
+				if writtenService != nil && writtenService.Build != nil {
+					writtenBuild = *writtenService.Build
+				}
+				args, left := writtenBuildArgs(writtenBuild)
+				if writtenBuild == nil && hasArgs {
+					// docker-compose.yml could not be read as written: its
+					// args may hold values of this shell
+					for key := range substitutedArgs {
+						left = append(left, key)
+					}
+					slices.Sort(left)
+				}
+				if len(args) > 0 {
+					config["args"] = args
+				}
+				if len(left) > 0 {
+					postInstructions = append(postInstructions, fmt.Sprintf("⇒ Service '%s' builds with args %s set from variables in a way kool.cloud.yml does not read (only $VAR and ${VAR}): they are left out, so the Dockerfile's defaults apply. Set them under build.args in %s if the image needs them.", serviceName, strings.Join(left, ", "), setup.KoolDeployFile))
 				}
 			}
 			deployConfig.Services[serviceName].Build = &build
@@ -384,10 +406,15 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 			if writtenService != nil && writtenService.Image != nil {
 				image = strings.TrimSpace(fmt.Sprint(*writtenService.Image))
 			}
-			if strings.Contains(image, "$") {
+			switch {
+			case writtenService == nil || writtenService.Image == nil:
+				// docker-compose.yml could not be read as written: the
+				// image may hold a value of this shell
+				postInstructions = append(postInstructions, fmt.Sprintf("⇒ Service '%s' runs image '%v': kool.cloud.yml leaves it to docker-compose.yml. Set image: on it in %s to deploy a fixed one.", serviceName, *composeService.Image, setup.KoolDeployFile))
+			case strings.Contains(image, "$"):
 				// Kool.dev Cloud reads it from docker-compose.yml as it is
 				postInstructions = append(postInstructions, fmt.Sprintf("⇒ Service '%s' runs image '%s', named with variables: kool.cloud.yml leaves it to docker-compose.yml. Set image: on it in %s to deploy a fixed one.", serviceName, image, setup.KoolDeployFile))
-			} else {
+			default:
 				deployConfig.Services[serviceName].Image = &image
 			}
 
@@ -627,95 +654,43 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 	return
 }
 
-// cloudBuildFromCompose is a docker-compose service's build as kool.cloud.yml
-// takes it: a context folder as it is, or a map of its context (the project
-// root when it names none), dockerfile and args, the keys kool cloud deploy
-// passes to docker build. dockerfile is the Dockerfile it builds, for setup
-// to check it exists; dropped are the docker-compose build keys that
-// kool.cloud.yml has no use for.
-func cloudBuildFromCompose(build interface{}) (out interface{}, dockerfile string, dropped []string, err error) {
-	var entries map[string]interface{}
+// plainVariables matches what kool cloud deploy expands in a build arg
+// (os.ExpandEnv): $$, $VAR and ${VAR}, without docker-compose's defaults
+var plainVariables = regexp.MustCompile(`\$(\$|[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})`)
 
-	switch b := build.(type) {
-	case string:
-		context := strings.TrimSpace(b)
-		if context == "" {
-			context = "."
-		}
-		return context, filepath.Join(context, "Dockerfile"), nil, nil
-	case map[string]interface{}:
-		entries = b
-	case map[interface{}]interface{}:
-		entries = make(map[string]interface{}, len(b))
-		for key, value := range b {
-			entries[fmt.Sprint(key)] = value
-		}
-	default:
-		err = fmt.Errorf("build must be a folder or a map of context, dockerfile and args, not %v", build)
+// writtenBuildArgs are the build args of a docker-compose build, as
+// docker-compose.yml writes them, that kool.cloud.yml can carry: a value
+// with ${VAR:-default} or another form kool cloud deploy does not expand is
+// left out, and named in left. A KEY without a value is left out by
+// cloudBuildFromCompose, which names it.
+func writtenBuildArgs(build interface{}) (args map[string]interface{}, left []string) {
+	if build == nil {
 		return
 	}
 
-	context, _ := entries["context"].(string)
-	if context = strings.TrimSpace(context); context == "" {
-		context = "."
+	config, _, _, err := cloud.ComposeBuild(build)
+	if err != nil {
+		return
 	}
-	config := map[string]interface{}{"context": context}
-	dockerfile = filepath.Join(context, "Dockerfile")
-
-	if name, isString := entries["dockerfile"].(string); isString && strings.TrimSpace(name) != "" {
-		config["dockerfile"] = name
-		// docker-compose reads it from the context folder
-		if dockerfile = name; !filepath.IsAbs(name) {
-			dockerfile = filepath.Join(context, name)
-		}
+	asMap, isMap := config.(map[string]interface{})
+	if !isMap {
+		return
 	}
+	written, _ := asMap["args"].(map[string]interface{})
 
-	if raw, has := entries["args"]; has && raw != nil {
-		args := map[string]interface{}{}
-		// a KEY without a value takes it from the shell when it is set,
-		// and leaves the Dockerfile's default otherwise, which
-		// kool.cloud.yml has no way to say: it is left out, with a note
-		add := func(key string, value interface{}) {
-			if value == nil {
-				dropped = append(dropped, "args."+key)
-				return
-			}
-			args[key] = value
+	for key, value := range written {
+		if text, isString := value.(string); isString && strings.Contains(plainVariables.ReplaceAllString(text, ""), "$") {
+			left = append(left, key)
+			continue
 		}
-		switch list := raw.(type) {
-		case map[string]interface{}:
-			for key, value := range list {
-				add(key, value)
-			}
-		case map[interface{}]interface{}:
-			for key, value := range list {
-				add(fmt.Sprint(key), value)
-			}
-		case []interface{}:
-			// KEY=value
-			for _, item := range list {
-				if key, value, hasValue := strings.Cut(fmt.Sprint(item), "="); hasValue {
-					add(key, value)
-				} else {
-					add(key, nil)
-				}
-			}
+		if args == nil {
+			args = map[string]interface{}{}
 		}
-		if len(args) > 0 {
-			config["args"] = args
-		}
+		args[key] = value
 	}
+	slices.Sort(left)
 
-	for key := range entries {
-		switch key {
-		case "context", "dockerfile", "args":
-		default:
-			dropped = append(dropped, key)
-		}
-	}
-	slices.Sort(dropped)
-
-	return config, dockerfile, dropped, nil
+	return
 }
 
 // defaultPublicService is the service the domain routes to when nothing

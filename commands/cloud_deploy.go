@@ -837,6 +837,8 @@ func (d *KoolDeploy) loadAndValidateConfig() (err error) {
 		d.cloudConfig.ComposeFiles = strings.Split(cf, ":")
 	}
 
+	d.cloudConfig.UsesBuild = d.flags.UseBuild != ""
+
 	if err = cloud.ValidateConfig(d.cloudConfig); err != nil {
 		return
 	}

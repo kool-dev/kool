@@ -57,7 +57,7 @@ func TestCloudSetupKeepsTheComposeBuildOrImage(t *testing.T) {
 		{
 			name:      "map args without a value",
 			compose:   "services:\n  app:\n    build:\n      context: .\n      args:\n        VERSION: 2\n        FROM_SHELL:\n    ports: [\"80:80\"]\n",
-			wantBuild: map[string]interface{}{"context": ".", "args": map[string]interface{}{"VERSION": 2}},
+			wantBuild: map[string]interface{}{"context": ".", "args": map[string]interface{}{"VERSION": "2"}},
 			wantNote:  "builds with args.FROM_SHELL in docker-compose.yml",
 		},
 		{
@@ -65,6 +65,12 @@ func TestCloudSetupKeepsTheComposeBuildOrImage(t *testing.T) {
 			compose:   "services:\n  app:\n    build:\n      context: .\n      args:\n        NPM_TOKEN: ${KOOL_TEST_NPM_TOKEN}\n    ports: [\"80:80\"]\n  worker:\n    image: registry.test/app:${KOOL_TEST_TAG}\n",
 			wantBuild: map[string]interface{}{"context": ".", "args": map[string]interface{}{"NPM_TOKEN": "${KOOL_TEST_NPM_TOKEN}"}},
 			wantNote:  "Service 'worker' runs image 'registry.test/app:${KOOL_TEST_TAG}', named with variables",
+		},
+		{
+			name:      "args with docker-compose defaults are left out, paths filled in",
+			compose:   "services:\n  app:\n    build:\n      context: ${KOOL_TEST_CONTEXT:-.}\n      args:\n        UID: ${KOOL_TEST_UID:-1000}\n        PLAIN: ${KOOL_TEST_TAG}\n    ports: [\"80:80\"]\n",
+			wantBuild: map[string]interface{}{"context": ".", "args": map[string]interface{}{"PLAIN": "${KOOL_TEST_TAG}"}},
+			wantNote:  "builds with args UID set from variables in a way kool.cloud.yml does not read",
 		},
 		{
 			name:      "image only",
@@ -181,31 +187,5 @@ func TestCloudSetupInteractiveKeepsTheComposeBuild(t *testing.T) {
 	}
 	if services["cache"]["image"] != "redis:7" {
 		t.Errorf("expected image: redis:7 on cache:\n%s", readCloudYml(t, dir))
-	}
-}
-
-func TestCloudBuildFromCompose(t *testing.T) {
-	build, dockerfile, dropped, err := cloudBuildFromCompose(map[interface{}]interface{}{
-		"context":    "./api",
-		"dockerfile": "Dockerfile.prod",
-		"args":       map[interface{}]interface{}{"N": 1},
-		"cache_from": []interface{}{"x"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]interface{}{"context": "./api", "dockerfile": "Dockerfile.prod", "args": map[string]interface{}{"N": 1}}
-	if !reflect.DeepEqual(build, want) {
-		t.Errorf("expected %#v, got %#v", want, build)
-	}
-	if dockerfile != filepath.Join("api", "Dockerfile.prod") {
-		t.Errorf("docker-compose reads dockerfile from the context, got %q", dockerfile)
-	}
-	if !reflect.DeepEqual(dropped, []string{"cache_from"}) {
-		t.Errorf("expected cache_from dropped, got %v", dropped)
-	}
-
-	if _, _, _, err := cloudBuildFromCompose([]interface{}{"."}); err == nil {
-		t.Error("expected a build that is neither a folder nor a map refused")
 	}
 }

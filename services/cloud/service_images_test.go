@@ -13,6 +13,8 @@ func TestValidateConfigRefusesAServiceWithNothingToRun(t *testing.T) {
 		compose   string // "" writes no docker-compose.yml
 		cloud     string
 		sent      []string // COMPOSE_FILE
+		usesBuild bool     // --use-build
+		services  string   // kool.services.yml
 		wantError []string
 	}{
 		{
@@ -38,6 +40,25 @@ func TestValidateConfigRefusesAServiceWithNothingToRun(t *testing.T) {
 			compose:   "services:\n  app:\n    build: .\n",
 			cloud:     "services:\n  app:\n    image: nginx\n",
 			wantError: []string{"kool.cloud.yml only sets `image`", "Add `build: .` to services.app"},
+		},
+		{
+			name:      "the hint is in the form kool.cloud.yml takes",
+			compose:   "services:\n  app:\n    build:\n      context: .\n      target: prod\n      args:\n        - VERSION=1\n",
+			cloud:     "services:\n  app: {}\n",
+			wantError: []string{"Add `build: {args: {VERSION: \"1\"}, context: .}` to services.app"},
+		},
+		{
+			name:      "--use-build deploys the build's images, nothing is built",
+			compose:   "services:\n  app:\n    build: .\n  tooling: {}\n",
+			cloud:     "services:\n  app:\n    expose: 80\n",
+			usesBuild: true,
+			wantError: []string{"service 'tooling' has no `build` or `image`"},
+		},
+		{
+			name:     "imageFrom from kool.services.yml",
+			services: "services:\n  app:\n    build: .\n  worker:\n    imageFrom: app\n",
+			cloud:    "services:\n  app:\n    build: .\n",
+			sent:     []string{"kool.services.yml"},
 		},
 		{
 			name:      "COMPOSE_FILE naming docker-compose.yml",
@@ -80,6 +101,11 @@ func TestValidateConfigRefusesAServiceWithNothingToRun(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if tc.services != "" {
+				if err := os.WriteFile(filepath.Join(dir, "kool.services.yml"), []byte(tc.services), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if err := os.WriteFile(filepath.Join(dir, "kool.cloud.yml"), []byte(tc.cloud), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -89,6 +115,7 @@ func TestValidateConfigRefusesAServiceWithNothingToRun(t *testing.T) {
 				t.Fatal(err)
 			}
 			config.ComposeFiles = tc.sent
+			config.UsesBuild = tc.usesBuild
 
 			err = ValidateConfig(config)
 			if len(tc.wantError) == 0 {
