@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/mattn/go-runewidth"
 )
 
 // fakeTerminals makes the given streams terminals, and sets the
@@ -230,6 +232,23 @@ func TestSpinnerLineNeverWraps(t *testing.T) {
 	for _, frame := range strings.Split(out.String(), clearLine) {
 		if width := len([]rune(frame)); width > 19 {
 			t.Fatalf("frame wider than the terminal less one column (%d): %q", width, frame)
+		}
+	}
+}
+
+func TestSpinnerLineFitsTinyTerminals(t *testing.T) {
+	for width := 0; width <= 6; width++ {
+		out := &syncBuffer{}
+		s := newTestSpinner(out, width)
+
+		s.Start()
+		s.Stop()
+
+		limit := max(width-1, 1)
+		for _, frame := range strings.Split(out.String(), clearLine) {
+			if got := runewidth.StringWidth(frame); got > limit {
+				t.Errorf("width %d: frame %q is %d columns, more than %d", width, frame, got, limit)
+			}
 		}
 	}
 }

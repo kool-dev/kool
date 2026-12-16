@@ -148,8 +148,12 @@ func (s *Spinner) draw() {
 	}
 
 	// one column spare: a line filling the last column wraps on some
-	// terminals
-	line = runewidth.Truncate(line, max(s.width()-1, 1), "...")
+	// terminals; no "..." where it would not fit, as it would wrap itself
+	limit, tail := max(s.width()-1, 1), "..."
+	if limit <= runewidth.StringWidth(tail) {
+		tail = ""
+	}
+	line = runewidth.Truncate(line, limit, tail)
 
 	_, _ = fmt.Fprint(s.out, clearLine+line)
 	s.drawn = true

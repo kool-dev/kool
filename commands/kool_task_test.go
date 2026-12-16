@@ -52,7 +52,9 @@ func newKoolTaskServiceTest() *koolTaskServiceTest {
 }
 
 // newKoolTaskTestService returns a service printing output, writing to
-// stdout and stderr; a terminal among them is its stdin too, as at a prompt
+// stdout and stderr; a terminal among them is its stdin too, as when run
+// from a shell prompt (the wrapper this replaced only drew, and broke, with
+// stdin a terminal)
 func newKoolTaskTestService(output string, stdout, stderr io.Writer) *koolTaskServiceTest {
 	service := newKoolTaskServiceTest()
 	service.MockOutput = output
@@ -295,7 +297,8 @@ func TestKoolTaskDoesNotAnimate(t *testing.T) {
 		ttyOut, ttyErr bool
 	}{
 		{"TERM=dumb", map[string]string{"TERM": "dumb"}, true, true},
-		{"KOOL_ACCESSIBLE", map[string]string{ui.AccessibleEnv: "1"}, true, true},
+		{"KOOL_ACCESSIBLE, stdout not a terminal", map[string]string{ui.AccessibleEnv: "1"}, false, true},
+		{"KOOL_ACCESSIBLE, stderr not a terminal", map[string]string{ui.AccessibleEnv: "1"}, true, false},
 		{"JSON output", map[string]string{"KOOL_OUTPUT": "json"}, true, true},
 		{"stdout not a terminal", nil, false, true},
 		{"stderr not a terminal", nil, true, false},
@@ -333,6 +336,35 @@ func TestKoolTaskDoesNotAnimate(t *testing.T) {
 
 			if output != "service line\n" {
 				t.Errorf("expecting the service output alone, got %q", output)
+			}
+		})
+	}
+}
+
+func TestKoolTaskAccessibleAnnouncesWithoutAnimation(t *testing.T) {
+	for _, noColor := range []bool{false, true} {
+		t.Run(fmt.Sprintf("NO_COLOR=%v", noColor), func(t *testing.T) {
+			animatedTaskEnv(t)
+			t.Setenv(ui.AccessibleEnv, "1")
+			if noColor {
+				t.Setenv("NO_COLOR", "1")
+			}
+
+			term := openTaskTerminal(t, 0)
+			service := newKoolTaskTestService("service line", term.tty, term.tty)
+
+			if err := NewKoolTask("testing", service).Run([]string{}); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			symbols := ui.DefaultSymbols()
+			if symbols.Success != "+" {
+				t.Fatalf("expecting ASCII symbols under %s, got %q", ui.AccessibleEnv, symbols.Success)
+			}
+
+			want := "testing...\nservice line\n" + ui.NewStyle(!noColor).Green(symbols.Success) + " testing\n"
+			if output := term.output(want); output != want {
+				t.Errorf("expecting a static line, the output and the outcome:\n got %q\nwant %q", output, want)
 			}
 		})
 	}

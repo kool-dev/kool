@@ -32,24 +32,33 @@ func NewKoolTask(message string, service KoolService) *DefaultKoolTask {
 
 // Run runs the service. In a terminal that allows animation (see
 // ui.AnimationEnabled) a spinner on stderr says what is going on, the
-// service's output prints above it, and one line tells how it ended.
-// Anywhere else (pipes, CI, agents, TERM=dumb, KOOL_ACCESSIBLE, JSON
-// output) the service writes straight to the streams, untouched.
+// service's output prints above it, and one line tells how it ended. A
+// KOOL_ACCESSIBLE user at a terminal gets a static line instead of the
+// spinner, then the service's output and the same outcome line. Anywhere
+// else (pipes, CI, agents, TERM=dumb, JSON output) the service writes
+// straight to the streams, untouched.
 func (t *DefaultKoolTask) Run(args []string) (err error) {
 	sh := t.Shell()
 	out, errOut := sh.OutStream(), sh.ErrStream()
 
-	if sh.IsJSONOutput() || !ui.AnimationEnabled(out, errOut) {
+	if sh.IsJSONOutput() {
 		return t.Execute(args)
 	}
 
-	step := ui.StartStep(ui.StepOptions{
-		Out:     out,
-		Live:    errOut,
-		Animate: true,
-		Style:   ui.StyleFor(out),
-		Symbols: ui.DefaultSymbols(),
-	}, t.message)
+	opts := ui.StepOptionsFor(out, out, errOut)
+
+	if !opts.Animate {
+		if !opts.Announce || !ui.IsTerminal(out) {
+			return t.Execute(args)
+		}
+
+		step := ui.StartStep(opts, t.message)
+		err = t.Execute(args)
+		t.finish(step, err)
+		return
+	}
+
+	step := ui.StartStep(opts, t.message)
 
 	pipeReader, pipeWriter := io.Pipe()
 	sh.SetOutStream(pipeWriter)
@@ -66,13 +75,18 @@ func (t *DefaultKoolTask) Run(args []string) (err error) {
 	_ = pipeWriter.Close()
 	<-donePrinting
 
+	t.finish(step, err)
+
+	return
+}
+
+// finish ends the step with the line telling how the service ended
+func (t *DefaultKoolTask) finish(step *ui.Step, err error) {
 	if err != nil {
 		step.Fail(t.message)
 	} else {
 		step.Done(t.message)
 	}
-
-	return
 }
 
 // SetFrameOutput sets whether the service's output lines are prefixed with ">"
