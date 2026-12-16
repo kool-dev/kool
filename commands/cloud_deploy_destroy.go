@@ -37,9 +37,10 @@ func NewDeployDestroyCommand(destroy *KoolDeployDestroy) *cobra.Command {
 		Long: `Schedule the deletion of the environment named by --domain (or
 KOOL_DEPLOY_DOMAIN) from Kool.dev Cloud. It cannot be undone.
 
-In a terminal it asks you to type the environment's domain to confirm.
-Without one (CI, a coding agent) or with --json, it never asks: it needs
---yes, and fails without it, before anything is deleted.`,
+In a terminal it asks you to type the environment's domain to confirm;
+any other answer, or none (Ctrl-D), fails with exit code 1 and deletes
+nothing. Without a terminal (CI, a coding agent) or with --json, it never
+asks: it needs --yes, and fails without it, before anything is deleted.`,
 		Example: `kool cloud destroy --domain staging.example.com
 kool cloud destroy --domain staging.example.com --yes`,
 		Args: cobra.NoArgs,
@@ -135,9 +136,13 @@ func (d *KoolDeployDestroy) confirm(domain string) error {
 
 	answer, err := bufio.NewReader(sh.InStream()).ReadString('\n')
 	if err != nil && (!errors.Is(err, io.EOF) || answer == "") {
-		// Ctrl-D, or stdin closed: nothing was answered
+		// Ctrl-D, or stdin closed: nothing was answered. This fails the
+		// command (exit 1), unlike the shell.ErrUserCancelled other
+		// prompts return, which ends them cleanly (exit 0): a script or
+		// an agent must be able to tell a destroy that did not happen
+		// from one that did.
 		sh.Println()
-		return shell.ErrUserCancelled
+		return fmt.Errorf("cancelled: %s was not destroyed, nothing was deleted", domain)
 	}
 
 	if strings.TrimSpace(answer) != domain {

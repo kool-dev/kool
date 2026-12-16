@@ -146,7 +146,7 @@ func TestDeployDestroyConfirmation(t *testing.T) {
 		{"domain typed with spaces, no newline", "  domain.com ", true, "", false},
 		{"another domain", "other.com\n", false, `"other.com" is not domain.com: nothing was deleted`, false},
 		{"nothing typed", "\n", false, `"" is not domain.com`, false},
-		{"stdin closed", "", false, "", true},
+		{"stdin closed (Ctrl-D)", "", false, "cancelled: domain.com was not destroyed, nothing was deleted", true},
 	}
 
 	for _, c := range cases {
@@ -158,11 +158,12 @@ func TestDeployDestroyConfirmation(t *testing.T) {
 
 			err := destroy.Execute(nil)
 
+			if c.cancelled && shell.IsUserCancelledError(err) {
+				// commands end cleanly (exit 0) on ErrUserCancelled
+				t.Fatalf("a cancelled destroy must fail the command, got %v", err)
+			}
+
 			switch {
-			case c.cancelled:
-				if !shell.IsUserCancelledError(err) {
-					t.Fatalf("expected the destroy cancelled, got %v", err)
-				}
 			case c.err != "":
 				if err == nil || !strings.HasPrefix(err.Error(), c.err) {
 					t.Fatalf("expected error %q, got %v", c.err, err)
@@ -179,5 +180,34 @@ func TestDeployDestroyConfirmation(t *testing.T) {
 				t.Errorf("expected destroyed=%v", c.destroyed)
 			}
 		})
+	}
+}
+
+func TestDeployDestroyCancelledFailsTheCommand(t *testing.T) {
+	for _, input := range []string{"", "other.com\n"} {
+		destroy := fakeDestroy(false)
+		fake := destroy.shell.(*shell.FakeShell)
+		fake.MockIsTerminal = true
+		fake.MockInStream = strings.NewReader(input)
+
+		cmd := NewDeployDestroyCommand(destroy)
+		cmd.SetArgs([]string{})
+		cmd.SilenceErrors = true
+		cmd.SilenceUsage = true
+
+		// main exits 1 on any error the command returns
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "nothing was deleted") {
+			t.Errorf("input %q: expected the command to fail with nothing deleted, got %v", input, err)
+		}
+
+		if fake.CalledSuccess {
+			t.Errorf("input %q: nothing may be destroyed", input)
+		}
+
+		for _, line := range fake.WarningLines {
+			if strings.Contains(line, "Operation Cancelled") {
+				t.Errorf("input %q: a cancelled destroy is not a clean exit, got %q", input, line)
+			}
+		}
 	}
 }
