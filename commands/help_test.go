@@ -248,6 +248,54 @@ func TestCommandGroupHelpSubcommand(t *testing.T) {
 	}
 }
 
+func TestCommandGroupHelpReachesNestedCommands(t *testing.T) {
+	cases := map[string][]string{
+		"USAGE\n  kool agents install":     {"agents", "help", "install"},
+		"USAGE\n  kool cloud db secret":    {"cloud", "db", "help", "secret"},
+		"USAGE\n  kool cloud db secret ":   {"cloud", "help", "db", "secret"},
+		"USAGE\n  kool proxy <command>":    {"proxy", "help"},
+		"USAGE\n  kool agents <command>":   {"agents", "help"},
+		"USAGE\n  kool cloud db <command>": {"cloud", "db", "help"},
+	}
+
+	for want, args := range cases {
+		root, out := newHelpTestRoot(t, args...)
+
+		if err := root.Execute(); err != nil {
+			t.Fatalf("kool %v: %v", args, err)
+		}
+
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("kool %v did not show %q:\n%s", args, want, out.String())
+		}
+	}
+}
+
+func TestCommandGroupHelpOfUnknownCommandFails(t *testing.T) {
+	cases := []struct {
+		args    []string
+		message string
+		suggest string
+	}{
+		{[]string{"cloud", "help", "deplyo"}, `unknown command "deplyo" for "kool cloud"`, "deploy"},
+		{[]string{"cloud", "help", "db", "lsit"}, `unknown command "lsit" for "kool cloud db"`, "list"},
+		{[]string{"agents", "help", "instal"}, `unknown command "instal" for "kool agents"`, "install"},
+	}
+
+	for _, c := range cases {
+		root, out := newHelpTestRoot(t, c.args...)
+
+		err := root.Execute()
+		if err == nil || !strings.HasPrefix(err.Error(), c.message) || !strings.Contains(err.Error(), "Did you mean this?\n\t"+c.suggest) {
+			t.Errorf("kool %v: expected %q suggesting %q, got %v", c.args, c.message, c.suggest, err)
+		}
+
+		if strings.Contains(out.String(), "USAGE\n") {
+			t.Errorf("kool %v showed a help for an unknown command:\n%s", c.args, out.String())
+		}
+	}
+}
+
 func TestRunHelpListsScripts(t *testing.T) {
 	f := newFakeKoolRun(nil, nil)
 	f.parser.(*parser.FakeParser).MockScripts = []string{"setup", "testing_script"}
@@ -296,5 +344,19 @@ func TestUsageLineMentionsInheritedFlags(t *testing.T) {
 
 	if got := usageLine(destroy); got != "kool cloud destroy [flags]" {
 		t.Fatalf("unexpected usage line %q", got)
+	}
+}
+
+func TestUnknownSubcommandWithJSONOutputFromEnvironment(t *testing.T) {
+	t.Setenv("KOOL_OUTPUT", "json")
+
+	root, out := newHelpTestRoot(t, "cloud", "deplyo")
+
+	if err := root.Execute(); err == nil || !strings.HasPrefix(err.Error(), `unknown command "deplyo"`) {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if out.Len() != 0 {
+		t.Errorf("expected no text usage with KOOL_OUTPUT=json, got %q", out.String())
 	}
 }

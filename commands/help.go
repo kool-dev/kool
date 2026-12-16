@@ -114,21 +114,25 @@ func printHelp(cmd *cobra.Command, extra ...helpSection) {
 // exiting 0 on a typo
 func asCommandGroup(cmd *cobra.Command) {
 	cmd.Args = subcommandArgs
-
-	if cmd.Run == nil && cmd.RunE == nil {
-		cmd.RunE = func(cmd *cobra.Command, args []string) error {
-			if len(args) > 0 && args[0] == "help" {
-				// kool cloud help [COMMAND], as kool help [COMMAND]
-				target, _, err := cmd.Find(args[1:])
-				if err != nil || target == nil {
-					target = cmd
-				}
-
-				return target.Help()
+	cmd.Run = nil
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if len(args) > 0 && args[0] == "help" {
+			// kool cloud help [COMMAND], as kool help [COMMAND]
+			target, rest, err := cmd.Find(args[1:])
+			if err != nil {
+				return err
 			}
 
-			return cmd.Help()
+			if len(rest) > 0 {
+				// a name that is no subcommand: cobra's Find leaves it
+				// unresolved, with no error, as the group takes arguments
+				return unknownCommandError(target, rest[0])
+			}
+
+			return target.Help()
 		}
+
+		return cmd.Help()
 	}
 }
 
@@ -139,10 +143,11 @@ func subcommandArgs(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	if jsonOutputRequested(cmd) {
+	if jsonOutputRequested(cmd) || environment.NewEnvStorage().Get("KOOL_OUTPUT") == "json" {
 		// cobra validates arguments before the pre-run hooks set the JSON
-		// output mode up: set it here, so main prints the error as the
-		// JSON object on stderr, with no text usage
+		// output mode up from the flags: set it here, so main prints the
+		// error as the JSON object on stderr, with no text usage (also for
+		// KOOL_OUTPUT=json set in the environment)
 		environment.NewEnvStorage().Set("KOOL_OUTPUT", "json")
 		cmd.SilenceUsage = true
 	}
