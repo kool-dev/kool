@@ -128,7 +128,7 @@ func (r *KoolRun) Execute(originalArgs []string) (err error) {
 func NewRunCommand(run *KoolRun) (runCmd *cobra.Command) {
 	runCmd = &cobra.Command{
 		Use:   "run SCRIPT [--] [ARG...]",
-		Short: "Execute a script defined in kool.yml",
+		Short: "Run a script defined in kool.yml",
 		Long: `Execute the specified SCRIPT, as defined in the kool.yml file.
 A single-line SCRIPT can be run with optional arguments.`,
 		Args: cobra.ArbitraryArgs,

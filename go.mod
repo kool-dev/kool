@@ -29,6 +29,7 @@ require (
 	github.com/compose-spec/compose-go v1.20.2
 	github.com/go-logr/logr v1.4.3
 	github.com/google/go-github/v93 v93.0.0
+	github.com/mattn/go-runewidth v0.0.23
 	github.com/minio/selfupdate v0.6.0
 	k8s.io/apimachinery v0.37.4
 	k8s.io/client-go v0.37.4
@@ -50,7 +51,6 @@ require (
 	github.com/kballard/go-shellquote v0.0.0-20180428030007-95032a82bc51 // indirect
 	github.com/mattn/go-colorable v0.1.14 // indirect
 	github.com/mattn/go-isatty v0.0.21 // indirect
-	github.com/mattn/go-runewidth v0.0.23 // indirect
 	github.com/mgutz/ansi v0.0.0-20200706080929-d51e80ef957d // indirect
 	github.com/moby/spdystream v0.5.1 // indirect
 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect

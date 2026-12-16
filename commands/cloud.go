@@ -36,29 +36,63 @@ func AddKoolCloud(root *cobra.Command) {
 		cloudCmd = NewCloudCommand(cloud)
 	)
 
-	cloudCmd.AddCommand(NewDeployCommand(NewKoolDeploy(cloud)))
-	cloudCmd.AddCommand(NewCloudBuildCommand(NewKoolDeploy(cloud)))
-	cloudCmd.AddCommand(NewDeployExecCommand(NewKoolDeployExec()))
-	cloudCmd.AddCommand(NewDeployDestroyCommand(NewKoolDeployDestroy()))
-	cloudCmd.AddCommand(NewDeployLogsCommand(NewKoolDeployLogs()))
-	cloudCmd.AddCommand(NewSetupCommand(NewKoolCloudSetup()))
-	cloudCmd.AddCommand(NewCloudTunnelCommand(NewKoolCloudTunnel()))
-	cloudCmd.AddCommand(NewCloudDBCommand())
+	// in the order kool cloud --help lists them: how a deploy goes, then
+	// how to reach what it deployed
+	deployCommands := []*cobra.Command{
+		NewSetupCommand(NewKoolCloudSetup()),
+		NewCloudBuildCommand(NewKoolDeploy(cloud)),
+		NewDeployCommand(NewKoolDeploy(cloud)),
+		NewDeployDestroyCommand(NewKoolDeployDestroy()),
+	}
+	accessCommands := []*cobra.Command{
+		NewDeployLogsCommand(NewKoolDeployLogs()),
+		NewDeployExecCommand(NewKoolDeployExec()),
+		NewCloudTunnelCommand(NewKoolCloudTunnel()),
+		NewCloudDBCommand(),
+	}
+
+	for _, cmd := range deployCommands {
+		cmd.GroupID = cloudGroupDeploy
+		cloudCmd.AddCommand(cmd)
+	}
+	for _, cmd := range accessCommands {
+		cmd.GroupID = cloudGroupAccess
+		cloudCmd.AddCommand(cmd)
+	}
 
 	root.AddCommand(cloudCmd)
 }
+
+// Command groups of kool cloud --help
+const (
+	cloudGroupDeploy = "cloud-deploy"
+	cloudGroupAccess = "cloud-access"
+)
 
 // NewCloudCommand initializes new kool cloud command
 func NewCloudCommand(cloud *Cloud) (cloudCmd *cobra.Command) {
 	cloudCmd = &cobra.Command{
 		Use:   "cloud COMMAND [flags]",
-		Short: "Interact with Kool.dev Cloud and manage your deployments.",
-		Long: `The cloud subcommand encapsulates a set of APIs to interact with Kool.dev Cloud and deploy, access and tail logs from your deployments.
+		Short: "Deploy and manage apps on Kool.dev Cloud",
+		Long: `Deploy the app in this folder to Kool.dev Cloud, then reach what you
+deployed: the logs and a shell of its containers, a tunnel to a port or to a
+database.
 
-Authentication: the API token is read from the KOOL_API_TOKEN environment variable.
-Prefer it over the --token flag, whose value shows up in the process list (ps) and in your shell history.`,
-		Example: `kool cloud deploy`,
-		//	add cobra usage help content
+Pick the environment with --domain, or set KOOL_DEPLOY_DOMAIN. Authenticate
+with the KOOL_API_TOKEN environment variable: prefer it over --token, whose
+value shows up in the process list (ps) and in your shell history.
+
+--json (the same as --output json) prints the result as JSON on stdout and
+progress on stderr; a failure is one JSON object (error, code, hint, docs_url)
+on stderr.`,
+		Example: `kool cloud setup
+kool cloud deploy --domain app.example.com
+kool cloud logs app --follow
+kool cloud exec app -- sh`,
+		Annotations: map[string]string{
+			annotationEnv: "KOOL_API_TOKEN\tAPI token of your Kool.dev Cloud team (required)\n" +
+				"KOOL_DEPLOY_DOMAIN\tThe environment to act on, instead of --domain",
+		},
 		DisableFlagsInUseLine: true,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) (err error) {
 			// calls root PersistentPreRunE
@@ -80,6 +114,12 @@ Prefer it over the --token flag, whose value shows up in the process list (ps) a
 				return
 			}
 			if err = cloud.jsonOutput(cmd); err != nil {
+				return
+			}
+
+			if hasCommands(cmd) {
+				// kool cloud, kool cloud db: they only show their help, or
+				// refuse an unknown command, and need no token nor domain
 				return
 			}
 
@@ -112,9 +152,15 @@ Prefer it over the --token flag, whose value shows up in the process list (ps) a
 		},
 	}
 
-	cloudCmd.PersistentFlags().StringVarP(&cloud.flags.Token, "token", "", "", "Token to authenticate with Kool.dev Cloud API. Prefer the KOOL_API_TOKEN environment variable, read when --token is not given: a --token value shows up in the process list")
-	cloudCmd.PersistentFlags().StringVarP(&cloud.flags.DeployDomain, "domain", "", "", "Environment domain name to deploy to")
-	cloudCmd.PersistentFlags().BoolVar(&cloud.flags.JSON, "json", false, "Machine-readable output, the same as --output json: results on stdout, progress on stderr, and a failure as one JSON object (error, code, hint, docs_url) on stderr")
+	cloudCmd.PersistentFlags().StringVarP(&cloud.flags.Token, "token", "", "", "Kool.dev Cloud API token; prefer the KOOL_API_TOKEN environment variable, as a --token value shows up in the process list")
+	cloudCmd.PersistentFlags().StringVarP(&cloud.flags.DeployDomain, "domain", "", "", "Domain of the environment to act on (or KOOL_DEPLOY_DOMAIN)")
+	cloudCmd.PersistentFlags().BoolVar(&cloud.flags.JSON, "json", false, "Machine-readable output, the same as --output json: the result as JSON on stdout, progress on stderr")
+
+	cloudCmd.AddGroup(
+		&cobra.Group{ID: cloudGroupDeploy, Title: "Deploy"},
+		&cobra.Group{ID: cloudGroupAccess, Title: "Inspect and access"},
+	)
+	asCommandGroup(cloudCmd)
 
 	return
 }

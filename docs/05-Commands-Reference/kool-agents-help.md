@@ -27,5 +27,5 @@ kool agents help [command] [flags]
 
 ### SEE ALSO
 
-* [kool agents](kool_agents)	 - Set up coding agents (Claude Code, Cursor, Codex, Copilot) to use Kool
+* [kool agents](kool_agents)	 - Set up coding agents to use Kool
 

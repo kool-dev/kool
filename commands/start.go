@@ -45,7 +45,7 @@ func NewStartCommand(start *KoolStart) (startCmd *cobra.Command) {
 	startCmd = &cobra.Command{
 		Use:        "start [SERVICE...]",
 		SuggestFor: []string{"up"},
-		Short:      "Start service containers defined in docker-compose.yml",
+		Short:      "Start the containers of docker-compose.yml",
 		Long: `Start one or more specified [SERVICE] containers. If no [SERVICE] is provided,
 all containers are started. If the containers are already running, they are recreated.`,
 		RunE: DefaultCommandRunFunction(CheckNewVersion(start, &updater.DefaultUpdater{RootCommand: rootCmd}, version == DEV_VERSION)),

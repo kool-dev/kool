@@ -1,6 +1,6 @@
 ## kool cloud build
 
-Build and push the images of a deploy, to deploy later with --use-build
+Build images now, to deploy later with --use-build
 
 ### Synopsis
 
@@ -22,6 +22,14 @@ The build reuses the layers of the previous build from the registry (see
 kool cloud build
 ```
 
+### Examples
+
+```
+kool cloud build
+kool cloud build --json
+kool cloud build --platform linux/arm64
+```
+
 ### Options
 
 ```
@@ -33,15 +41,15 @@ kool cloud build
 ### Options inherited from parent commands
 
 ```
-      --domain string        Environment domain name to deploy to
-      --json                 Machine-readable output, the same as --output json: results on stdout, progress on stderr, and a failure as one JSON object (error, code, hint, docs_url) on stderr
+      --domain string        Domain of the environment to act on (or KOOL_DEPLOY_DOMAIN)
+      --json                 Machine-readable output, the same as --output json: the result as JSON on stdout, progress on stderr
       --output string        Output format: json (machine-readable). For 'kool run', place before the script name.
-      --token string         Token to authenticate with Kool.dev Cloud API. Prefer the KOOL_API_TOKEN environment variable, read when --token is not given: a --token value shows up in the process list
+      --token string         Kool.dev Cloud API token; prefer the KOOL_API_TOKEN environment variable, as a --token value shows up in the process list
       --verbose              Increases output verbosity
   -w, --working_dir string   Changes the working directory for the command
 ```
 
 ### SEE ALSO
 
-* [kool cloud](kool_cloud)	 - Interact with Kool.dev Cloud and manage your deployments.
+* [kool cloud](kool_cloud)	 - Deploy and manage apps on Kool.dev Cloud
 

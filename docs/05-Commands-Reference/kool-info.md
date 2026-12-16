@@ -1,6 +1,6 @@
 ## kool info
 
-Print out information about the local environment
+Print information about the local environment
 
 ### Synopsis
 

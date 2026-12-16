@@ -8,6 +8,7 @@ import (
 	"kool-dev/kool/core/builder"
 	"kool-dev/kool/core/environment"
 	"kool-dev/kool/core/redact"
+	"kool-dev/kool/core/ui"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -263,9 +264,8 @@ func (s *DefaultShell) diagnosticStream() io.Writer {
 	return s.outStream
 }
 
-// useColor returns whether color output should be applied.
-// Color is disabled when NO_COLOR env is set (handled by gookit/color)
-// or when the output stream is not a terminal.
+// useColor returns whether color output should be applied: only on a
+// terminal, never with NO_COLOR set or TERM=dumb (ui.ColorEnabled)
 func (s *DefaultShell) useColor() bool {
 	stream := s.outputTerminal
 	if stream == nil {
@@ -277,8 +277,7 @@ func (s *DefaultShell) useColor() bool {
 			stream = s.errStream
 		}
 	}
-	_, noColor := os.LookupEnv("NO_COLOR")
-	return !noColor && color.Enable && NewTerminalChecker().IsTerminal(stream)
+	return color.Enable && ui.ColorEnabled(stream)
 }
 
 // ReportedError marks an error whose structured diagnostic was already emitted.

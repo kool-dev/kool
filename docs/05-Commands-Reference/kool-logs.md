@@ -1,6 +1,6 @@
 ## kool logs
 
-Display log output from running service containers
+Show the logs of running service containers
 
 ### Synopsis
 

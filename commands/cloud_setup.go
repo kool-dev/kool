@@ -79,7 +79,7 @@ func NewSetupCommand(setup *KoolCloudSetup) (cmd *cobra.Command) {
 
 	cmd = &cobra.Command{
 		Use:   "setup",
-		Short: "Set up local configuration files for deployment",
+		Short: "Create kool.cloud.yml from docker-compose.yml",
 		Long: `Set up local configuration files for deployment: a kool.cloud.yml built from
 your docker-compose.yml services.
 

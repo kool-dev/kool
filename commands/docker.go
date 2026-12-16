@@ -104,7 +104,7 @@ func NewDockerCommand(docker *KoolDocker) (cmd *cobra.Command) {
 	cmd = &cobra.Command{
 		Use:   "docker [OPTIONS] IMAGE [COMMAND] [--] [ARG...]",
 		Args:  cobra.MinimumNArgs(1),
-		Short: "Create a new container (a powered up 'docker run')",
+		Short: "Run a new container (a powered-up 'docker run')",
 		Long: `A helper for 'docker run'. Any [OPTIONS] added before the
 IMAGE name will be used by 'docker run' itself (i.e. --env='VAR=VALUE').
 Add an optional [COMMAND] to execute on the IMAGE, and use [--] after

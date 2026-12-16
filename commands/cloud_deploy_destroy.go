@@ -20,9 +20,12 @@ type KoolDeployDestroy struct {
 func NewDeployDestroyCommand(destroy *KoolDeployDestroy) *cobra.Command {
 	return &cobra.Command{
 		Use:   "destroy",
-		Short: "Destroy an environment deployed to Kool.dev Cloud",
-		Args:  cobra.NoArgs,
-		RunE:  DefaultCommandRunFunction(destroy),
+		Short: "Delete an environment from Kool.dev Cloud",
+		Long: `Schedule the deletion of the environment named by --domain (or
+KOOL_DEPLOY_DOMAIN) from Kool.dev Cloud. It cannot be undone.`,
+		Example: `kool cloud destroy --domain staging.example.com`,
+		Args:    cobra.NoArgs,
+		RunE:    DefaultCommandRunFunction(destroy),
 
 		DisableFlagsInUseLine: true,
 	}
