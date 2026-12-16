@@ -95,9 +95,6 @@ a prompt for your coding agent to merge them into the files you already have.
 The skills and rules are served by https://kool.dev/skills.json.`,
 		Args:                  cobra.NoArgs,
 		DisableFlagsInUseLine: true,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return cmd.Help()
-		},
 	}
 
 	agentsCmd.AddCommand(NewAgentsInstallCommand(NewKoolAgentsInstall()))

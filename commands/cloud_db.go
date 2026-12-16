@@ -36,9 +36,6 @@ dashboard show them. The API token (KOOL_API_TOKEN) needs the 'database'
 permission. A token scoped to one environment reaches only the managed
 databases linked to that environment, and that environment's shared ones.`,
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return cmd.Help()
-		},
 
 		DisableFlagsInUseLine: true,
 	}
