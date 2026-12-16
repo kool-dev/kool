@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -692,11 +693,14 @@ func TestSpinnerLine(t *testing.T) {
 		t.Errorf("expected no live line without a terminal; got %#v", live)
 	}
 
+	// the spinner's goroutine reads the width as it redraws
+	var width atomic.Int32
+	width.Store(80)
+
 	var (
-		out   lockedBuffer
-		width = 80
-		s     = ui.NewSpinner(&out, "Deploying").WithWidth(func() int { return width })
-		live  = &spinnerLine{s, "Deploying"}
+		out  lockedBuffer
+		s    = ui.NewSpinner(&out, "Deploying").WithWidth(func() int { return int(width.Load()) })
+		live = &spinnerLine{s, "Deploying"}
 	)
 
 	s.Start()
@@ -713,17 +717,18 @@ func TestSpinnerLine(t *testing.T) {
 	}
 
 	// the label goes first when both do not fit
-	width = 50
+	width.Store(50)
 	live.SetText("rolling out | app 1/2 ready | worker 1/1 | 0:52")
 	if got := lastFrame(); !strings.HasSuffix(got, " rolling out | app 1/2 ready | worker 1/1 | 0:52") || strings.Contains(got, "Deploying") {
 		t.Errorf("unexpected spinner line %q", got)
 	}
 
 	// then the text is cut to the width, in columns: never a wrapped line
-	for _, width = range []int{80, 40, 24, 8} {
+	for _, w := range []int{80, 40, 24, 8} {
+		width.Store(int32(w))
 		live.SetText(strings.Repeat("ação ", 30))
-		if got := lastFrame(); runewidth.StringWidth(got) >= width || !utf8.ValidString(got) {
-			t.Errorf("expected the line within %d columns; got %q", width, got)
+		if got := lastFrame(); runewidth.StringWidth(got) >= w || !utf8.ValidString(got) {
+			t.Errorf("expected the line within %d columns; got %q", w, got)
 		}
 	}
 
