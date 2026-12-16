@@ -51,31 +51,39 @@ type spinnerLine struct {
 }
 
 // newSpinnerLine starts the live line of a deploy wait, on stderr, when
-// both stdout and stderr are terminals (ui.AnimationEnabled); nil
-// otherwise, and then a deploy is followed by its permanent lines only
+// both stdout and stderr are terminals (ui.AnimationEnabled) and --verbose
+// does not print request traces on stderr; nil otherwise, and then a deploy
+// is followed by its permanent lines only
 func newSpinnerLine(sh shell.Shell, label string) *spinnerLine {
-	if !ui.AnimationEnabled(sh.OutStream(), sh.ErrStream()) {
+	if !animateWaits(sh) {
 		return nil
 	}
 
-	line := &spinnerLine{ui.NewSpinner(sh.ErrStream(), label), label}
+	// the time since the deploy started, until a panel that reports
+	// progress tells it in the text
+	line := &spinnerLine{ui.NewSpinner(sh.ErrStream(), label).ShowElapsed(true), label}
 	line.s.Start()
 
 	return line
 }
 
-// SetText updates the spinner line, in place. The spinner cuts its line to
-// the terminal width, so it never wraps; the label is left out when both
-// do not fit, the text telling more than the label.
+// SetText updates the spinner line, in place: "Deploying: rolling out |
+// app 1/2 ready | 0:52". The spinner cuts its line to the terminal width,
+// so it never wraps; the label is left out when both do not fit, the text
+// telling more than the label.
 func (l *spinnerLine) SetText(text string) {
-	line := l.label
-	if text != "" {
-		line = text
-		if runewidth.StringWidth(l.label+" "+text) < l.s.Width()-2 {
-			line = l.label + " " + text
-		}
+	if text == "" {
+		l.s.SetText(l.label)
+		return
 	}
 
+	line := text
+	if runewidth.StringWidth(l.label+": "+text) < l.s.Width()-2 {
+		line = l.label + ": " + text
+	}
+
+	// the text tells the time itself
+	l.s.ShowElapsed(false)
 	l.s.SetText(line)
 }
 

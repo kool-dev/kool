@@ -688,15 +688,15 @@ func TestDeployProgressFormats(t *testing.T) {
 
 func TestSpinnerLine(t *testing.T) {
 	// no live line without a terminal on both stdout and stderr
-	if live := newSpinnerLine(shell.NewShell(), "Deploying:"); live != nil {
+	if live := newSpinnerLine(shell.NewShell(), "Deploying"); live != nil {
 		t.Errorf("expected no live line without a terminal; got %#v", live)
 	}
 
 	var (
 		out   lockedBuffer
 		width = 80
-		s     = ui.NewSpinner(&out, "Deploying:").WithWidth(func() int { return width })
-		live  = &spinnerLine{s, "Deploying:"}
+		s     = ui.NewSpinner(&out, "Deploying").WithWidth(func() int { return width })
+		live  = &spinnerLine{s, "Deploying"}
 	)
 
 	s.Start()

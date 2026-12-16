@@ -3,6 +3,7 @@ package commands
 import (
 	"encoding/json"
 	"fmt"
+	"kool-dev/kool/core/environment"
 	"kool-dev/kool/core/shell"
 	"kool-dev/kool/core/ui"
 	"strings"
@@ -33,6 +34,13 @@ func progress(sh shell.Shell, out ...interface{}) {
 	sh.Println(out...)
 }
 
+// animateWaits tells whether a wait may show a spinner: both stdout and
+// stderr are terminals (ui.AnimationEnabled), and --verbose does not print
+// request traces on stderr, where the spinner draws
+func animateWaits(sh shell.Shell) bool {
+	return ui.AnimationEnabled(sh.OutStream(), sh.ErrStream()) && !environment.NewEnvStorage().IsTrue("KOOL_VERBOSE")
+}
+
 // progressWriter writes each line written to it as a progress line
 type progressWriter struct {
 	sh shell.Shell
@@ -53,6 +61,9 @@ func (w progressWriter) Write(p []byte) (int, error) {
 // redraws.
 func startStep(sh shell.Shell, text string) *ui.Step {
 	opts := ui.StepOptionsFor(progressWriter{sh}, sh.OutStream(), sh.ErrStream())
+	if opts.Animate && !animateWaits(sh) {
+		opts.Animate = false
+	}
 
 	// the symbol is colored where text output goes; with --output json the
 	// shell colors its diagnostics itself

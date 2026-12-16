@@ -278,7 +278,7 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 	// the spinner line tells how the deploy goes, in a terminal; without
 	// one, lines on every change and a heartbeat do
 	var live liveLine
-	spinner := newSpinnerLine(d.Shell(), "Deploying:")
+	spinner := newSpinnerLine(d.Shell(), "Deploying")
 	if spinner != nil {
 		live = spinner
 	}

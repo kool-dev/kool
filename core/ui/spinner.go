@@ -87,13 +87,13 @@ func oneLine(text string) string {
 	return strings.Join(strings.Fields(text), " ")
 }
 
-// ShowElapsed adds the time since Start after the text, once it reaches a
-// second
-func (s *Spinner) ShowElapsed() *Spinner {
+// ShowElapsed shows, or stops showing, the time since Start after the
+// text, once it reaches a second
+func (s *Spinner) ShowElapsed(show bool) *Spinner {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.elapsed = true
+	s.elapsed = show
 	return s
 }
 
