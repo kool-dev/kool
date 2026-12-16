@@ -143,30 +143,33 @@ func subcommandArgs(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	if jsonOutputRequested(cmd) || environment.NewEnvStorage().Get("KOOL_OUTPUT") == "json" {
-		// cobra validates arguments before the pre-run hooks set the JSON
-		// output mode up from the flags: set it here, so main prints the
-		// error as the JSON object on stderr, with no text usage (also for
-		// KOOL_OUTPUT=json set in the environment)
+	// cobra validates arguments before the pre-run hooks apply the output
+	// mode: apply it here, so main prints the error as asked. JSON is the
+	// JSON object on stderr, with no text usage; --output text overrides
+	// KOOL_OUTPUT=json, as the root pre-run does.
+	if jsonOutputRequested(cmd) {
 		environment.NewEnvStorage().Set("KOOL_OUTPUT", "json")
 		cmd.SilenceUsage = true
+	} else if output := cmd.Flags().Lookup("output"); output != nil && output.Changed {
+		environment.NewEnvStorage().Set("KOOL_OUTPUT", "text")
 	}
 
 	return unknownCommandError(cmd, args[0])
 }
 
-// jsonOutputRequested tells whether the parsed flags of cmd ask for JSON
-// output: --output json, or kool cloud's --json
+// jsonOutputRequested tells whether cmd prints JSON, as the pre-run hooks
+// will decide it: kool cloud's --json, else --output when given (so
+// --output text overrides KOOL_OUTPUT=json), else KOOL_OUTPUT
 func jsonOutputRequested(cmd *cobra.Command) bool {
-	if output := cmd.Flags().Lookup("output"); output != nil && strings.EqualFold(output.Value.String(), "json") {
-		return true
-	}
-
 	if flag := cmd.Flags().Lookup("json"); flag != nil && flag.Value.Type() == "bool" && flag.Value.String() == "true" {
 		return true
 	}
 
-	return false
+	if output := cmd.Flags().Lookup("output"); output != nil && output.Changed {
+		return strings.EqualFold(output.Value.String(), "json")
+	}
+
+	return environment.NewEnvStorage().Get("KOOL_OUTPUT") == "json"
 }
 
 // unknownCommandError says name is no command of cmd, with the commands it
