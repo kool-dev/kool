@@ -338,22 +338,16 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 
 		// handle image/build config
 		if composeService.Build != nil {
-			// validate the referenced file exists
-			var buildFilePath string
-			if ctx, isString := (*composeService.Build).(string); isString {
-				// if it's a string, that should be the build path
-				buildFilePath = filepath.Join(ctx, "Dockerfile")
-			} else if buildConfig, isMap := (*composeService.Build).(map[string]interface{}); isMap {
-				ctx, exists := buildConfig["context"].(string)
-				if !exists || ctx == "" {
-					ctx = "."
-				}
-
-				if customFilename, exists := buildConfig["dockerfile"].(string); exists {
-					buildFilePath = filepath.Join(ctx, customFilename)
-				} else {
-					buildFilePath = filepath.Join(ctx, "Dockerfile")
-				}
+			// kool cloud deploy builds only what kool.cloud.yml says, so the
+			// service's build goes there as docker-compose.yml has it
+			build, buildFilePath, dropped, buildErr := cloudBuildFromCompose(*composeService.Build)
+			if buildErr != nil {
+				err = fmt.Errorf("build config error: service '%s': %v", serviceName, buildErr)
+				return
+			}
+			deployConfig.Services[serviceName].Build = &build
+			if len(dropped) > 0 {
+				postInstructions = append(postInstructions, fmt.Sprintf("⇒ Service '%s' builds with %s in docker-compose.yml, which kool.cloud.yml does not take (only context, dockerfile and args): check the image builds right without them.", serviceName, strings.Join(dropped, ", ")))
 			}
 
 			// now just make sure we can see/have this file
@@ -369,6 +363,10 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 			s.Shell().Info(fmt.Sprintf("Service container '%s' builds its image from '%s'", serviceName, buildFilePath))
 		} else {
 			s.Shell().Info(fmt.Sprintf("Service container '%s' uses image '%v'", serviceName, *composeService.Image))
+
+			// the image it runs, unless a Dockerfile is written for it below
+			image := strings.TrimSpace(fmt.Sprint(*composeService.Image))
+			deployConfig.Services[serviceName].Image = &image
 
 			// no build config: an image with bind-mounted folders runs local
 			// files that the image doesn't have
@@ -434,6 +432,8 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 					// only that one
 					var buildDir interface{} = "."
 					deployConfig.Services[serviceName].Build = &buildDir
+					// its image is now the Dockerfile's base, not what it runs
+					deployConfig.Services[serviceName].Image = nil
 
 					dockerfiles = append(dockerfiles, dockerfilePath)
 					dockerfileWritten = serviceName
@@ -602,6 +602,89 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 	s.Shell().Println("")
 
 	return
+}
+
+// cloudBuildFromCompose is a docker-compose service's build as kool.cloud.yml
+// takes it: a context folder as it is, or a map of its context (the project
+// root when it names none), dockerfile and args, the keys kool cloud deploy
+// passes to docker build. dockerfile is the Dockerfile it builds, for setup
+// to check it exists; dropped are the docker-compose build keys that
+// kool.cloud.yml has no use for.
+func cloudBuildFromCompose(build interface{}) (out interface{}, dockerfile string, dropped []string, err error) {
+	var entries map[string]interface{}
+
+	switch b := build.(type) {
+	case string:
+		context := strings.TrimSpace(b)
+		if context == "" {
+			context = "."
+		}
+		return context, filepath.Join(context, "Dockerfile"), nil, nil
+	case map[string]interface{}:
+		entries = b
+	case map[interface{}]interface{}:
+		entries = make(map[string]interface{}, len(b))
+		for key, value := range b {
+			entries[fmt.Sprint(key)] = value
+		}
+	default:
+		err = fmt.Errorf("build must be a folder or a map of context, dockerfile and args, not %v", build)
+		return
+	}
+
+	context, _ := entries["context"].(string)
+	if context = strings.TrimSpace(context); context == "" {
+		context = "."
+	}
+	config := map[string]interface{}{"context": context}
+	dockerfile = filepath.Join(context, "Dockerfile")
+
+	if name, isString := entries["dockerfile"].(string); isString && strings.TrimSpace(name) != "" {
+		config["dockerfile"] = name
+		// docker-compose reads it from the context folder
+		if dockerfile = name; !filepath.IsAbs(name) {
+			dockerfile = filepath.Join(context, name)
+		}
+	}
+
+	if raw, has := entries["args"]; has && raw != nil {
+		args := map[string]interface{}{}
+		switch list := raw.(type) {
+		case map[string]interface{}:
+			for key, value := range list {
+				args[key] = value
+			}
+		case map[interface{}]interface{}:
+			for key, value := range list {
+				args[fmt.Sprint(key)] = value
+			}
+		case []interface{}:
+			// KEY=value; a bare KEY takes its value from the shell, which
+			// kool.cloud.yml has no way to say
+			for _, item := range list {
+				key, value, hasValue := strings.Cut(fmt.Sprint(item), "=")
+				if !hasValue {
+					dropped = append(dropped, "args."+key)
+					continue
+				}
+				args[key] = value
+			}
+		}
+		if len(args) > 0 {
+			config["args"] = args
+		}
+	}
+
+	for key := range entries {
+		switch key {
+		case "context", "dockerfile", "args":
+		default:
+			dropped = append(dropped, key)
+		}
+	}
+	slices.Sort(dropped)
+
+	return config, dockerfile, dropped, nil
 }
 
 // defaultPublicService is the service the domain routes to when nothing
