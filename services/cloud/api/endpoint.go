@@ -300,13 +300,13 @@ func (e *DefaultEndpoint) doRequest(request *http.Request) (resp *http.Response,
 }
 
 // apiToken is the token this call sends: its own, then the command's login
-// (see SetAuthToken), then KOOL_API_TOKEN
+// (see SetAuthToken; only to the API it was issued for), then KOOL_API_TOKEN
 func (e *DefaultEndpoint) apiToken() string {
 	if e.token != "" {
 		return e.token
 	}
-	if authToken != "" {
-		return authToken
+	if login := loginTokenFor(apiBaseURL); login != "" {
+		return login
 	}
 	return e.env.Get("KOOL_API_TOKEN")
 }

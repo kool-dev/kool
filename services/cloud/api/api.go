@@ -12,8 +12,9 @@ var (
 
 	// authToken is the token of the command's `kool cloud login`, when it
 	// is the one in use; kept here rather than in KOOL_API_TOKEN so it is
-	// never passed on to the processes kool starts
-	authToken string
+	// never passed on to the processes kool starts. authTokenURL is the API
+	// it was issued for: it is never sent anywhere else.
+	authToken, authTokenURL string
 
 	// targetTeam and targetProject say which team and project a login
 	// (user-level token) acts on: --team and --project
@@ -28,10 +29,24 @@ const (
 	ProjectHeader = "X-Kool-Project"
 )
 
-// SetAuthToken makes every call authenticate with token (a login's), over
-// KOOL_API_TOKEN; empty goes back to KOOL_API_TOKEN
-func SetAuthToken(token string) {
-	authToken = token
+// SetAuthToken makes every call to apiURL authenticate with token (a
+// login's), over KOOL_API_TOKEN; empty goes back to KOOL_API_TOKEN. Calls
+// to any other URL never carry it.
+func SetAuthToken(token, apiURL string) {
+	authToken, authTokenURL = token, normalizeURL(apiURL)
+}
+
+// loginTokenFor returns the login token when the calls go to the API it was
+// issued for
+func loginTokenFor(baseURL string) string {
+	if authToken == "" || authTokenURL == "" || normalizeURL(baseURL) != authTokenURL {
+		return ""
+	}
+	return authToken
+}
+
+func normalizeURL(u string) string {
+	return strings.TrimRight(strings.TrimSpace(u), "/")
 }
 
 // SetTarget sets the team and project sent with every call; empty values

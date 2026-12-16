@@ -14,15 +14,31 @@ import (
 // Credential is what `kool cloud login` stores for one Kool.dev Cloud API:
 // the user-level token and who it belongs to. The token is shown nowhere.
 type Credential struct {
-	APIURL    string     `json:"api_url"`
-	Token     string     `json:"token"`
-	TokenID   int64      `json:"token_id,omitempty"`
-	TokenName string     `json:"token_name,omitempty"`
-	Kind      string     `json:"kind,omitempty"`
+	APIURL    string `json:"api_url"`
+	Token     string `json:"token"`
+	TokenID   int64  `json:"token_id,omitempty"`
+	TokenName string `json:"token_name,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	// Origin is how it was stored: OriginDevice (the browser flow, a login
+	// token kool may revoke) or OriginPasted (--with-token: an API token
+	// kool never revokes)
+	Origin    string     `json:"origin,omitempty"`
 	UserName  string     `json:"user_name,omitempty"`
 	UserEmail string     `json:"user_email,omitempty"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
+}
+
+// Origins of a credential
+const (
+	OriginDevice = "device"
+	OriginPasted = "pasted"
+)
+
+// Revocable tells whether logout may revoke the token on Kool.dev Cloud:
+// only a login the browser flow minted, never a pasted API token
+func (c *Credential) Revocable() bool {
+	return c.Origin == OriginDevice
 }
 
 // Expired tells whether the credential's token expired at now

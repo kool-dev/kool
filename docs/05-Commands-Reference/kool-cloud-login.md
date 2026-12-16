@@ -15,8 +15,10 @@ kool cloud login shows a one-time code and opens Kool.dev in your browser, where
 you approve it. On a server or over SSH, pass --no-browser and open the link
 on any device where you are logged in to Kool.dev.
 
-For CI and agents, pipe an API token instead: kool cloud login --with-token
-reads it from stdin, never from the command line.
+On a computer without a browser at hand, you can also pipe an API token:
+kool cloud login --with-token reads it from stdin, never from the command line.
+CI should not log in: give it an API token in KOOL_API_TOKEN. A login stored on
+a shared runner would be used by every later job instead of its own token.
 
 Which token a kool cloud command uses: --token, when given; otherwise your
 login; otherwise the KOOL_API_TOKEN environment variable. So a project .env
@@ -46,7 +48,7 @@ kool cloud login
 ```
   -h, --help         help for login
       --no-browser   Do not open a browser: print the link and the code to open on any device
-      --with-token   Read an API token from stdin and store it as your login, instead of the browser flow (for CI and agents)
+      --with-token   Read an API token from stdin and store it as your login, instead of the browser flow (CI should use KOOL_API_TOKEN instead)
 ```
 
 ### Options inherited from parent commands

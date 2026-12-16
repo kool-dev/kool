@@ -49,7 +49,7 @@ func (f *fakeCloudAPI) handler(t *testing.T) http.Handler {
 			}
 			_ = r.ParseForm()
 			f.startedWith = r.PostForm.Get("hostname")
-			_, _ = io.WriteString(w, `{"device_code":"kld_abc","user_code":"WDJB-MJHT","verification_uri":"http://panel/cli/login","verification_uri_complete":"http://panel/cli/login?code=WDJB-MJHT","expires_in":600,"interval":5,"token_lifetime_days":90}`)
+			_, _ = io.WriteString(w, `{"device_code":"kld_abc","user_code":"WDJB-MJHT","verification_uri":"http://`+r.Host+`/cli/login","expires_in":600,"interval":5,"token_lifetime_days":90}`)
 
 		case r.Method == "POST" && r.URL.Path == "/api/auth/device/token":
 			f.polls++
@@ -151,7 +151,7 @@ func withFakeCloudAPI(t *testing.T) *fakeCloudAPI {
 	t.Cleanup(func() {
 		server.Close()
 		api.SetBaseURL(oldURL)
-		api.SetAuthToken("")
+		api.SetAuthToken("", "")
 		api.SetTarget("", "")
 		authWait, authOpenBrowser, authHostname = oldWait, oldBrowser, oldHost
 	})
@@ -174,8 +174,9 @@ func TestCloudLoginWhoamiLogoutEndToEnd(t *testing.T) {
 		t.Fatalf("login failed: %v (stderr: %s)", err, stderr)
 	}
 
-	if !strings.Contains(stderr.String(), "WDJB-MJHT") || !strings.Contains(stderr.String(), "http://panel/cli/login?code=WDJB-MJHT") {
-		t.Errorf("expected the code and the link on stderr; got %q", stderr)
+	// the link carries no code: the user types it (no pre-filled approval)
+	if !strings.Contains(stderr.String(), "WDJB-MJHT") || !strings.Contains(stderr.String(), api.BaseURL()[:len(api.BaseURL())-4]+"/cli/login ") {
+		t.Errorf("expected the code and the bare link on stderr; got %q", stderr)
 	}
 	if fake.startedWith != "test-box" {
 		t.Errorf("expected the host name sent; got %q", fake.startedWith)
@@ -251,7 +252,7 @@ func TestCloudLoginWhoamiLogoutEndToEnd(t *testing.T) {
 	if fake.dbListAuth[1] != "explicit-token" || !strings.Contains(stderr.String(), "--token") {
 		t.Errorf("expected --token to win; got %v (stderr %q)", fake.dbListAuth, stderr)
 	}
-	api.SetAuthToken("")
+	api.SetAuthToken("", "")
 	env.Set("KOOL_API_TOKEN", testProjectToken)
 
 	// logout: revokes and forgets
@@ -282,7 +283,7 @@ func TestCloudLoginWhoamiLogoutEndToEnd(t *testing.T) {
 }
 
 func TestCloudLoginWithTokenReadsStdin(t *testing.T) {
-	withFakeCloudAPI(t)
+	fake := withFakeCloudAPI(t)
 	home := t.TempDir()
 	env := testAuthEnv(t, home)
 
@@ -303,6 +304,30 @@ func TestCloudLoginWithTokenReadsStdin(t *testing.T) {
 	}
 	if strings.Contains(stdout.String()+stderr.String(), testLoginToken) {
 		t.Error("the token must never be printed")
+	}
+
+	if stored.Origin != auth.OriginPasted {
+		t.Errorf("expected a pasted token marked as such; got %q", stored.Origin)
+	}
+
+	// logout forgets a pasted API token but never revokes it: it may be a
+	// CI token
+	root, stdout, _, _ = newTestAuthRoot(t, env)
+	root.SetArgs([]string{"cloud", "logout"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("logout failed: %v", err)
+	}
+	if len(fake.revoked) != 0 {
+		t.Errorf("a pasted token must never be revoked; revoked %v", fake.revoked)
+	}
+	if !strings.Contains(stdout.String(), "still valid") {
+		t.Errorf("expected logout to say the API token is still valid; got %q", stdout)
+	}
+	authStdin = strings.NewReader(testLoginToken + "\n")
+	root, _, _, _ = newTestAuthRoot(t, env)
+	root.SetArgs([]string{"cloud", "login", "--with-token"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("login --with-token failed: %v", err)
 	}
 
 	// a token Kool.dev Cloud refuses is not stored
@@ -357,5 +382,26 @@ func TestCloudLogoutWithoutLogin(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "Not logged in") {
 		t.Errorf("expected 'Not logged in'; got %q", stdout)
+	}
+}
+
+func TestVerificationLinkOnlyOpensTheAPIHost(t *testing.T) {
+	old := api.BaseURL()
+	api.SetBaseURL("https://kool.dev/api")
+	t.Cleanup(func() { api.SetBaseURL(old) })
+
+	if link, err := verificationLink("https://kool.dev/cli/login"); err != nil || link != "https://kool.dev/cli/login" {
+		t.Errorf("expected the panel's page accepted; got %q, %v", link, err)
+	}
+	for _, bad := range []string{"file:///etc/passwd", "https://evil.example/cli/login", "C:\\Windows\\calc.exe", "javascript:alert(1)", ""} {
+		if _, err := verificationLink(bad); err == nil {
+			t.Errorf("expected %q refused", bad)
+		}
+	}
+}
+
+func TestPrintableDropsTerminalEscapes(t *testing.T) {
+	if got := printable("WDJB\x1b]52;c;evil\x07-MJHT\u202e"); got != "WDJB]52;c;evil-MJHT" {
+		t.Errorf("unexpected %q", got)
 	}
 }
