@@ -3,6 +3,8 @@ package commands
 import (
 	"bytes"
 	"kool-dev/kool/core/environment"
+	"kool-dev/kool/core/parser"
+	"kool-dev/kool/core/shell"
 	"kool-dev/kool/core/ui"
 	"strings"
 	"testing"
@@ -221,5 +223,47 @@ func TestCommandDocs(t *testing.T) {
 
 	if got := commandDocs(root); got != "https://kool.dev/docs" {
 		t.Fatalf("unexpected root docs URL: %s", got)
+	}
+}
+
+func TestCommandGroupHelpSubcommand(t *testing.T) {
+	root, out := newHelpTestRoot(t, "cloud", "help", "deploy")
+
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(out.String(), "USAGE\n  kool cloud deploy [flags]") {
+		t.Fatalf("kool cloud help deploy did not show the deploy help:\n%s", out.String())
+	}
+
+	root, out = newHelpTestRoot(t, "cloud", "help")
+
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(out.String(), "USAGE\n  kool cloud <command> [flags]") {
+		t.Fatalf("kool cloud help did not show the cloud help:\n%s", out.String())
+	}
+}
+
+func TestRunHelpListsScripts(t *testing.T) {
+	f := newFakeKoolRun(nil, nil)
+	f.parser.(*parser.FakeParser).MockScripts = []string{"setup", "testing_script"}
+
+	root := NewRootCmd(environment.NewFakeEnvStorage())
+	cmd := NewRunCommand(f)
+	root.AddCommand(cmd)
+	SetRunUsageFunc(f, cmd)
+	root.SetArgs([]string{"run", "--help"})
+
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+
+	help := strings.Join(f.shell.(*shell.FakeShell).OutLines, "\n")
+	if !strings.Contains(help, "AVAILABLE SCRIPTS\n  setup\n  testing_script\n\nLEARN MORE") {
+		t.Fatalf("kool run --help does not list the scripts before LEARN MORE:\n%s", help)
 	}
 }

@@ -331,3 +331,24 @@ func TestStepOptionsFor(t *testing.T) {
 		t.Fatalf("unexpected piped options: %+v", opts)
 	}
 }
+
+func TestStepAnnouncesOnLiveStream(t *testing.T) {
+	out, live := &bytes.Buffer{}, &bytes.Buffer{}
+
+	StartStep(StepOptions{Out: out, Live: live, Announce: true, Symbols: SymbolsFor(false)}, "Creating deploy").Done("Deploy created")
+
+	if live.String() != "Creating deploy...\n" || out.String() != "+ Deploy created\n" {
+		t.Fatalf("unexpected streams: live %q, out %q", live.String(), out.String())
+	}
+}
+
+func TestStepWithEmptyFramesFallsBack(t *testing.T) {
+	live := &syncBuffer{}
+
+	st := StartStep(StepOptions{Out: &bytes.Buffer{}, Live: live, Animate: true, Symbols: Symbols{Frames: []string{}}}, "x")
+	st.Stop()
+
+	if live.String() == "" {
+		t.Fatal("the spinner drew nothing")
+	}
+}

@@ -15,8 +15,9 @@ type StepOptions struct {
 	Live io.Writer
 	// Animate shows a spinner while the step runs
 	Animate bool
-	// Announce prints the step's text as a static line when it starts,
-	// for a terminal user who turned animation off (KOOL_ACCESSIBLE)
+	// Announce prints the step's text as a static line on Live (Out when
+	// there is no Live) when it starts, for a terminal user who turned
+	// animation off (KOOL_ACCESSIBLE)
 	Announce bool
 	// Style colors the outcome line's symbol
 	Style Style
@@ -59,7 +60,7 @@ func StartStep(opts StepOptions, text string) *Step {
 		opts.Now = time.Now
 	}
 
-	if opts.Symbols.Frames == nil {
+	if len(opts.Symbols.Frames) == 0 {
 		opts.Symbols = DefaultSymbols()
 	}
 
@@ -72,7 +73,11 @@ func StartStep(opts StepOptions, text string) *Step {
 		st.spinner.now = opts.Now
 		st.spinner.Start()
 	case opts.Announce:
-		_, _ = fmt.Fprintln(opts.Out, text+opts.Symbols.Ellipsis)
+		announce := opts.Live
+		if announce == nil {
+			announce = opts.Out
+		}
+		_, _ = fmt.Fprintln(announce, text+opts.Symbols.Ellipsis)
 	}
 
 	return st
@@ -90,7 +95,9 @@ func (st *Step) SetText(text string) {
 	}
 }
 
-// Above prints permanent lines above the spinner while the step runs
+// Above prints permanent lines above the spinner while the step runs;
+// print must not call the step or its spinner (it runs holding the
+// spinner's lock)
 func (st *Step) Above(print func()) {
 	if st.spinner != nil {
 		st.spinner.Above(print)

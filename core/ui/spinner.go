@@ -158,7 +158,8 @@ func (s *Spinner) SetText(text string) {
 }
 
 // Above prints permanent lines: it clears the spinner line, calls print,
-// and draws the spinner again below them
+// and draws the spinner again below them. print runs holding the spinner's
+// lock, so no frame lands between its lines; it must not call the spinner.
 func (s *Spinner) Above(print func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

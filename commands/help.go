@@ -86,8 +86,7 @@ func groupRootCommands(root *cobra.Command) {
 // usage
 func setupHelp(root *cobra.Command) {
 	root.SetHelpFunc(func(cmd *cobra.Command, _ []string) {
-		out := cmd.OutOrStdout()
-		renderHelp(cmd, out, ui.StyleFor(out), helpWidth(out))
+		printHelp(cmd)
 	})
 
 	root.SetUsageFunc(func(cmd *cobra.Command) error {
@@ -96,23 +95,46 @@ func setupHelp(root *cobra.Command) {
 	})
 }
 
+// helpSection is a section a command adds to its help, before LEARN MORE
+type helpSection struct {
+	title string
+	lines []string
+}
+
+// printHelp prints the help of cmd on its output, with the sections it adds
+func printHelp(cmd *cobra.Command, extra ...helpSection) {
+	out := cmd.OutOrStdout()
+	renderHelp(cmd, out, ui.StyleFor(out), helpWidth(out), extra...)
+}
+
 // asCommandGroup makes cmd, a command that only groups subcommands, show its
-// help when run alone and refuse an argument that names no subcommand (with
-// suggestions), instead of printing its help and exiting 0 on a typo
+// help when run alone or as "help [COMMAND]", and refuse an argument that
+// names no subcommand (with suggestions), instead of printing its help and
+// exiting 0 on a typo
 func asCommandGroup(cmd *cobra.Command) {
 	cmd.Args = subcommandArgs
 
 	if cmd.Run == nil && cmd.RunE == nil {
-		cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		cmd.RunE = func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 && args[0] == "help" {
+				// kool cloud help [COMMAND], as kool help [COMMAND]
+				target, _, err := cmd.Find(args[1:])
+				if err != nil || target == nil {
+					target = cmd
+				}
+
+				return target.Help()
+			}
+
 			return cmd.Help()
 		}
 	}
 }
 
-// subcommandArgs refuses any argument to a command group: had it named a
-// subcommand, cobra would have run that one
+// subcommandArgs refuses any argument to a command group but "help": had it
+// named a subcommand, cobra would have run that one
 func subcommandArgs(cmd *cobra.Command, args []string) error {
-	if len(args) == 0 {
+	if len(args) == 0 || args[0] == "help" {
 		return nil
 	}
 
@@ -165,8 +187,8 @@ func renderUsage(cmd *cobra.Command, w io.Writer) {
 //
 //	description, USAGE, a section per command group (each command with its
 //	arguments, as "logs SERVICE"), FLAGS, INHERITED FLAGS, EXAMPLES,
-//	ENVIRONMENT and LEARN MORE
-func renderHelp(cmd *cobra.Command, w io.Writer, style ui.Style, width int) {
+//	ENVIRONMENT, the sections the command adds (extra) and LEARN MORE
+func renderHelp(cmd *cobra.Command, w io.Writer, style ui.Style, width int, extra ...helpSection) {
 	var b strings.Builder
 
 	section := func(title string) {
@@ -211,6 +233,17 @@ func renderHelp(cmd *cobra.Command, w io.Writer, style ui.Style, width int) {
 	if env := strings.TrimSpace(cmd.Annotations[annotationEnv]); env != "" {
 		section("Environment")
 		writeEnvironment(&b, env)
+	}
+
+	for _, added := range extra {
+		if len(added.lines) == 0 {
+			continue
+		}
+
+		section(added.title)
+		for _, line := range added.lines {
+			b.WriteString("  " + line + "\n")
+		}
 	}
 
 	section("Learn more")
