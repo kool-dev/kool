@@ -4,12 +4,8 @@ import (
 	"bufio"
 	"fmt"
 	"io"
-	"kool-dev/kool/core/shell"
+	"kool-dev/kool/core/ui"
 	"strings"
-	"time"
-
-	"github.com/briandowns/spinner"
-	"github.com/gookit/color"
 )
 
 // KoolTask holds logic for running kool service as a long task
@@ -22,10 +18,7 @@ type KoolTask interface {
 type DefaultKoolTask struct {
 	KoolService
 	message     string
-	actualOut   shell.Shell
 	frameOutput bool
-	originalOut io.Writer
-	termWidth   int
 }
 
 // NewKoolTask creates a new kool task
@@ -33,53 +26,56 @@ func NewKoolTask(message string, service KoolService) *DefaultKoolTask {
 	return &DefaultKoolTask{
 		KoolService: service,
 		message:     message,
-		actualOut:   shell.NewShell(),
 		frameOutput: true,
 	}
 }
 
-// Run runs task
+// Run runs the service. In a terminal that allows animation (see
+// ui.AnimationEnabled) a spinner on stderr says what is going on, the
+// service's output prints above it, and one line tells how it ended.
+// Anywhere else (pipes, CI, agents, TERM=dumb, KOOL_ACCESSIBLE, JSON
+// output) the service writes straight to the streams, untouched.
 func (t *DefaultKoolTask) Run(args []string) (err error) {
-	if !t.Shell().IsTerminal() || t.Shell().IsJSONOutput() {
+	sh := t.Shell()
+	out, errOut := sh.OutStream(), sh.ErrStream()
+
+	if sh.IsJSONOutput() || !ui.AnimationEnabled(out, errOut) {
 		return t.Execute(args)
 	}
 
-	t.originalOut = t.Shell().OutStream()
-	if t.termWidth, err = shell.GetTerminalWidth(t.originalOut); err != nil {
-		_, _ = fmt.Fprintf(t.Shell().ErrStream(), "[bad TTY] %s", err.Error())
-		err = nil
-	}
-	t.actualOut.SetOutStream(t.originalOut)
-	pipeReader, pipeWriter := io.Pipe()
+	step := ui.StartStep(ui.StepOptions{
+		Out:     out,
+		Live:    errOut,
+		Animate: true,
+		Style:   ui.StyleFor(out),
+		Symbols: ui.DefaultSymbols(),
+	}, t.message)
 
-	t.Shell().SetOutStream(pipeWriter)
-	origErr := t.Shell().ErrStream()
-	t.Shell().SetErrStream(pipeWriter)
-	defer t.Shell().SetOutStream(t.originalOut)
-	defer t.Shell().SetErrStream(origErr)
+	pipeReader, pipeWriter := io.Pipe()
+	sh.SetOutStream(pipeWriter)
+	sh.SetErrStream(pipeWriter)
+	defer sh.SetOutStream(out)
+	defer sh.SetErrStream(errOut)
 
 	lines := make(chan string)
 
 	readServiceOutput(pipeReader, lines)
-	donePrinting := t.printServiceOutput(lines)
+	donePrinting := t.printServiceOutput(step, out, lines)
 
 	err = <-t.execService(args)
 	_ = pipeWriter.Close()
 	<-donePrinting
-	var statusMessage string
-	if err != nil {
-		statusMessage = color.New(color.Red).Sprint("error")
-	} else {
-		statusMessage = color.New(color.Green).Sprint("done")
-	}
 
-	t.actualOut.Printf("%s", "\r"+strings.Repeat(" ", t.termWidth-1)+"\r")
-	t.actualOut.Println(fmt.Sprintf("[%s] %s", statusMessage, t.message))
+	if err != nil {
+		step.Fail(t.message)
+	} else {
+		step.Done(t.message)
+	}
 
 	return
 }
 
-// SetFrameOutput
+// SetFrameOutput sets whether the service's output lines are prefixed with ">"
 func (t *DefaultKoolTask) SetFrameOutput(frame bool) {
 	t.frameOutput = frame
 }
@@ -116,32 +112,23 @@ func readServiceOutput(reader io.Reader, lines chan string) {
 	}()
 }
 
-func (t *DefaultKoolTask) printServiceOutput(lines chan string) <-chan bool {
-	var (
-		donePrinting = make(chan bool)
-		loading      = spinner.New(spinner.CharSets[14], 100*time.Millisecond, spinner.WithWriter(t.originalOut))
-	)
-
-	loading.Prefix = " "
-	loading.Suffix = " " + t.message
-	loading.Start()
+// printServiceOutput prints each line of the service's output to out, above
+// the step's spinner, until lines closes
+func (t *DefaultKoolTask) printServiceOutput(step *ui.Step, out io.Writer, lines <-chan string) <-chan struct{} {
+	donePrinting := make(chan struct{})
 
 	go func() {
 		defer close(donePrinting)
 
 		for line := range lines {
-			loading.Lock()
-			t.actualOut.Printf("%s", "\r"+strings.Repeat(" ", t.termWidth-1)+"\r")
 			if t.frameOutput {
-				t.actualOut.Println(">", line)
-			} else {
-				t.actualOut.Println(line)
+				line = "> " + line
 			}
-			loading.Unlock()
-		}
 
-		loading.Stop()
-		donePrinting <- true
+			step.Above(func() {
+				_, _ = fmt.Fprintln(out, line)
+			})
+		}
 	}()
 
 	return donePrinting
