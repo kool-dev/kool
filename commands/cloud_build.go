@@ -41,7 +41,7 @@ type buildResultJSON struct {
 func NewCloudBuildCommand(deploy *KoolDeploy) (cmd *cobra.Command) {
 	cmd = &cobra.Command{
 		Use:   "build",
-		Short: "Build and push the images of a deploy, to deploy later with --use-build",
+		Short: "Build images now, to deploy later with --use-build",
 		Long: `Builds the images of every service of kool.cloud.yml that has a build, and
 pushes them to the environment's registry on Kool.dev Cloud, without deploying.
 It prints a build id: 'kool cloud deploy --use-build=ID' then deploys these
@@ -55,6 +55,9 @@ follows them only rolls out:
 
 The build reuses the layers of the previous build from the registry (see
 'kool cloud deploy --help'), and records the digest of every image it pushed.`,
+		Example: `kool cloud build
+kool cloud build --json
+kool cloud build --platform linux/arm64`,
 		Args: cobra.NoArgs,
 		RunE: DefaultCommandRunFunction(&kloudBuild{deploy}),
 

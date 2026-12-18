@@ -1,6 +1,10 @@
 ## kool restart
 
-Restart running service containers (the same as 'kool stop' followed by 'kool start')
+Restart running service containers
+
+### Synopsis
+
+Restart running service containers: the same as 'kool stop' followed by 'kool start'.
 
 ```
 kool restart

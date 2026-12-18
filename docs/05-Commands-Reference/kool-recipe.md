@@ -1,6 +1,6 @@
 ## kool recipe
 
-Adds configuration for some recipe in the current work directory.
+Add the configuration of a recipe to this folder
 
 ### Synopsis
 

@@ -1,6 +1,6 @@
 ## kool start
 
-Start service containers defined in docker-compose.yml
+Start the containers of docker-compose.yml
 
 ### Synopsis
 

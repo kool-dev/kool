@@ -97,7 +97,8 @@ func (s *KoolShare) Execute(args []string) (err error) {
 func NewShareCommand(share *KoolShare) (shareCmd *cobra.Command) {
 	shareCmd = &cobra.Command{
 		Use:   "share",
-		Short: "Live share your local environment on the Internet using an HTTP tunnel",
+		Short: "Share your local environment on the Internet",
+		Long:  "Live share your local environment on the Internet using an HTTP tunnel.",
 		Args:  cobra.NoArgs,
 		RunE:  DefaultCommandRunFunction(share),
 

@@ -5,10 +5,8 @@ Cloud native environments made easy
 ### Synopsis
 
 From development to production, a robust and easy-to-use developer tool
-that makes Docker container adoption quick and easy for building and deploying cloud native
-applications.
-
-Complete documentation is available at https://kool.dev/docs
+that makes Docker container adoption quick and easy for building and deploying
+cloud native applications.
 
 ```
 kool
@@ -25,21 +23,21 @@ kool
 
 ### SEE ALSO
 
-* [kool agents](kool-agents)	 - Set up coding agents (Claude Code, Cursor, Codex, Copilot) to use Kool
-* [kool cloud](kool-cloud)	 - Interact with Kool.dev Cloud and manage your deployments.
+* [kool agents](kool-agents)	 - Set up coding agents to use Kool
+* [kool cloud](kool-cloud)	 - Deploy and manage apps on Kool.dev Cloud
 * [kool create](kool-create)	 - Create a new project using a preset
-* [kool docker](kool-docker)	 - Create a new container (a powered up 'docker run')
-* [kool exec](kool-exec)	 - Execute a command inside a running service container
-* [kool info](kool-info)	 - Print out information about the local environment
-* [kool logs](kool-logs)	 - Display log output from running service containers
-* [kool preset](kool-preset)	 - Install configuration files customized for Kool in the current directory
+* [kool docker](kool-docker)	 - Run a new container (a powered-up 'docker run')
+* [kool exec](kool-exec)	 - Run a command in a running service container
+* [kool info](kool-info)	 - Print information about the local environment
+* [kool logs](kool-logs)	 - Show the logs of running service containers
+* [kool preset](kool-preset)	 - Add the Kool config files of a preset to this folder
 * [kool proxy](kool-proxy)	 - Manage Kool's local proxy
-* [kool recipe](kool-recipe)	 - Adds configuration for some recipe in the current work directory.
-* [kool restart](kool-restart)	 - Restart running service containers (the same as 'kool stop' followed by 'kool start')
-* [kool run](kool-run)	 - Execute a script defined in kool.yml
+* [kool recipe](kool-recipe)	 - Add the configuration of a recipe to this folder
+* [kool restart](kool-restart)	 - Restart running service containers
+* [kool run](kool-run)	 - Run a script defined in kool.yml
 * [kool self-update](kool-self-update)	 - Update kool to the latest version
-* [kool share](kool-share)	 - Live share your local environment on the Internet using an HTTP tunnel
-* [kool start](kool-start)	 - Start service containers defined in docker-compose.yml
+* [kool share](kool-share)	 - Share your local environment on the Internet
+* [kool start](kool-start)	 - Start the containers of docker-compose.yml
 * [kool status](kool-status)	 - Show the status of all service containers
 * [kool stop](kool-stop)	 - Stop and destroy running service containers
 

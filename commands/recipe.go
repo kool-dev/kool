@@ -79,7 +79,7 @@ func (p *KoolRecipe) Execute(args []string) (err error) {
 func NewRecipeCommand(recipe *KoolRecipe) (recipeCmd *cobra.Command) {
 	recipeCmd = &cobra.Command{
 		Use:   "recipe [RECIPE]",
-		Short: "Adds configuration for some recipe in the current work directory.",
+		Short: "Add the configuration of a recipe to this folder",
 		Long:  `Run the defines steps for a recipe which can add/edit files the current project directory in order to add some new service or configuration.`,
 		Args:  cobra.MaximumNArgs(1),
 		ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {

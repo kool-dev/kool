@@ -2,6 +2,10 @@
 
 Manage Kool's local proxy
 
+```
+kool proxy [flags]
+```
+
 ### Options
 
 ```

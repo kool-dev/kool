@@ -55,7 +55,7 @@ type KoolDeploy struct {
 func NewDeployCommand(deploy *KoolDeploy) (cmd *cobra.Command) {
 	cmd = &cobra.Command{
 		Use:   "deploy",
-		Short: "Deploy a local application to a Kool.dev Cloud environment",
+		Short: "Deploy this app to a Kool.dev Cloud environment",
 		Long: `Deploy a local application to a Kool.dev Cloud environment.
 
 Images are built on this machine for the CPU architecture of the cluster
@@ -84,6 +84,9 @@ builder since Docker 23):
     COPY package*.json ./
     RUN npm ci --omit=dev
     COPY --from=build /app/dist ./dist`,
+		Example: `kool cloud deploy
+kool cloud deploy --domain app.example.com --www-redirect
+kool cloud deploy --use-build=123 --json`,
 		RunE: DefaultCommandRunFunction(deploy),
 		Args: cobra.NoArgs,
 

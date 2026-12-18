@@ -1,6 +1,6 @@
 ## kool docker
 
-Create a new container (a powered up 'docker run')
+Run a new container (a powered-up 'docker run')
 
 ### Synopsis
 

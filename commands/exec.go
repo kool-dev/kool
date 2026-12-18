@@ -120,7 +120,7 @@ func (e *KoolExec) Execute(args []string) (err error) {
 func NewExecCommand(exec *KoolExec) (execCmd *cobra.Command) {
 	execCmd = &cobra.Command{
 		Use:   "exec [OPTIONS] SERVICE COMMAND [--] [ARG...]",
-		Short: "Execute a command inside a running service container",
+		Short: "Run a command in a running service container",
 		Long:  `Execute a COMMAND inside the specified SERVICE container (similar to an SSH session).`,
 		Args:  cobra.MinimumNArgs(2),
 		RunE:  DefaultCommandRunFunction(exec),

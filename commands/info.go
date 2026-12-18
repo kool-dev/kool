@@ -33,7 +33,7 @@ type infoOutputJSON struct {
 func NewInfoCmd(info *KoolInfo) *cobra.Command {
 	return &cobra.Command{
 		Use:   "info",
-		Short: "Print out information about the local environment",
+		Short: "Print information about the local environment",
 		Long:  "Print out information about the local environment, such as environment variables.",
 		RunE:  DefaultCommandRunFunction(info),
 		Args:  cobra.MaximumNArgs(1),

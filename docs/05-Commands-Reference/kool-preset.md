@@ -1,6 +1,6 @@
 ## kool preset
 
-Install configuration files customized for Kool in the current directory
+Add the Kool config files of a preset to this folder
 
 ### Synopsis
 

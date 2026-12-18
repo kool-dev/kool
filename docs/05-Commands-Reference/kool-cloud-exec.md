@@ -1,15 +1,22 @@
 ## kool cloud exec
 
-Execute a command inside a running service container deployed to Kool.dev Cloud
+Run a command in a deployed service container
 
 ### Synopsis
 
-After deploying an application to Kool.dev Cloud using 'kool deploy',
+After deploying an application to Kool.dev Cloud using 'kool cloud deploy',
 execute a COMMAND inside the specified SERVICE container (similar to an SSH session).
 Must use a KOOL_API_TOKEN environment variable for authentication.
 
 ```
 kool cloud exec SERVICE [--] [COMMAND] [ARG...]
+```
+
+### Examples
+
+```
+kool cloud exec app -- sh
+kool cloud exec app -- php artisan migrate --force
 ```
 
 ### Options
@@ -22,15 +29,15 @@ kool cloud exec SERVICE [--] [COMMAND] [ARG...]
 ### Options inherited from parent commands
 
 ```
-      --domain string        Environment domain name to deploy to
-      --json                 Machine-readable output, the same as --output json: results on stdout, progress on stderr, and a failure as one JSON object (error, code, hint, docs_url) on stderr
+      --domain string        Domain of the environment to act on (or KOOL_DEPLOY_DOMAIN)
+      --json                 Machine-readable output, the same as --output json: the result as JSON on stdout, progress on stderr
       --output string        Output format: json (machine-readable). For 'kool run', place before the script name.
-      --token string         Token to authenticate with Kool.dev Cloud API. Prefer the KOOL_API_TOKEN environment variable, read when --token is not given: a --token value shows up in the process list
+      --token string         Kool.dev Cloud API token; prefer the KOOL_API_TOKEN environment variable, as a --token value shows up in the process list
       --verbose              Increases output verbosity
   -w, --working_dir string   Changes the working directory for the command
 ```
 
 ### SEE ALSO
 
-* [kool cloud](kool_cloud)	 - Interact with Kool.dev Cloud and manage your deployments.
+* [kool cloud](kool_cloud)	 - Deploy and manage apps on Kool.dev Cloud
 
