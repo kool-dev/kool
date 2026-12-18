@@ -159,7 +159,9 @@ func resolveBuildPlatform(requested string, architectures []string, clusterPlatf
 // buildPlatform decides the platform deploy images are built for, and says
 // which. Kool.dev Cloud has already refused a platform the cluster cannot run.
 func (d *KoolDeploy) buildPlatform(requested string, deployCreated *api.DeployCreateResponse) (platform string) {
-	if !d.buildsImages() {
+	if !d.buildsImages() || d.flags.UseBuild != "" {
+		// nothing is built: with --use-build the deploy runs a build's
+		// images, built for the platform that build chose
 		return
 	}
 

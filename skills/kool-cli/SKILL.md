@@ -99,7 +99,7 @@ kool cloud deploy --domain d --json                  # JSON result on stdout; a 
 kool cloud logs --domain d app                       # Last 25 lines of a running service (-f, --tail 100)
 kool cloud logs --domain d -c daemon0 app            # A daemon's logs (daemon0, daemon1...)
 kool cloud exec --domain d app php artisan migrate   # Run a command in a running service
-kool cloud destroy --domain d                        # Delete the environment (destructive: ask first)
+kool cloud destroy --domain d --yes                  # Delete the environment (destructive: ask the user first; --yes is required without a terminal)
 kool cloud db list --json                            # The team's databases the token reaches (name, kind, engine, id)
 kool cloud db secret db-orders --field url           # One credential of a database, on stdout (never paste it in chat)
 kool cloud tunnel --database db-orders --json        # Local tunnel to a database by name or id; Ctrl-C closes it

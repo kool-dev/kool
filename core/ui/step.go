@@ -68,7 +68,7 @@ func StartStep(opts StepOptions, text string) *Step {
 
 	switch {
 	case opts.Animate && opts.Live != nil:
-		st.spinner = NewSpinner(opts.Live, text+opts.Symbols.Ellipsis).ShowElapsed()
+		st.spinner = NewSpinner(opts.Live, text+opts.Symbols.Ellipsis).ShowElapsed(true)
 		st.spinner.frames = opts.Symbols.Frames
 		st.spinner.now = opts.Now
 		st.spinner.Start()

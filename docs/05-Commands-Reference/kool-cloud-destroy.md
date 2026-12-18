@@ -7,6 +7,11 @@ Delete an environment from Kool.dev Cloud
 Schedule the deletion of the environment named by --domain (or
 KOOL_DEPLOY_DOMAIN) from Kool.dev Cloud. It cannot be undone.
 
+In a terminal it asks you to type the environment's domain to confirm;
+any other answer, or none (Ctrl-D), fails with exit code 1 and deletes
+nothing. Without a terminal (CI, a coding agent) or with --json, it never
+asks: it needs --yes, and fails without it, before anything is deleted.
+
 ```
 kool cloud destroy
 ```
@@ -15,12 +20,14 @@ kool cloud destroy
 
 ```
 kool cloud destroy --domain staging.example.com
+kool cloud destroy --domain staging.example.com --yes
 ```
 
 ### Options
 
 ```
   -h, --help   help for destroy
+  -y, --yes    Destroy without asking to confirm (required without a terminal, and with --json)
 ```
 
 ### Options inherited from parent commands

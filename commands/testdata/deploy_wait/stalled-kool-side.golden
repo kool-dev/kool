@@ -12,7 +12,6 @@
       Waiting: Kool keeps trying until 10:12 UTC (9m left). Ctrl-C is safe: the deploy continues without you.
   … 4:24 still rolling out (stuck 1m: waiting for a deploy worker)
   > deploy: success
-Deploy finished: app
-
-Access your environment at: https://app.example.com
-
+✓ Deploy finished: app
+  Access your environment at: https://app.example.com
+  Deploy logs: https://kool.dev/deploys/44417

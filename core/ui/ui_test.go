@@ -255,7 +255,7 @@ func TestSpinnerLineFitsTinyTerminals(t *testing.T) {
 
 func TestSpinnerShowsElapsedFromASecond(t *testing.T) {
 	out := &syncBuffer{}
-	s := newTestSpinner(out, 80).ShowElapsed()
+	s := newTestSpinner(out, 80).ShowElapsed(true)
 
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return now }

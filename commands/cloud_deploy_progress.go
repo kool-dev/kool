@@ -2,11 +2,10 @@ package commands
 
 import (
 	"fmt"
-	"io"
 	"kool-dev/kool/core/redact"
 	"kool-dev/kool/core/shell"
+	"kool-dev/kool/core/ui"
 	"kool-dev/kool/services/cloud/api"
-	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -14,8 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/briandowns/spinner"
-	"golang.org/x/term"
+	"github.com/mattn/go-runewidth"
 )
 
 const (
@@ -35,12 +33,6 @@ const (
 	// deployDefaultWaitTimeout is how long the CLI waits for a deploy to end
 	// when neither the user nor Kool.dev Cloud says otherwise
 	deployDefaultWaitTimeout = 15 * time.Minute
-	// spinnerLineOverhead is what the spinner adds to its suffix, in bytes:
-	// a carriage return, the prefix, the spinner character (3 bytes) and a
-	// space, plus one spare byte
-	spinnerLineOverhead = 7
-	// defaultTerminalWidth is taken when the terminal does not tell its own
-	defaultTerminalWidth = 80
 )
 
 // liveLine is the spinner line shown while waiting in a terminal
@@ -51,101 +43,58 @@ type liveLine interface {
 	Above(print func())
 }
 
-// spinnerLine is the liveLine of a running spinner
+// spinnerLine is the liveLine of a running spinner: its label, then what
+// the deploy is doing
 type spinnerLine struct {
-	s     *spinner.Spinner
+	s     *ui.Spinner
 	label string
-	out   io.Writer
-	width func() int
 }
 
-// newSpinnerLine returns the live line of the given spinner, or nil when
-// it is not spinning (the output is not a terminal)
-func newSpinnerLine(s *spinner.Spinner, label string, out io.Writer) liveLine {
-	s.Lock()
-	active := s.Active()
-	s.Unlock()
-
-	if !active {
+// newSpinnerLine starts the live line of a deploy wait, on stderr, when
+// both stdout and stderr are terminals (ui.AnimationEnabled) and --verbose
+// does not print request traces on stderr; nil otherwise, and then a deploy
+// is followed by its permanent lines only
+func newSpinnerLine(sh shell.Shell, label string) *spinnerLine {
+	if !animateWaits(sh) {
 		return nil
 	}
 
-	return &spinnerLine{s, label, out, terminalWidth}
+	// the time since the deploy started, until a panel that reports
+	// progress tells it in the text
+	line := &spinnerLine{ui.NewSpinner(sh.ErrStream(), label).ShowElapsed(true), label}
+	line.s.Start()
+
+	return line
 }
 
-// SetText updates the spinner suffix. The spinner line must fit a single
-// terminal row: the spinner erases as many rows as it thinks its last
-// frame took, counting bytes rather than columns, and would erase the
-// lines printed above it otherwise. So the text is cut by bytes to the
-// terminal width, the label left out when both do not fit.
+// SetText updates the spinner line, in place: "Deploying: rolling out |
+// app 1/2 ready | 0:52". The spinner cuts its line to the terminal width,
+// so it never wraps; the label is left out when both do not fit, the text
+// telling more than the label.
 func (l *spinnerLine) SetText(text string) {
-	budget := l.width() - spinnerLineOverhead
-
-	suffix := l.label
-	if text != "" {
-		suffix = text
-		if len(l.label)+1+len(text) <= budget {
-			suffix = l.label + " " + text
-		}
+	if text == "" {
+		l.s.SetText(l.label)
+		return
 	}
 
-	l.s.Lock()
-	defer l.s.Unlock()
+	line := text
+	if runewidth.StringWidth(l.label+": "+text) < l.s.Width()-2 {
+		line = l.label + ": " + text
+	}
 
-	l.s.Suffix = " " + cutBytes(suffix, budget)
+	// the text tells the time itself
+	l.s.ShowElapsed(false)
+	l.s.SetText(line)
 }
 
-// cutBytes cuts text to at most max bytes, on a character boundary, ending
-// with "..." when it was cut
-func cutBytes(text string, max int) string {
-	if len(text) <= max {
-		return text
-	}
-
-	if max < len("...")+1 {
-		return ""
-	}
-
-	cut := max - len("...")
-	for cut > 0 && !utf8.RuneStart(text[cut]) {
-		cut--
-	}
-
-	return text[:cut] + "..."
-}
-
-// terminalWidth is the narrowest width of the terminals on the standard
-// output (where the spinner wraps) and input (what the spinner measures)
-func terminalWidth() int {
-	width := 0
-
-	for _, fd := range []int{int(os.Stdout.Fd()), int(os.Stdin.Fd())} {
-		if !term.IsTerminal(fd) {
-			continue
-		}
-
-		if w, _, err := term.GetSize(fd); err == nil && w > 0 && (width == 0 || w < width) {
-			width = w
-		}
-	}
-
-	if width == 0 {
-		return defaultTerminalWidth
-	}
-
-	return width
-}
-
-// Above clears the spinner line and prints, holding the spinner meanwhile
+// Above prints permanent lines, clearing the spinner line first
 func (l *spinnerLine) Above(print func()) {
-	l.s.Lock()
-	defer l.s.Unlock()
+	l.s.Above(print)
+}
 
-	if l.s.Active() {
-		_, _ = fmt.Fprint(l.out, "\r\033[K")
-	}
-
-	print()
+// Stop stops the spinner and erases its line
+func (l *spinnerLine) Stop() {
+	l.s.Stop()
 }
 
 // deployWatch renders how a started deploy goes, from the statuses
