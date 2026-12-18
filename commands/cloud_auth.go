@@ -277,18 +277,31 @@ func cloudLoginDevice(ctx context.Context, cloud *Cloud, noBrowser bool) (err er
 		next     int
 	)
 
+	// the code's lifetime bounds the polls too: a request that never
+	// answers must not keep the login waiting after the code expired
+	pollCtx, cancelPolls := context.WithTimeout(ctx, deviceLifetime(start.ExpiresIn))
+	defer cancelPolls()
+
+	expired := errors.New("the code expired before it was approved - run kool cloud login again")
+
 	for {
 		select {
-		case <-ctx.Done():
-			return errors.New("login cancelled")
+		case <-pollCtx.Done():
+			if ctx.Err() != nil {
+				return errors.New("login cancelled")
+			}
+			return expired
 		case <-authWait(interval):
 		}
 
 		if authNow().After(deadline) {
-			return errors.New("the code expired before it was approved - run kool cloud login again")
+			return expired
 		}
 
-		if token, code, next, err = client.PollLogin(ctx, start.DeviceCode); err != nil {
+		if token, code, next, err = client.PollLogin(pollCtx, start.DeviceCode); err != nil {
+			if ctx.Err() == nil && pollCtx.Err() != nil {
+				return expired
+			}
 			// a network hiccup, a 5xx or a 429 is retried until the code
 			// expires; anything else ends the login
 			if ctx.Err() == nil && transientPollError(err) {
@@ -377,10 +390,16 @@ func storeLogin(ctx context.Context, cloud *Cloud, credential auth.Credential) e
 	}
 	sh.Success(fmt.Sprintf("Logged in as %s.", who))
 
+	// logout revokes only a login the browser flow minted; a pasted API
+	// token is only forgotten on this computer
+	logout := "kool cloud logout forgets it on this computer"
+	if credential.Revocable() {
+		logout = "kool cloud logout revokes it"
+	}
 	if credential.ExpiresAt != nil {
-		sh.Println(fmt.Sprintf("The login lasts until %s; kool cloud logout revokes it.", credential.ExpiresAt.Local().Format("2006-01-02")))
+		sh.Println(fmt.Sprintf("The login lasts until %s; %s.", credential.ExpiresAt.Local().Format("2006-01-02"), logout))
 	} else {
-		sh.Println("The login does not expire; kool cloud logout forgets it.")
+		sh.Println(fmt.Sprintf("The login does not expire; %s.", logout))
 	}
 	if cloud.env.Get("KOOL_API_TOKEN") != "" {
 		sh.Println("It is used instead of KOOL_API_TOKEN; pass --token to use another token for one command.")

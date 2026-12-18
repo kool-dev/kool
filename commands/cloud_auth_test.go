@@ -34,6 +34,9 @@ type fakeCloudAPI struct {
 	dbListAuth  []string
 	dbListTeam  []string
 	startedWith string
+
+	// whoamiExpiresAt is the token expiry whoami answers, as JSON
+	whoamiExpiresAt string
 }
 
 func (f *fakeCloudAPI) handler(t *testing.T) http.Handler {
@@ -73,7 +76,7 @@ func (f *fakeCloudAPI) handler(t *testing.T) http.Handler {
 				_, _ = io.WriteString(w, `{"message":"Unauthenticated."}`)
 				return
 			}
-			_, _ = io.WriteString(w, `{"user":{"id":1,"name":"Dev","email":"dev@example.com"},"token":{"id":7,"name":"kool CLI login on test-box","kind":"user","scope":"All your teams","permissions":["*"],"expires_at":null},"teams":[{"id":3,"name":"Acme","role":"owner","projects":[{"id":12,"name":"api"}]},{"id":4,"name":"Client","role":"member","projects":[]}]}`)
+			_, _ = io.WriteString(w, `{"user":{"id":1,"name":"Dev","email":"dev@example.com"},"token":{"id":7,"name":"kool CLI login on test-box","kind":"user","scope":"All your teams","permissions":["*"],"expires_at":`+f.whoamiExpiresAt+`},"teams":[{"id":3,"name":"Acme","role":"owner","projects":[{"id":12,"name":"api"}]},{"id":4,"name":"Client","role":"member","projects":[]}]}`)
 
 		case r.Method == "GET" && r.URL.Path == "/api/db/list":
 			f.dbListAuth = append(f.dbListAuth, bearer)
@@ -134,7 +137,7 @@ func testAuthEnv(t *testing.T, home string) environment.EnvStorage {
 }
 
 func withFakeCloudAPI(t *testing.T) *fakeCloudAPI {
-	fake := &fakeCloudAPI{}
+	fake := &fakeCloudAPI{whoamiExpiresAt: "null"}
 	server := httptest.NewServer(fake.handler(t))
 
 	oldURL, oldWait, oldBrowser, oldHost := api.BaseURL(), authWait, authOpenBrowser, authHostname
@@ -294,10 +297,16 @@ func TestCloudLoginWithTokenReadsStdin(t *testing.T) {
 	authStdinIsTTY = func() bool { return false }
 	t.Cleanup(func() { authStdin, authStdinIsTTY = oldStdin, oldTTY })
 
+	// an API token that expires: logout still only forgets it
+	fake.whoamiExpiresAt = `"` + time.Now().Add(30*24*time.Hour).UTC().Format(time.RFC3339) + `"`
+
 	root, stdout, stderr, _ := newTestAuthRoot(t, env)
 	root.SetArgs([]string{"cloud", "login", "--with-token"})
 	if err := root.Execute(); err != nil {
 		t.Fatalf("login --with-token failed: %v", err)
+	}
+	if out := stdout.String(); strings.Contains(out, "revokes") || !strings.Contains(out, "forgets it on this computer") {
+		t.Errorf("expected a pasted token to be described as forgotten on logout, never revoked; got %q", out)
 	}
 
 	stored, _ := auth.Load(home, api.BaseURL())
@@ -474,5 +483,45 @@ func TestTransientPollErrors(t *testing.T) {
 		if got := transientPollError(err); got != want {
 			t.Errorf("transientPollError(%v) = %v; want %v", err, got, want)
 		}
+	}
+}
+
+// a poll that never answers ends the login when the code expires, instead
+// of keeping it waiting
+func TestCloudLoginStopsWaitingWhenTheCodeExpires(t *testing.T) {
+	withFakeCloudAPI(t)
+	env := testAuthEnv(t, t.TempDir())
+
+	release := make(chan struct{})
+	hanging := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/auth/device" {
+			_, _ = io.WriteString(w, `{"device_code":"kld_abc","user_code":"WDJB-MJHT","verification_uri":"http://`+r.Host+`/cli/login","expires_in":1,"interval":1}`)
+			return
+		}
+		// the poll never answers
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(hanging.Close)
+	t.Cleanup(func() { close(release) })
+	api.SetBaseURL(hanging.URL + "/api")
+
+	root, _, _, _ := newTestAuthRoot(t, env)
+	root.SetArgs([]string{"cloud", "login", "--no-browser"})
+
+	done := make(chan error, 1)
+	go func() { done <- root.Execute() }()
+
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "expired") {
+			t.Errorf("expected the login to end with the code expired; got %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the login kept waiting on a poll after the code expired")
 	}
 }

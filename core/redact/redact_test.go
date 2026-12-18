@@ -255,3 +255,14 @@ func TestArgsDoesNotChangeInput(t *testing.T) {
 		t.Error("Args must not change the given slice")
 	}
 }
+
+func TestJSONRedactsDeviceCode(t *testing.T) {
+	redacted := JSON([]byte(`{"device_code":"kld_abc","user_code":"WDJB-MJHT","interval":5}`))
+
+	if strings.Contains(redacted, "kld_abc") {
+		t.Errorf("expected the device code to be redacted; got %s", redacted)
+	}
+	if !strings.Contains(redacted, "WDJB-MJHT") {
+		t.Errorf("expected the user code, shown on screen anyway, to be kept; got %s", redacted)
+	}
+}
