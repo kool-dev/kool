@@ -26,6 +26,17 @@ type DockerComposeService struct {
 }
 
 func ParseConsolidatedDockerComposeConfig(workingDir string) (dockerComposeConfig *DockerComposeConfig, err error) {
+	return parseConsolidated(workingDir, true)
+}
+
+// ParseConsolidatedDockerComposeConfigAsWritten is the docker-compose
+// configuration with its ${VARIABLES} left as they are written, rather than
+// filled in from this shell
+func ParseConsolidatedDockerComposeConfigAsWritten(workingDir string) (dockerComposeConfig *DockerComposeConfig, err error) {
+	return parseConsolidated(workingDir, false)
+}
+
+func parseConsolidated(workingDir string, substitute bool) (dockerComposeConfig *DockerComposeConfig, err error) {
 	var (
 		composerFiles []string
 		content       []byte
@@ -61,8 +72,10 @@ func ParseConsolidatedDockerComposeConfig(workingDir string) (dockerComposeConfi
 	}
 
 	contentString := string(content)
-	if contentString, err = template.Substitute(contentString, os.LookupEnv); err != nil {
-		return
+	if substitute {
+		if contentString, err = template.Substitute(contentString, os.LookupEnv); err != nil {
+			return
+		}
 	}
 
 	err = yaml.Unmarshal([]byte(contentString), dockerComposeConfig)

@@ -442,7 +442,7 @@ func parseDeployEnvs(i interface{}, env interface{}) string {
 	// workaround to allow for escaping $ with a double $$
 	_ = os.Setenv("$", "$")
 
-	var value = os.ExpandEnv(fmt.Sprintf("%s", i))
+	var value = os.ExpandEnv(fmt.Sprint(i))
 
 	if strings.Contains(value, "{{") && strings.Contains(value, "}}") {
 		// we have something to replace!

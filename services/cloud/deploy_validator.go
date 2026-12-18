@@ -1,9 +1,12 @@
 package cloud
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/agnivade/levenshtein"
@@ -30,6 +33,15 @@ type DeployConfig struct {
 	}
 
 	Cloud *CloudConfig
+
+	// ComposeFiles are the docker-compose files kool cloud deploy sends with
+	// kool.cloud.yml (COMPOSE_FILE), relative to Meta.WorkingDir or
+	// absolute; none means docker-compose.yml
+	ComposeFiles []string
+
+	// UsesBuild is set when the deploy runs the images of a build made
+	// before (--use-build): nothing is built for it
+	UsesBuild bool
 
 	// Warnings found reading the file locally, before any network call; the
 	// file still deploys, Kool.dev Cloud validates it fully
@@ -91,6 +103,11 @@ type DeployConfigService struct {
 	Public      interface{} `yaml:"public,omitempty"`
 	Environment interface{} `yaml:"environment"`
 	Env         interface{} `yaml:"env"`
+
+	// Deploy false leaves the service out of the deploy
+	Deploy interface{} `yaml:"deploy,omitempty"`
+	// Cloud makes the service a managed database, which runs no image
+	Cloud interface{} `yaml:"cloud,omitempty"`
 }
 
 // ImageFromService is the service whose image this one runs, as named by
@@ -270,7 +287,7 @@ func closestKey(given string, known []string) (closest string) {
 func ValidateConfig(deployConfig *DeployConfig) (err error) {
 	for service, config := range deployConfig.Cloud.Services {
 		// validates build file exists if defined
-		if config.Build != nil {
+		if config != nil && config.Build != nil {
 			// we got something to build! check if it's a string
 			if buildStr, buildIsString := (*config.Build).(string); buildIsString {
 				// check if file exists
@@ -288,7 +305,7 @@ func ValidateConfig(deployConfig *DeployConfig) (err error) {
 		}
 
 		// validates only one service can be public, and it must define a port to be exposed
-		if config.Public != nil {
+		if config != nil && config.Public != nil {
 			// being public, it must define the `expose` entry as well
 			if config.Expose == nil {
 				err = fmt.Errorf("service (%s) is public, but it does not define the `expose` entry", service)
@@ -297,5 +314,219 @@ func ValidateConfig(deployConfig *DeployConfig) (err error) {
 		}
 	}
 
-	return
+	return checkServiceImages(deployConfig)
+}
+
+// composeBaseFiles are the files Kool.dev Cloud merges kool.cloud.yml over:
+// the first of them that the deploy sends
+var composeBaseFiles = []string{"docker-compose.yml", "kool.services.yml"}
+
+// readComposeServices are the services of the file kool.cloud.yml is merged
+// over, as Kool.dev Cloud reads it from what the deploy sends; ok is false
+// when that file is there but can't be read, and nothing can be told about
+// what it defines
+func readComposeServices(workingDir string, sent []string) (services map[string]map[string]interface{}, ok bool) {
+	services = map[string]map[string]interface{}{}
+
+	if len(sent) == 0 {
+		sent = []string{"docker-compose.yml"}
+	}
+	isSent := map[string]bool{}
+	for _, file := range sent {
+		if filepath.IsAbs(file) {
+			rel, err := filepath.Rel(workingDir, file)
+			if err != nil {
+				continue
+			}
+			file = rel
+		}
+		isSent[filepath.ToSlash(filepath.Clean(file))] = true
+	}
+
+	for _, name := range composeBaseFiles {
+		if !isSent[name] {
+			continue
+		}
+
+		content, err := os.ReadFile(filepath.Join(workingDir, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, false
+		}
+
+		var doc struct {
+			Services map[string]map[string]interface{} `yaml:"services"`
+		}
+		if err = yaml3.Unmarshal(content, &doc); err != nil {
+			return nil, false
+		}
+
+		for service, config := range doc.Services {
+			if config == nil {
+				config = map[string]interface{}{}
+			}
+			services[service] = config
+		}
+		return services, true
+	}
+
+	return services, true
+}
+
+// isSet tells whether a build or image value says anything
+func isSet(value interface{}) bool {
+	switch v := value.(type) {
+	case nil:
+		return false
+	case string:
+		return strings.TrimSpace(v) != ""
+	case map[string]interface{}:
+		return len(v) > 0
+	case map[interface{}]interface{}:
+		return len(v) > 0
+	}
+	return true
+}
+
+// isCloudDatabase tells whether a service's cloud key makes it a managed
+// database, which runs no image of its own
+func isCloudDatabase(cloud interface{}) bool {
+	switch c := cloud.(type) {
+	case bool:
+		return c
+	case map[string]interface{}:
+		return isSet(c["type"])
+	case map[interface{}]interface{}:
+		return isSet(c["type"])
+	}
+	return false
+}
+
+// composeBuildHint is the build key to copy into kool.cloud.yml for a
+// docker-compose build, in the form kool.cloud.yml takes
+func composeBuildHint(build interface{}) string {
+	converted, _, _, err := ComposeBuild(build)
+	if err != nil {
+		return "build: ."
+	}
+	if folder, isString := converted.(string); isString {
+		return "build: " + folder
+	}
+
+	out, err := yaml3.Marshal(map[string]interface{}{"build": converted})
+	if err != nil {
+		return "build: ."
+	}
+
+	var node yaml3.Node
+	if yaml3.Unmarshal(out, &node) == nil && len(node.Content) > 0 {
+		setFlowStyle(&node)
+		if flow, flowErr := yaml3.Marshal(node.Content[0]); flowErr == nil {
+			return strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(string(flow)), "{"), "}")
+		}
+	}
+	return "build: ."
+}
+
+func setFlowStyle(node *yaml3.Node) {
+	node.Style |= yaml3.FlowStyle
+	for _, child := range node.Content {
+		setFlowStyle(child)
+	}
+}
+
+// checkServiceImages refuses, before anything is built or sent, a deployed
+// service with nothing to run. Kool.dev Cloud reads kool.cloud.yml merged
+// over docker-compose.yml, while kool cloud deploy builds only the services
+// whose build is in kool.cloud.yml: a build only docker-compose.yml has
+// passes Kool.dev Cloud's own check, nothing is built for it, and the deploy
+// fails minutes later pulling an image nobody pushed.
+func checkServiceImages(deployConfig *DeployConfig) error {
+	compose, readable := readComposeServices(deployConfig.Meta.WorkingDir, deployConfig.ComposeFiles)
+	if !readable {
+		// Kool.dev Cloud reports the broken file itself
+		return nil
+	}
+
+	file := deployConfig.Meta.Filename
+	if file == "" {
+		file = "kool.cloud.yml"
+	}
+
+	names := map[string]bool{}
+	for name := range deployConfig.Cloud.Services {
+		names[name] = true
+	}
+	for name := range compose {
+		names[name] = true
+	}
+
+	var problems []string
+	for _, name := range sortedKeys(names) {
+		own := deployConfig.Cloud.Services[name]
+		base := compose[name]
+
+		deploy, cloud, imageFrom := base["deploy"], base["cloud"], base["imageFrom"]
+		if own != nil {
+			if own.ImageFrom != nil {
+				imageFrom = own.ImageFrom
+			}
+			if own.Deploy != nil {
+				deploy = own.Deploy
+			}
+			if own.Cloud != nil {
+				cloud = own.Cloud
+			}
+		}
+		if deploy == false || isCloudDatabase(cloud) {
+			continue
+		}
+
+		if imageFrom != nil {
+			// Kool.dev Cloud checks the service it names
+			continue
+		}
+
+		var ownBuild, ownImage bool
+		if own != nil {
+			ownBuild = own.Build != nil && isSet(*own.Build)
+			ownImage = own.Image != nil && isSet(*own.Image)
+		}
+
+		switch {
+		case ownBuild:
+			// kool cloud deploy builds it
+		case deployConfig.UsesBuild && isSet(base["build"]):
+			// the build's images are deployed: Kool.dev Cloud checks the
+			// build holds one for it
+		case isSet(base["build"]):
+			// merged, docker-compose.yml's build takes precedence over any
+			// image, and Kool.dev Cloud waits for an image built for it
+			reason := fmt.Sprintf("%s has no `build` for it", file)
+			if ownImage {
+				reason = fmt.Sprintf("%s only sets `image`, and Kool.dev Cloud merges %s over docker-compose.yml, where a build takes precedence over an image", file, file)
+			}
+			problems = append(problems, fmt.Sprintf("service '%s' builds its image in docker-compose.yml, but %s, and kool cloud deploy builds only what %s says: nothing would be built, and the deploy would fail pulling an image that was never pushed. Add `%s` to services.%s in %s (or `deploy: false` to leave it out)", name, reason, file, composeBuildHint(base["build"]), name, file))
+		case ownImage, isSet(base["image"]):
+			// Kool.dev Cloud runs that image
+		default:
+			problems = append(problems, fmt.Sprintf("service '%s' has no `build` or `image`, so there is nothing to run. Add `build: .` to services.%s in %s to build the project's Dockerfile, or `image: <name>:<tag>` to run a published image (or `deploy: false` to leave it out)", name, name, file))
+		}
+	}
+
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "\n"))
+	}
+	return nil
+}
+
+func sortedKeys(set map[string]bool) []string {
+	keys := make([]string, 0, len(set))
+	for key := range set {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }

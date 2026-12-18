@@ -13,6 +13,7 @@ import (
 	"kool-dev/kool/services/compose"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -255,6 +256,15 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 		return
 	}
 
+	// the build args and image setup copies into kool.cloud.yml are taken
+	// as docker-compose.yml writes them: a ${VARIABLE} is never replaced by
+	// this shell's value (a token, a local tag) in a file that is committed.
+	// Read that way, a file may not parse: then neither is copied.
+	writtenConfig, writtenErr := compose.ParseConsolidatedDockerComposeConfigAsWritten(s.env.Get("PWD"))
+	if writtenErr != nil {
+		writtenConfig = &compose.DockerComposeConfig{}
+	}
+
 	var serviceNames []string
 
 	for serviceName = range composeConfig.Services {
@@ -299,6 +309,7 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 			answer    string
 
 			composeService = composeConfig.Services[serviceName]
+			writtenService = writtenConfig.Services[serviceName]
 			deployable     = composeService.Build != nil || composeService.Image != nil
 		)
 
@@ -338,22 +349,42 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 
 		// handle image/build config
 		if composeService.Build != nil {
-			// validate the referenced file exists
-			var buildFilePath string
-			if ctx, isString := (*composeService.Build).(string); isString {
-				// if it's a string, that should be the build path
-				buildFilePath = filepath.Join(ctx, "Dockerfile")
-			} else if buildConfig, isMap := (*composeService.Build).(map[string]interface{}); isMap {
-				ctx, exists := buildConfig["context"].(string)
-				if !exists || ctx == "" {
-					ctx = "."
+			// kool cloud deploy builds only what kool.cloud.yml says, so the
+			// service's build goes there as docker-compose.yml has it
+			_, buildFilePath, _, buildErr := cloud.ComposeBuild(*composeService.Build)
+			if buildErr != nil {
+				err = fmt.Errorf("build config error: service '%s': %v", serviceName, buildErr)
+				return
+			}
+			// context and dockerfile are paths, as this shell fills them
+			// in; args are values, copied as written
+			build, _, dropped, _ := cloud.ComposeBuild(*composeService.Build)
+			if config, isMap := build.(map[string]interface{}); isMap {
+				substitutedArgs, hasArgs := config["args"].(map[string]interface{})
+				delete(config, "args")
+				var writtenBuild interface{}
+				if writtenService != nil && writtenService.Build != nil {
+					writtenBuild = *writtenService.Build
 				}
-
-				if customFilename, exists := buildConfig["dockerfile"].(string); exists {
-					buildFilePath = filepath.Join(ctx, customFilename)
-				} else {
-					buildFilePath = filepath.Join(ctx, "Dockerfile")
+				args, left := writtenBuildArgs(writtenBuild)
+				if writtenBuild == nil && hasArgs {
+					// docker-compose.yml could not be read as written: its
+					// args may hold values of this shell
+					for key := range substitutedArgs {
+						left = append(left, key)
+					}
+					slices.Sort(left)
 				}
+				if len(args) > 0 {
+					config["args"] = args
+				}
+				if len(left) > 0 {
+					postInstructions = append(postInstructions, fmt.Sprintf("⇒ Service '%s' builds with args %s set from variables in a way kool.cloud.yml does not read (only $VAR and ${VAR}): they are left out, so the Dockerfile's defaults apply. Set them under build.args in %s if the image needs them.", serviceName, strings.Join(left, ", "), setup.KoolDeployFile))
+				}
+			}
+			deployConfig.Services[serviceName].Build = &build
+			if len(dropped) > 0 {
+				postInstructions = append(postInstructions, fmt.Sprintf("⇒ Service '%s' builds with %s in docker-compose.yml, which kool.cloud.yml does not take (only context, dockerfile and args): check the image builds right without them.", serviceName, strings.Join(dropped, ", ")))
 			}
 
 			// now just make sure we can see/have this file
@@ -369,6 +400,23 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 			s.Shell().Info(fmt.Sprintf("Service container '%s' builds its image from '%s'", serviceName, buildFilePath))
 		} else {
 			s.Shell().Info(fmt.Sprintf("Service container '%s' uses image '%v'", serviceName, *composeService.Image))
+
+			// the image it runs, unless a Dockerfile is written for it below
+			image := strings.TrimSpace(fmt.Sprint(*composeService.Image))
+			if writtenService != nil && writtenService.Image != nil {
+				image = strings.TrimSpace(fmt.Sprint(*writtenService.Image))
+			}
+			switch {
+			case writtenService == nil || writtenService.Image == nil:
+				// docker-compose.yml could not be read as written: the
+				// image may hold a value of this shell
+				postInstructions = append(postInstructions, fmt.Sprintf("⇒ Service '%s' runs image '%v': kool.cloud.yml leaves it to docker-compose.yml. Set image: on it in %s to deploy a fixed one.", serviceName, *composeService.Image, setup.KoolDeployFile))
+			case strings.Contains(image, "$"):
+				// Kool.dev Cloud reads it from docker-compose.yml as it is
+				postInstructions = append(postInstructions, fmt.Sprintf("⇒ Service '%s' runs image '%s', named with variables: kool.cloud.yml leaves it to docker-compose.yml. Set image: on it in %s to deploy a fixed one.", serviceName, image, setup.KoolDeployFile))
+			default:
+				deployConfig.Services[serviceName].Image = &image
+			}
 
 			// no build config: an image with bind-mounted folders runs local
 			// files that the image doesn't have
@@ -434,6 +482,8 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 					// only that one
 					var buildDir interface{} = "."
 					deployConfig.Services[serviceName].Build = &buildDir
+					// its image is now the Dockerfile's base, not what it runs
+					deployConfig.Services[serviceName].Image = nil
 
 					dockerfiles = append(dockerfiles, dockerfilePath)
 					dockerfileWritten = serviceName
@@ -600,6 +650,45 @@ func (s *KoolCloudSetup) Execute(args []string) (err error) {
 	s.Shell().Println("")
 	s.Shell().Println("Reference: " + cloud.ConfigReferenceURL)
 	s.Shell().Println("")
+
+	return
+}
+
+// plainVariables matches what kool cloud deploy expands in a build arg
+// (os.ExpandEnv): $$, $VAR and ${VAR}, without docker-compose's defaults
+var plainVariables = regexp.MustCompile(`\$(\$|[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})`)
+
+// writtenBuildArgs are the build args of a docker-compose build, as
+// docker-compose.yml writes them, that kool.cloud.yml can carry: a value
+// with ${VAR:-default} or another form kool cloud deploy does not expand is
+// left out, and named in left. A KEY without a value is left out by
+// cloudBuildFromCompose, which names it.
+func writtenBuildArgs(build interface{}) (args map[string]interface{}, left []string) {
+	if build == nil {
+		return
+	}
+
+	config, _, _, err := cloud.ComposeBuild(build)
+	if err != nil {
+		return
+	}
+	asMap, isMap := config.(map[string]interface{})
+	if !isMap {
+		return
+	}
+	written, _ := asMap["args"].(map[string]interface{})
+
+	for key, value := range written {
+		if text, isString := value.(string); isString && strings.Contains(plainVariables.ReplaceAllString(text, ""), "$") {
+			left = append(left, key)
+			continue
+		}
+		if args == nil {
+			args = map[string]interface{}{}
+		}
+		args[key] = value
+	}
+	slices.Sort(left)
 
 	return
 }

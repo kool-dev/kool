@@ -855,6 +855,14 @@ func (d *KoolDeploy) loadAndValidateConfig() (err error) {
 		return
 	}
 
+	// the docker-compose files the deploy sends, which Kool.dev Cloud
+	// merges kool.cloud.yml over (see createReleaseFile)
+	if cf := d.env.Get("COMPOSE_FILE"); cf != "" {
+		d.cloudConfig.ComposeFiles = strings.Split(cf, ":")
+	}
+
+	d.cloudConfig.UsesBuild = d.flags.UseBuild != ""
+
 	if err = cloud.ValidateConfig(d.cloudConfig); err != nil {
 		return
 	}
