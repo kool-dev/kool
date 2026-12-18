@@ -27,10 +27,13 @@ type KoolDeployLogsFlags struct {
 func NewDeployLogsCommand(deployLogs *KoolDeployLogs) (cmd *cobra.Command) {
 	cmd = &cobra.Command{
 		Use:   "logs [OPTIONS] SERVICE",
-		Short: "See the logs of running service container deployed to Kool.dev Cloud",
-		Long: `After deploying an application to Kool.dev Cloud using 'kool deploy',
+		Short: "Show the logs of a deployed service container",
+		Long: `After deploying an application to Kool.dev Cloud using 'kool cloud deploy',
 you can see the logs from the specified SERVICE container.
 Must use a KOOL_API_TOKEN environment variable for authentication.`,
+		Example: `kool cloud logs app
+kool cloud logs app --follow --tail 100
+kool cloud logs app --container worker`,
 		Args: cobra.ExactArgs(1),
 		RunE: DefaultCommandRunFunction(deployLogs),
 

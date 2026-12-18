@@ -1,6 +1,10 @@
 ## kool share
 
-Live share your local environment on the Internet using an HTTP tunnel
+Share your local environment on the Internet
+
+### Synopsis
+
+Live share your local environment on the Internet using an HTTP tunnel.
 
 ```
 kool share

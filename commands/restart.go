@@ -16,7 +16,8 @@ func NewRestartCommand(stop KoolService, start KoolService) (restartCmd *cobra.C
 
 	restartCmd = &cobra.Command{
 		Use:   "restart",
-		Short: "Restart running service containers (the same as 'kool stop' followed by 'kool start')",
+		Short: "Restart running service containers",
+		Long:  "Restart running service containers: the same as 'kool stop' followed by 'kool start'.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if _, ok := stop.(*KoolStop); ok && flags.Purge {
 				stop.(*KoolStop).Flags.Purge = true

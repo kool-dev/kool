@@ -65,7 +65,7 @@ func NewKoolCloudTunnel() *KoolCloudTunnel {
 func NewCloudTunnelCommand(t *KoolCloudTunnel) (cmd *cobra.Command) {
 	cmd = &cobra.Command{
 		Use:   "tunnel [SERVICE] [--database ID|NAME]",
-		Short: "Open a local port to a service of a Kool.dev Cloud environment or to a database",
+		Short: "Open a local port to a deployed service or a database",
 		Long: `Opens a tunnel from a local port, on 127.0.0.1 only, to a port of SERVICE in
 the environment set by --domain (or KOOL_DEPLOY_DOMAIN), or to the database
 --database ID or NAME, as 'kool cloud db list' and the dashboard show it (no

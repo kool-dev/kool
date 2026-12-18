@@ -7,7 +7,7 @@ import (
 	"kool-dev/kool/core/environment"
 	"kool-dev/kool/core/redact"
 	"kool-dev/kool/core/shell"
-	"kool-dev/kool/core/utils"
+	"kool-dev/kool/core/ui"
 	"kool-dev/kool/services/cloud"
 	"kool-dev/kool/services/cloud/api"
 	"kool-dev/kool/services/cloud/setup"
@@ -49,13 +49,16 @@ type KoolDeploy struct {
 
 	// images are the images the deploy runs, once built
 	images api.DeployImages
+
+	// startedAt is when the deploy started rolling out
+	startedAt time.Time
 }
 
 // NewDeployCommand initializes new kool deploy Cobra command
 func NewDeployCommand(deploy *KoolDeploy) (cmd *cobra.Command) {
 	cmd = &cobra.Command{
 		Use:   "deploy",
-		Short: "Deploy a local application to a Kool.dev Cloud environment",
+		Short: "Deploy this app to a Kool.dev Cloud environment",
 		Long: `Deploy a local application to a Kool.dev Cloud environment.
 
 Images are built on this machine for the CPU architecture of the cluster
@@ -84,6 +87,9 @@ builder since Docker 23):
     COPY package*.json ./
     RUN npm ci --omit=dev
     COPY --from=build /app/dist ./dist`,
+		Example: `kool cloud deploy
+kool cloud deploy --domain app.example.com --www-redirect
+kool cloud deploy --use-build=123 --json`,
 		RunE: DefaultCommandRunFunction(deploy),
 		Args: cobra.NoArgs,
 
@@ -111,6 +117,7 @@ func NewKoolDeploy(cloud *Cloud) *KoolDeploy {
 		env,
 		nil,
 		nil,
+		time.Time{},
 	}
 }
 
@@ -148,37 +155,37 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 	// follows the platform it returns (a multi-platform build is not sent,
 	// see platformField), and a config that would fail later is refused now,
 	// with every error and the line it is on (see api.ErrAPI)
-	s := utils.MakeFastLoading("Creating deploy...", "Deploy created.", d.Shell().OutStream())
 	if d.flags.UseBuild != "" && requestedPlatform != "" {
 		err = fmt.Errorf("--platform cannot be used with --use-build: the build already chose the platform")
 		return
 	}
+
+	step := startStep(d.Shell(), "Creating deploy")
 
 	// before anything is created: a Kool.dev Cloud that knows builds, and a
 	// build it can deploy
 	var useBuild *api.BuildShowResponse
 	if d.flags.UseBuild != "" {
 		if useBuild, err = checkUseBuild(d.flags.UseBuild); err != nil {
-			s.FinalMSG = ""
-			s.Stop()
+			step.Fail("Could not create the deploy")
 			return
 		}
 	}
 
 	deployCreated, err = deployer.CreateDeploy(filename, platformField(requestedPlatform), d.flags.UseBuild)
 	if err != nil {
-		s.FinalMSG = ""
-		s.Stop()
-
 		// a login creating a new environment: pick its project, and retry
-		if picked, pickErr := pickLoginTarget(d.Shell(), err); pickErr != nil {
+		if picked, pickErr := pickLoginTarget(d.Shell(), err, step.Stop); pickErr != nil {
 			return pickErr
 		} else if picked {
+			step = startStep(d.Shell(), "Creating deploy")
 			deployCreated, err = deployer.CreateDeploy(filename, platformField(requestedPlatform), d.flags.UseBuild)
 		}
 	}
 
 	if err != nil {
+		step.Fail("Could not create the deploy")
+
 		// a panel that validates the config lists everything itself
 		if !listsConfigIssues(err) {
 			d.printLocalWarnings()
@@ -187,14 +194,12 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 		err = apiErrorWithFields(err)
 		return
 	}
-	s.Stop()
+	step.Done("Deploy created")
 
 	d.printDeployWarnings(deployCreated)
 
 	if deployCreated.LogsUrl != "" {
-		d.Shell().Info(strings.Repeat("-", 40))
 		d.Shell().Info("Logs available at: ", deployCreated.LogsUrl)
-		d.Shell().Info(strings.Repeat("-", 40))
 	}
 
 	// what the images are built for: --platform, else the cluster's own
@@ -255,11 +260,13 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 	// ends ping
 	stopPing()
 
-	s = utils.MakeFastLoading("Start deploying...", "Deploy started.", d.Shell().OutStream())
+	step = startStep(d.Shell(), "Starting deploy")
 	if _, err = deployer.StartDeploy(deployCreated, images); err != nil {
+		step.Fail("Could not start the deploy")
 		return
 	}
-	s.Stop()
+	step.Done("Deploy started")
+	d.startedAt = time.Now()
 
 	// from here on the deploy rolls out on Kool.dev Cloud whether this process
 	// stays or not, so an interrupt must not end it as if the deploy failed
@@ -279,12 +286,15 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 	polling, stopPolling := context.WithCancel(context.Background())
 	defer stopPolling()
 
-	const waitingMsg = "Waiting deploy to finish..."
-	s = utils.MakeSlowLoading(waitingMsg, "Deploy finished.", d.Shell().OutStream())
-
 	// the spinner line tells how the deploy goes, in a terminal; without
 	// one, lines on every change and a heartbeat do
-	watch := newDeployWatch(d.Shell(), time.Now, newSpinnerLine(s, waitingMsg, d.Shell().OutStream()))
+	var live liveLine
+	spinner := newSpinnerLine(d.Shell(), "Deploying")
+	if spinner != nil {
+		live = spinner
+	}
+
+	watch := newDeployWatch(d.Shell(), time.Now, live)
 	watch.onDeadline = waitTimer.follow
 
 	var finishes = make(chan deployWaitResult, 1)
@@ -301,14 +311,12 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 		finishes <- result
 	}(deployCreated, finishes)
 
-	err = d.waitDeploy(deployCreated, finishes, waitTimer.C(), interrupted, func(succeeded bool) {
+	err = d.waitDeploy(deployCreated, finishes, waitTimer.C(), interrupted, func(bool) {
 		stopPolling()
 
-		if !succeeded {
-			// only a successful deploy ends with "Deploy finished."
-			s.FinalMSG = ""
+		if spinner != nil {
+			spinner.Stop()
 		}
-		s.Stop()
 	})
 
 	return
@@ -403,10 +411,7 @@ func (d *KoolDeploy) waitDeploy(deployCreated *api.DeployCreateResponse, finishe
 			return
 		}
 
-		d.Shell().Success("Deploy finished: ", deployCreated.Deploy.Environment.Name)
-		d.Shell().Success("")
-		d.Shell().Success("Access your environment at: ", deployCreated.Deploy.Url)
-		d.Shell().Success("")
+		d.printDeploySummary(deployCreated)
 
 		if d.Shell().IsJSONOutput() {
 			err = printJSONResult(d.Shell(), deployResultJSON{
@@ -430,6 +435,26 @@ func (d *KoolDeploy) waitDeploy(deployCreated *api.DeployCreateResponse, finishe
 	}
 
 	return
+}
+
+// printDeploySummary tells a deploy is live, in one block: how long it
+// took, where the environment is and where its logs are. "Deploy finished"
+// is kept word for word: agents' instructions look for it.
+func (d *KoolDeploy) printDeploySummary(deployCreated *api.DeployCreateResponse) {
+	headline := ui.DefaultSymbols().Success + " Deploy finished: " + deployCreated.Deploy.Environment.Name
+	if !d.startedAt.IsZero() {
+		headline += " (" + ui.Clock(time.Since(d.startedAt)) + ")"
+	}
+
+	d.Shell().Success(headline)
+
+	if url := strings.TrimSpace(deployCreated.Deploy.Url); url != "" {
+		progress(d.Shell(), "  Access your environment at:", url)
+	}
+
+	if logs := strings.TrimSpace(deployCreated.LogsUrl); logs != "" {
+		progress(d.Shell(), "  Deploy logs:", logs)
+	}
 }
 
 // deployResultJSON is what a successful deploy prints on stdout with
@@ -840,6 +865,14 @@ func (d *KoolDeploy) loadAndValidateConfig() (err error) {
 	if d.cloudConfig, err = cloud.ParseCloudConfig(d.env.Get("PWD"), setup.KoolDeployFile); err != nil {
 		return
 	}
+
+	// the docker-compose files the deploy sends, which Kool.dev Cloud
+	// merges kool.cloud.yml over (see createReleaseFile)
+	if cf := d.env.Get("COMPOSE_FILE"); cf != "" {
+		d.cloudConfig.ComposeFiles = strings.Split(cf, ":")
+	}
+
+	d.cloudConfig.UsesBuild = d.flags.UseBuild != ""
 
 	if err = cloud.ValidateConfig(d.cloudConfig); err != nil {
 		return

@@ -1,6 +1,6 @@
 ## kool exec
 
-Execute a command inside a running service container
+Run a command in a running service container
 
 ### Synopsis
 

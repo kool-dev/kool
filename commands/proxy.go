@@ -50,5 +50,6 @@ func AddKoolProxy(root *cobra.Command) {
 			return nil
 		},
 	})
+	asCommandGroup(proxyCommand)
 	root.AddCommand(proxyCommand)
 }

@@ -8,6 +8,7 @@ import (
 	"kool-dev/kool/core/environment"
 	"kool-dev/kool/core/parser"
 	"kool-dev/kool/core/shell"
+	"kool-dev/kool/core/ui"
 	"path"
 	"strings"
 
@@ -128,7 +129,7 @@ func (r *KoolRun) Execute(originalArgs []string) (err error) {
 func NewRunCommand(run *KoolRun) (runCmd *cobra.Command) {
 	runCmd = &cobra.Command{
 		Use:   "run SCRIPT [--] [ARG...]",
-		Short: "Execute a script defined in kool.yml",
+		Short: "Run a script defined in kool.yml",
 		Long: `Execute the specified SCRIPT, as defined in the kool.yml file.
 A single-line SCRIPT can be run with optional arguments.`,
 		Args: cobra.ArbitraryArgs,
@@ -157,6 +158,18 @@ A single-line SCRIPT can be run with optional arguments.`,
 func SetRunUsageFunc(run *KoolRun, runCmd *cobra.Command) {
 	originalUsageText := runCmd.UsageString()
 	runCmd.SetUsageFunc(getRunUsageFunc(run, originalUsageText))
+
+	// kool run --help lists the scripts it can run; printed by the run
+	// shell, as the usage with the scripts always was
+	runCmd.SetHelpFunc(func(cmd *cobra.Command, _ []string) {
+		scripts, _ := availableScripts(run)
+
+		var help strings.Builder
+		out := run.Shell().OutStream()
+		renderHelp(cmd, &help, ui.StyleFor(out), helpWidth(out), helpSection{title: "Available scripts", lines: scripts})
+
+		run.Shell().Println(strings.TrimRight(help.String(), "\n"))
+	})
 }
 
 func (r *KoolRun) emitJSONError(errorMsg string, suggestions []string) {
@@ -239,21 +252,10 @@ func (r *KoolRun) parseScript(script string) (err error) {
 
 func getRunUsageFunc(run *KoolRun, originalUsageText string) func(*cobra.Command) error {
 	return func(cmd *cobra.Command) (err error) {
-		var (
-			sb       strings.Builder
-			scripts  []string
-			parseErr error
-		)
+		var sb strings.Builder
 
-		// look for kool.yml on current working directory
-		_ = run.parser.AddLookupPath(run.env.Get("PWD"))
-		// look for kool.yml on kool folder within user home directory
-		_ = run.parser.AddLookupPath(path.Join(run.env.Get("HOME"), "kool"))
-
-		if scripts, parseErr = run.parser.ParseAvailableScripts(""); parseErr != nil {
-			if run.env.IsTrue("KOOL_VERBOSE") {
-				run.Shell().Println("$ got an error trying to add available scripts to command usage template; error:", parseErr.Error())
-			}
+		scripts, ok := availableScripts(run)
+		if !ok {
 			return
 		}
 
@@ -270,6 +272,26 @@ func getRunUsageFunc(run *KoolRun, originalUsageText string) func(*cobra.Command
 		run.Shell().Println(sb.String())
 		return
 	}
+}
+
+// availableScripts lists the scripts of the kool.yml files in reach: the
+// project's and the one in ~/kool; false when they cannot be read
+func availableScripts(run *KoolRun) (scripts []string, ok bool) {
+	var parseErr error
+
+	// look for kool.yml on current working directory
+	_ = run.parser.AddLookupPath(run.env.Get("PWD"))
+	// look for kool.yml on kool folder within user home directory
+	_ = run.parser.AddLookupPath(path.Join(run.env.Get("HOME"), "kool"))
+
+	if scripts, parseErr = run.parser.ParseAvailableScripts(""); parseErr != nil {
+		if run.env.IsTrue("KOOL_VERBOSE") {
+			run.Shell().Println("$ got an error trying to add available scripts to command usage template; error:", parseErr.Error())
+		}
+		return nil, false
+	}
+
+	return scripts, true
 }
 
 func compListScripts(toComplete string, run *KoolRun) (scripts []string) {

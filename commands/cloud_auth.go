@@ -184,7 +184,7 @@ func NewCloudLoginCommand(cloud *Cloud) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "login",
-		Short: "Log in to Kool.dev Cloud as yourself, in every team you belong to",
+		Short: "Log in as yourself, across all your teams",
 		Long: `Logs the kool CLI in to Kool.dev Cloud as you. The login acts as your user,
 in every team you belong to, with what you may do there: deploy, run commands,
 read logs and database credentials. It is stored in ~/.kool/credentials.json
@@ -477,7 +477,7 @@ func loginUnsupported(err error) error {
 func NewCloudLogoutCommand(cloud *Cloud) *cobra.Command {
 	return &cobra.Command{
 		Use:   "logout",
-		Short: "Revoke your kool cloud login and forget it on this computer",
+		Short: "Revoke your login on this computer",
 		Long: `Revokes the token of your kool cloud login on Kool.dev Cloud, and deletes it
 from ~/.kool/credentials.json. KOOL_API_TOKEN and --token are not affected.`,
 		Args: cobra.NoArgs,
@@ -562,7 +562,7 @@ func cloudLogout(cloud *Cloud) (err error) {
 func NewCloudWhoamiCommand(cloud *Cloud) *cobra.Command {
 	return &cobra.Command{
 		Use:   "whoami",
-		Short: "Show who kool cloud commands act as, with which token, and where",
+		Short: "Show who kool cloud acts as, and how",
 		Long: `Shows who kool cloud commands act as: your name and email, where the token
 comes from (--token, your kool cloud login, or KOOL_API_TOKEN), its kind and
 scope (a login reaches every team you belong to; an API token one team, project
@@ -659,7 +659,7 @@ func cloudWhoami(cloud *Cloud) (err error) {
 // pickLoginTarget lets a person pick the project (or team) Kool.dev Cloud
 // asked a login for, and sends it from then on. False when there is nothing
 // to pick or nobody to ask (not a terminal, --json): the error stands.
-func pickLoginTarget(sh shell.Shell, err error) (picked bool, perr error) {
+func pickLoginTarget(sh shell.Shell, err error, beforeAsk func()) (picked bool, perr error) {
 	var apiErr *api.ErrAPI
 	if !errors.As(err, &apiErr) || sh.IsJSONOutput() || !sh.IsTerminal() {
 		return false, nil
@@ -690,6 +690,11 @@ func pickLoginTarget(sh shell.Shell, err error) (picked bool, perr error) {
 		if c.Team != "" {
 			options[i] += fmt.Sprintf(" (team %s)", printable(c.Team))
 		}
+	}
+
+	// whatever is drawing on the terminal stops before the question
+	if beforeAsk != nil {
+		beforeAsk()
 	}
 
 	answer, perr := authPromptSelect().Ask(question, options)

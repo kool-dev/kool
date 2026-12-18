@@ -18,7 +18,6 @@
   … 6:24 still rolling out (stuck 3m34s: node overloaded)
   ✓ 7:05 the cluster is answering again (stuck for 4m15s)
   > deploy: success
-Deploy finished: app
-
-Access your environment at: https://app.example.com
-
+✓ Deploy finished: app
+  Access your environment at: https://app.example.com
+  Deploy logs: https://kool.dev/deploys/44417

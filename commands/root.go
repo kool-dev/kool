@@ -25,24 +25,27 @@ type AddCommandsFN func(*cobra.Command)
 var hasWarnedDevelopmentVersion = false
 
 var AddCommands AddCommandsFN = func(root *cobra.Command) {
-	AddKoolAgents(root)
-	AddKoolCompletion(root)
+	// added in the order kool --help lists them in their groups
 	AddKoolCreate(root)
-	AddKoolCloud(root)
-	AddKoolDocker(root)
-	AddKoolExec(root)
-	AddKoolInfo(root)
-	AddKoolLogs(root)
 	AddKoolPreset(root)
-	AddKoolProxy(root)
-	AddKoolRestart(root)
-	AddKoolRun(root)
-	AddKoolSelfUpdate(root)
-	AddKoolShare(root)
-	AddKoolStart(root)
-	AddKoolStatus(root)
-	AddKoolStop(root)
 	AddKoolRecipe(root)
+	AddKoolAgents(root)
+	AddKoolStart(root)
+	AddKoolStop(root)
+	AddKoolRestart(root)
+	AddKoolStatus(root)
+	AddKoolLogs(root)
+	AddKoolExec(root)
+	AddKoolRun(root)
+	AddKoolDocker(root)
+	AddKoolShare(root)
+	AddKoolProxy(root)
+	AddKoolCloud(root)
+	AddKoolInfo(root)
+	AddKoolSelfUpdate(root)
+	AddKoolCompletion(root)
+
+	groupRootCommands(root)
 }
 
 // DEV_VERSION holds the static version shown for development time builds
@@ -55,6 +58,10 @@ var rootCmd = newRootCmd(environment.NewEnvStorage(), true)
 var originalWorkingDir = ""
 
 func init() {
+	// commands are listed in the order they are added: each group of kool
+	// --help in workflow order (setup, build, deploy), not alphabetically
+	cobra.EnableCommandSorting = false
+
 	AddCommands(rootCmd)
 
 	// pass in the version
@@ -74,10 +81,8 @@ func newRootCmd(env environment.EnvStorage, initializeEnvironment bool) (cmd *co
 		SilenceErrors: true,
 		Short:         "Cloud native environments made easy",
 		Long: `From development to production, a robust and easy-to-use developer tool
-that makes Docker container adoption quick and easy for building and deploying cloud native
-applications.
-
-Complete documentation is available at https://kool.dev/docs`,
+that makes Docker container adoption quick and easy for building and deploying
+cloud native applications.`,
 		Version:               version,
 		DisableAutoGenTag:     true,
 		DisableFlagsInUseLine: true,
@@ -169,10 +174,13 @@ Complete documentation is available at https://kool.dev/docs`,
 				return
 			}
 
-			err = fmt.Errorf("command %s not found", args[0])
+			err = fmt.Errorf("command %s not found%s", args[0], suggestionsText(cmd, args[0]))
 			return
 		},
 	}
+
+	addRootGroups(cmd)
+	setupHelp(cmd)
 
 	cmd.PersistentFlags().Bool("verbose", false, "Increases output verbosity")
 	cmd.PersistentFlags().String("output", "", "Output format: json (machine-readable). For 'kool run', place before the script name.")

@@ -1,6 +1,6 @@
 ## kool run
 
-Execute a script defined in kool.yml
+Run a script defined in kool.yml
 
 ### Synopsis
 

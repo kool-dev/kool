@@ -8,7 +8,6 @@
   … 3:00 still rolling out (app 0/1 ready)
   > 3:12 finalizing
   > deploy: success
-Deploy finished: app
-
-Access your environment at: https://app.example.com
-
+✓ Deploy finished: app
+  Access your environment at: https://app.example.com
+  Deploy logs: https://kool.dev/deploys/44417

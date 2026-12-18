@@ -26,7 +26,7 @@ type DatabasesAPI interface {
 func NewCloudDBCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "db COMMAND",
-		Short: "List the databases of your team on Kool.dev Cloud, and read their credentials",
+		Short: "List databases and read their credentials",
 		Long: `Commands for the databases of your team on Kool.dev Cloud: the managed
 databases Kool.dev Cloud runs in a cluster, and the shared databases of your
 environments' services.
@@ -36,15 +36,13 @@ dashboard show them. The API token (KOOL_API_TOKEN) needs the 'database'
 permission. A token scoped to one environment reaches only the managed
 databases linked to that environment, and that environment's shared ones.`,
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return cmd.Help()
-		},
 
 		DisableFlagsInUseLine: true,
 	}
 
 	cmd.AddCommand(NewCloudDBListCommand(NewKoolCloudDBList()))
 	cmd.AddCommand(NewCloudDBSecretCommand(NewKoolCloudDBSecret()))
+	asCommandGroup(cmd)
 
 	return cmd
 }
@@ -199,7 +197,7 @@ var secretFields = []string{"host", "port", "database", "username", "password", 
 func NewCloudDBSecretCommand(s *KoolCloudDBSecret) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "secret ID|NAME",
-		Short: "Print the credentials of a database: host, port, database, username, password and URL",
+		Short: "Print the credentials of a database",
 		Long: `Prints the credentials an application uses to connect to the database ID or
 NAME (as 'kool cloud db list' shows it): host, port, database, username,
 password and a connection URL. The host is the address inside the cluster;

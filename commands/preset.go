@@ -107,7 +107,7 @@ func (p *KoolPreset) Execute(args []string) (err error) {
 func NewPresetCommand(preset *KoolPreset) (presetCmd *cobra.Command) {
 	presetCmd = &cobra.Command{
 		Use:   "preset [PRESET]",
-		Short: "Install configuration files customized for Kool in the current directory",
+		Short: "Add the Kool config files of a preset to this folder",
 		Long: `Initialize a project using the specified [PRESET] by installing configuration
 files customized for Kool in the current working directory. If no [PRESET] is provided,
 an interactive wizard will present the available options.
