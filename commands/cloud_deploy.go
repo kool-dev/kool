@@ -172,7 +172,18 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 		}
 	}
 
-	if deployCreated, err = deployer.CreateDeploy(filename, platformField(requestedPlatform), d.flags.UseBuild); err != nil {
+	deployCreated, err = deployer.CreateDeploy(filename, platformField(requestedPlatform), d.flags.UseBuild)
+	if err != nil {
+		// a login creating a new environment: pick its project, and retry
+		if picked, pickErr := pickLoginTarget(d.Shell(), err, step.Stop); pickErr != nil {
+			return pickErr
+		} else if picked {
+			step = startStep(d.Shell(), "Creating deploy")
+			deployCreated, err = deployer.CreateDeploy(filename, platformField(requestedPlatform), d.flags.UseBuild)
+		}
+	}
+
+	if err != nil {
 		step.Fail("Could not create the deploy")
 
 		// a panel that validates the config lists everything itself

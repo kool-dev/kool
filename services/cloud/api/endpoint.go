@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"kool-dev/kool/core/environment"
@@ -20,7 +21,23 @@ type HTTPRequester interface {
 	Do(*http.Request) (*http.Response, error)
 }
 
-var httpRequester HTTPRequester = http.DefaultClient
+var httpRequester HTTPRequester = &http.Client{CheckRedirect: keepCredentialsHome}
+
+// keepCredentialsHome follows a redirect only to the same scheme and host:
+// Go would otherwise send the Authorization header on to a subdomain, or
+// from https down to http
+func keepCredentialsHome(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+
+	first := via[0].URL
+	if req.URL.Scheme != first.Scheme || !strings.EqualFold(req.URL.Host, first.Host) {
+		return http.ErrUseLastResponse
+	}
+
+	return nil
+}
 
 // verboseOutput is where --verbose prints the API calls and responses,
 // always with credentials redacted
@@ -56,6 +73,11 @@ type DefaultEndpoint struct {
 
 	postBodyBuff bytes.Buffer
 	postBodyFmtr *multipart.Writer
+
+	// token, when set, authenticates this call instead of the command's
+	// token; anonymous sends no token at all (the login device flow)
+	token     string
+	anonymous bool
 
 	fake     bool
 	mockErr  error
@@ -126,6 +148,16 @@ func (e *DefaultEndpoint) SetRawBody(rawBody io.Reader) {
 // SetContentType sets the body content type
 func (e *DefaultEndpoint) SetContentType(contentType string) {
 	e.contentType = contentType
+}
+
+// SetToken makes this call authenticate with token, not the command's
+func (e *DefaultEndpoint) SetToken(token string) {
+	e.token = token
+}
+
+// SetAnonymous makes this call without any token
+func (e *DefaultEndpoint) SetAnonymous() {
+	e.anonymous = true
 }
 
 // SetContext sets the context of the request: once it is done, the
@@ -210,6 +242,8 @@ func (e *DefaultEndpoint) DoCall() (err error) {
 
 	request.Header.Add("x-kool-cli-version", cliVersion)
 	request.Header.Add("x-kool-client", detectClient(e.env))
+	request.Header.Set("User-Agent", "kool/"+cliVersion)
+	addTargetHeaders(request)
 
 	if e.contentType != "" {
 		request.Header.Add("Content-type", e.contentType)
@@ -264,19 +298,34 @@ func (e *DefaultEndpoint) DoCall() (err error) {
 }
 
 func (e *DefaultEndpoint) doRequest(request *http.Request) (resp *http.Response, err error) {
-	var apiToken = e.env.Get("KOOL_API_TOKEN")
-
-	if apiToken == "" {
-		err = ErrMissingToken
-		return
-	}
-
 	request.Header.Add("Accept", "application/json")
-	request.Header.Add("Authorization", "Bearer "+apiToken)
+
+	if !e.anonymous {
+		var apiToken = e.apiToken()
+
+		if apiToken == "" {
+			err = ErrMissingToken
+			return
+		}
+
+		request.Header.Add("Authorization", "Bearer "+apiToken)
+	}
 
 	resp, err = httpRequester.Do(request)
 
 	return
+}
+
+// apiToken is the token this call sends: its own, then the command's login
+// (see SetAuthToken; only to the API it was issued for), then KOOL_API_TOKEN
+func (e *DefaultEndpoint) apiToken() string {
+	if e.token != "" {
+		return e.token
+	}
+	if login := loginTokenFor(apiBaseURL); login != "" {
+		return login
+	}
+	return e.env.Get("KOOL_API_TOKEN")
 }
 
 func (e *DefaultEndpoint) initPostBody() {

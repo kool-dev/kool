@@ -87,9 +87,12 @@ func TestCloudHelpGroupsAndSections(t *testing.T) {
 		"  exec SERVICE [COMMAND]   ",
 		"  tunnel [SERVICE]   ",
 		"  db COMMAND   ",
+		"ACCOUNT\n  login    ",
+		"  whoami   ",
+		"  logout   ",
 		"FLAGS\n      --domain string",
 		"INHERITED FLAGS\n      --output string",
-		"EXAMPLES\n  kool cloud setup\n",
+		"EXAMPLES\n  kool cloud login\n  kool cloud setup\n",
 		"ENVIRONMENT\n  KOOL_API_TOKEN       API token",
 		"Docs: https://kool.dev/docs/commands-reference/kool-cloud\n",
 	} {

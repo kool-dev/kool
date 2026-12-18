@@ -143,10 +143,6 @@ func (t *KoolCloudTunnel) Execute(args []string) (err error) {
 		t.env.Set("KOOL_OUTPUT", "json")
 	}
 
-	if url := t.env.Get("KOOL_API_URL"); url != "" {
-		api.SetBaseURL(url)
-	}
-
 	var req api.TunnelOpenRequest
 	if ref := strings.TrimSpace(t.Flags.Database); ref != "" {
 		// An id goes as database_id, which every panel with tunnels takes;

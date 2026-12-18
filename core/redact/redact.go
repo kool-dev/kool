@@ -23,6 +23,8 @@ var (
 		"password", "passwd", "passphrase", "secret", "token", "credential",
 		"authorization", "apikey", "api_key", "privatekey", "private_key",
 		"accesskey", "access_key",
+		// an OAuth device code redeems an approved login (RFC 8628)
+		"device_code", "devicecode",
 	}
 
 	// secretKeyParts mark a name as holding a credential when they are
