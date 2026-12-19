@@ -105,7 +105,9 @@ Cloud returns them, including the command that opens a tunnel to each one.`,
 
 // Execute lists the databases
 func (l *KoolCloudDBList) Execute(args []string) (err error) {
+	wait := startWait(l.Shell(), "Listing databases")
 	rows, raw, err := l.api.List(context.Background())
+	wait.Stop()
 	if err != nil {
 		return explainDatabaseError(err, "list", "Meanwhile, the dashboard lists your databases, under Clusters.")
 	}
@@ -203,9 +205,8 @@ NAME (as 'kool cloud db list' shows it): host, port, database, username,
 password and a connection URL. The host is the address inside the cluster;
 from your machine, open a tunnel with 'kool cloud tunnel --database NAME'.
 
-The credentials are printed on stdout only. --field prints one value alone,
-for scripts. With --json, the answer is printed as one JSON object (with
---field, an object holding that one field).
+The credentials are printed on stdout only; with --json, as one JSON object
+(with --field, an object holding that one field).
 
 Every read is recorded in your team's activity log. Admin passwords are never
 returned: an engine with no application user has no password here.`,
@@ -235,7 +236,9 @@ func (s *KoolCloudDBSecret) Execute(args []string) (err error) {
 		return fmt.Errorf("--field takes one of: %s", strings.Join(secretFields, ", "))
 	}
 
+	wait := startWait(s.Shell(), "Reading the credentials of "+ref)
 	secret, raw, err := s.api.Secret(context.Background(), ref)
+	wait.Stop()
 	if err != nil {
 		return explainDatabaseError(err, "secret", "Meanwhile, 'kool cloud tunnel --database ID --show-password' prints the credentials of a managed database.")
 	}
@@ -275,7 +278,7 @@ func (s *KoolCloudDBSecret) Execute(args []string) (err error) {
 	if secret.Note != "" {
 		out.Println("Note: " + secret.Note)
 	}
-	out.Info(fmt.Sprintf("The host is inside the cluster. From your machine: kool cloud tunnel --database %s", secret.Name))
+	out.Info("The host is inside the cluster. From your machine: ", out.Copyable("kool cloud tunnel --database "+secret.Name))
 
 	return
 }

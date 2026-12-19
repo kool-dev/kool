@@ -9,9 +9,8 @@ NAME (as 'kool cloud db list' shows it): host, port, database, username,
 password and a connection URL. The host is the address inside the cluster;
 from your machine, open a tunnel with 'kool cloud tunnel --database NAME'.
 
-The credentials are printed on stdout only. --field prints one value alone,
-for scripts. With --json, the answer is printed as one JSON object (with
---field, an object holding that one field).
+The credentials are printed on stdout only; with --json, as one JSON object
+(with --field, an object holding that one field).
 
 Every read is recorded in your team's activity log. Admin passwords are never
 returned: an engine with no application user has no password here.

@@ -1410,3 +1410,74 @@ func TestRunSingleNotFoundIsRetried(t *testing.T) {
 		}
 	})
 }
+
+func TestRunAnimatedWaitEndsBeforeTheConnectionDetails(t *testing.T) {
+	h := newHarness(t)
+	h.panel.openReady = false
+	h.panel.startingRefreshes = 2
+	h.options.Animate = true
+	// one stream, as a terminal shows stdout and stderr
+	h.out = h.err
+	h.start()
+
+	screen := h.err.waitFor(t, "Ctrl-C closes it.")
+
+	ready := strings.Index(screen, "Tunnel to ")
+	if ready < 0 {
+		t.Fatalf("no connection details in %q", screen)
+	}
+	waiting, details := screen[:ready], screen[ready:]
+
+	for _, text := range []string{`Opening a tunnel to service "database" of app.example.com`, "Waiting for the target to be ready"} {
+		if !strings.Contains(waiting, text) {
+			t.Errorf("expected the spinner to say %q, got %q", text, waiting)
+		}
+	}
+	if strings.Contains(waiting, "...\n") {
+		t.Errorf("the waits are the spinner's, not lines of their own: %q", waiting)
+	}
+	if !strings.HasSuffix(waiting, "\r\x1b[K") {
+		t.Errorf("the spinner line must be cleared before the details, got %q", waiting)
+	}
+	if strings.ContainsAny(details, "\r\x1b") {
+		t.Errorf("the spinner must not draw over the details: %q", details)
+	}
+
+	if err := h.stop(t); err != nil {
+		t.Errorf("Ctrl-C must end without error, got %v", err)
+	}
+	if after := h.err.String()[len(screen):]; strings.ContainsAny(after, "\r\x1b") || !strings.Contains(after, "Closing the tunnel...") {
+		t.Errorf("expected plain lines after the tunnel opened, got %q", after)
+	}
+}
+
+func TestRunAnimatedWaitEndsOnFailure(t *testing.T) {
+	h := newHarness(t)
+	h.options.Animate = true
+	h.options.Dialer = failDialer{}
+	h.start()
+
+	if err := h.wait(t); err == nil {
+		t.Fatal("expected the unreachable cluster API error")
+	}
+
+	if errOut := h.err.String(); !strings.HasSuffix(errOut, "\r\x1b[K") {
+		t.Errorf("the spinner must be cleared before the error is printed, got %q", errOut)
+	}
+}
+
+func TestRunWithoutAnimationPrintsTheWaits(t *testing.T) {
+	h := newHarness(t)
+	h.panel.openReady = false
+	h.panel.startingRefreshes = 1
+	h.start()
+
+	h.out.waitFor(t, "Ctrl-C closes it.")
+	if errOut := h.err.String(); !strings.HasPrefix(errOut, "Opening a tunnel to service \"database\" of app.example.com...\nWaiting for the target to be ready...\n") || strings.ContainsAny(errOut, "\r\x1b") {
+		t.Errorf("expected the waits as plain lines, got %q", errOut)
+	}
+
+	if err := h.stop(t); err != nil {
+		t.Errorf("Ctrl-C must end without error, got %v", err)
+	}
+}

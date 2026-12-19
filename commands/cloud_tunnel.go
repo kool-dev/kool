@@ -67,23 +67,15 @@ func NewCloudTunnelCommand(t *KoolCloudTunnel) (cmd *cobra.Command) {
 		Use:   "tunnel [SERVICE] [--database ID|NAME]",
 		Short: "Open a local port to a deployed service or a database",
 		Long: `Opens a tunnel from a local port, on 127.0.0.1 only, to a port of SERVICE in
-the environment set by --domain (or KOOL_DEPLOY_DOMAIN), or to the database
---database ID or NAME, as 'kool cloud db list' and the dashboard show it (no
-domain needed). It prints the address to connect
-to - a full URL for a database, with the password masked unless --show-password -
-and stays open until Ctrl-C, reconnecting on the same local port if the
-connection drops. Ctrl-C closes the tunnel and exits with status 0.
+the environment, or to a database (--database, no domain needed). It prints
+the address to connect to (a full URL for a database, with the password
+masked unless --show-password) and stays open until Ctrl-C, reconnecting on
+the same local port if the connection drops. Ctrl-C closes the tunnel and
+exits with status 0.
 
 A tunnel lasts at most its session's maximum duration (8h): then it closes
 itself and the command exits with status 1; run it again to reopen it. It
 also exits with status 1 when Kool.dev Cloud ends the session.
-
-A service listening on several ports needs --port. Without --local-port a
-free local port is picked.
-
-With --json, the connection details are printed on stdout as one JSON object
-once the tunnel is open (the password only with --show-password), and
-everything else goes to stderr.
 
 The API token (KOOL_API_TOKEN) needs the 'exec' permission for a service and
 the 'database' permission for a database.`,
@@ -171,6 +163,7 @@ func (t *KoolCloudTunnel) Execute(args []string) (err error) {
 		JSON:         jsonOutput,
 		Out:          t.Shell().OutStream(),
 		Err:          t.Shell().ErrStream(),
+		Animate:      animateWaits(t.Shell()),
 		API:          t.api,
 		Forwarder:    t.newForwarder(),
 		Dialer:       t.dialer,

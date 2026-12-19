@@ -92,8 +92,6 @@ func NewCloudCommand(cloud *Cloud) (cloudCmd *cobra.Command) {
 deployed: the logs and a shell of its containers, a tunnel to a port or to a
 database.
 
-Pick the environment with --domain, or set KOOL_DEPLOY_DOMAIN.
-
 Authenticate with kool cloud login to act as yourself, in every team you
 belong to, or with an API token in the KOOL_API_TOKEN environment variable:
 prefer it over --token, whose value shows up in the process list (ps) and in

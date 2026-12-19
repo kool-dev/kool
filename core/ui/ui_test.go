@@ -48,6 +48,13 @@ func TestColorEnabled(t *testing.T) {
 		{"NO_COLOR empty still counts, as kool always read it", map[string]string{"NO_COLOR": ""}, tty, false},
 		{"TERM=dumb", map[string]string{"TERM": "dumb"}, tty, false},
 		{"nil stream", nil, nil, false},
+		{"CLICOLOR_FORCE colors a pipe", map[string]string{ColorForceEnv: "1"}, pipe, true},
+		{"CLICOLOR_FORCE colors without a stream", map[string]string{ColorForceEnv: "yes"}, nil, true},
+		{"CLICOLOR_FORCE wins over TERM=dumb", map[string]string{ColorForceEnv: "1", "TERM": "dumb"}, pipe, true},
+		{"CLICOLOR_FORCE=0 forces nothing", map[string]string{ColorForceEnv: "0"}, pipe, false},
+		{"CLICOLOR_FORCE empty forces nothing", map[string]string{ColorForceEnv: ""}, pipe, false},
+		{"NO_COLOR wins over CLICOLOR_FORCE", map[string]string{ColorForceEnv: "1", "NO_COLOR": "1"}, tty, false},
+		{"empty NO_COLOR wins over CLICOLOR_FORCE too", map[string]string{ColorForceEnv: "1", "NO_COLOR": ""}, pipe, false},
 	}
 
 	for _, c := range cases {
@@ -78,6 +85,8 @@ func TestAnimationEnabled(t *testing.T) {
 		{"KOOL_ACCESSIBLE", map[string]string{AccessibleEnv: "1"}, []any{stdout, stderr}, false},
 		{"KOOL_ACCESSIBLE=0 is off", map[string]string{AccessibleEnv: "0"}, []any{stdout, stderr}, true},
 		{"NO_COLOR does not stop animation", map[string]string{"NO_COLOR": "1"}, []any{stdout, stderr}, true},
+		{"CLICOLOR_FORCE does not animate a pipe", map[string]string{ColorForceEnv: "1"}, []any{stderr}, false},
+		{"CLICOLOR_FORCE does not animate without terminals", map[string]string{ColorForceEnv: "1"}, nil, false},
 	}
 
 	for _, c := range cases {

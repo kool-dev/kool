@@ -187,6 +187,55 @@ func (d *KoolDeploy) buildPlatform(requested string, deployCreated *api.DeployCr
 	return
 }
 
+// usedBuildTip tips, for a --use-build deploy to a cluster mixing
+// architectures, which services running the build's images are not pinned
+// to the nodes that can run them: for the platform the build's images were
+// recorded with, never the cluster's default. As in buildPlatform, only for
+// a Kool.dev Cloud that does not warn about it itself.
+func (d *KoolDeploy) usedBuildTip(deployCreated *api.DeployCreateResponse, build *api.BuildShowResponse) {
+	if deployCreated.Warnings != nil {
+		return
+	}
+
+	var images api.DeployImages
+	if deployCreated.UsedBuild != nil {
+		images = deployCreated.UsedBuild.Images
+	}
+	if len(images) == 0 && build != nil {
+		images = build.Images
+	}
+
+	platform := recordedPlatform(images)
+	if platform == "" {
+		return
+	}
+
+	if tip := mixedClusterTip(deployCreated.Deploy.Cluster.Architectures, platform, d.unpinnedServices(platformArch(platform))); tip != "" {
+		d.Shell().Warning(tip)
+	}
+}
+
+// recordedPlatform is the one platform the built images of a build were
+// recorded with; "" when they name none, or more than one. The build's own
+// platform field is not enough: a multi-platform build is recorded with the
+// cluster's default there, and with no platform on its images.
+func recordedPlatform(images api.DeployImages) (platform string) {
+	for _, image := range images {
+		recorded := strings.TrimSpace(image.Platform)
+		if recorded == "" {
+			continue
+		}
+
+		if isMultiPlatform(recorded) || platformArch(recorded) == "" || (platform != "" && platform != recorded) {
+			return ""
+		}
+
+		platform = recorded
+	}
+
+	return
+}
+
 // mixedClusterTip tells, on a cluster mixing architectures, which services
 // running the built image are not pinned to the nodes that can run it; ""
 // when the cluster is not mixed or every one is pinned

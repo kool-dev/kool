@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"kool-dev/kool/core/redact"
+	"kool-dev/kool/core/ui"
 	"kool-dev/kool/services/cloud/api"
 	"net"
 	"net/http"
@@ -63,6 +64,11 @@ type Options struct {
 
 	// Out gets the connection details; Err the progress and notes
 	Out, Err io.Writer
+	// Animate shows a spinner on Err while the tunnel opens, in place of
+	// its "Opening a tunnel" and "Waiting for the target" lines; for a
+	// terminal only (ui.AnimationEnabled). It ends before the connection
+	// details are printed.
+	Animate bool
 
 	API       API
 	Forwarder Forwarder
@@ -186,9 +192,12 @@ type runner struct {
 	// the connection to the pod closed. Safe to call more than once.
 	stop func()
 
-	// outMu guards secrets and the writes to Err, as local connections
-	// are handled concurrently
+	// outMu guards secrets, wait and the writes to Err, as local
+	// connections are handled concurrently
 	outMu sync.Mutex
+	// wait is the spinner shown while the tunnel opens (Animate); nil once
+	// it ended, or without one
+	wait *ui.Step
 	// secrets are the credentials seen, never to show up in an error
 	secrets []string
 
@@ -228,7 +237,9 @@ func Run(ctx context.Context, o Options) (err error) {
 		}
 	}()
 
-	r.progress("Opening a tunnel to %s...", describeRequest(o.Request))
+	// the spinner ends before the connection details, and on every way out
+	r.startWait("Opening a tunnel to " + describeRequest(o.Request))
+	defer r.endWait()
 
 	if err = r.open(ctx); err != nil {
 		if ctx.Err() != nil {
@@ -256,6 +267,7 @@ func Run(ctx context.Context, o Options) (err error) {
 		return
 	}
 
+	r.endWait()
 	r.printReady(ctx, listener.Addr().(*net.TCPAddr).Port)
 
 	go r.accept(serving, listener)
@@ -408,7 +420,7 @@ func (r *runner) waitReady(ctx context.Context) error {
 		return nil
 	}
 
-	r.progress("Waiting for the target to be ready...")
+	r.status("Waiting for the target to be ready")
 
 	deadline := time.Now().Add(r.o.StartTimeout)
 	for !r.ready() {
@@ -740,12 +752,59 @@ func (r *runner) verbose(line string) {
 	}
 }
 
-// progress prints a line of progress on Err
+// progress prints a line of progress on Err, above the spinner while
+// there is one
 func (r *runner) progress(format string, args ...any) {
 	r.outMu.Lock()
 	defer r.outMu.Unlock()
 
-	_, _ = fmt.Fprintf(r.o.Err, format+"\n", args...)
+	print := func() { _, _ = fmt.Fprintf(r.o.Err, format+"\n", args...) }
+	if r.wait != nil {
+		r.wait.Above(print)
+		return
+	}
+
+	print()
+}
+
+// startWait starts telling what the tunnel waits for: a spinner saying
+// text with Animate, else the line "text..." on Err
+func (r *runner) startWait(text string) {
+	if r.o.Animate {
+		r.outMu.Lock()
+		r.wait = ui.StartStep(ui.StepOptions{Out: r.o.Err, Live: r.o.Err, Animate: true, Symbols: ui.DefaultSymbols()}, text)
+		r.outMu.Unlock()
+		return
+	}
+
+	r.status(text)
+}
+
+// status tells what the tunnel waits for now: the spinner's text while
+// there is one, else the line "text..." on Err
+func (r *runner) status(text string) {
+	r.outMu.Lock()
+	defer r.outMu.Unlock()
+
+	if r.wait != nil {
+		r.wait.SetText(text)
+		return
+	}
+
+	_, _ = fmt.Fprintf(r.o.Err, "%s...\n", text)
+}
+
+// endWait ends the spinner, leaving no line; it may be called more than
+// once
+func (r *runner) endWait() {
+	r.outMu.Lock()
+	wait := r.wait
+	r.wait = nil
+	r.outMu.Unlock()
+
+	if wait != nil {
+		wait.Stop()
+	}
 }
 
 // safeError strips any credential from an error, so none is ever shown

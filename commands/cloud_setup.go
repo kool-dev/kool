@@ -94,16 +94,13 @@ takes the flags, and a default for the rest:
   does (--public picks it);
 - a service that maps several ports exposes the first one (--port SERVICE=PORT);
 - no Dockerfile is written for a service that runs an image with bind-mounted
-  folders. --create-dockerfile writes a basic one for one service: the one that
-  mounts the project root, else the public one, else app. No other service
-  gets build: . for it.
+  folders (--create-dockerfile writes one, for one service only). No other
+  service gets build: . for it.
 
 Kool.dev Cloud deploys every docker-compose service unless kool.cloud.yml sets
 deploy: false on it, so setup writes deploy: false on each service it does not
 deploy. Databases and caches deployed as containers have no disk: the notes
 say so.
-
---dry-run prints the kool.cloud.yml without writing any file.
 
 It also writes the Kool rules for coding agents: a section between kool:begin
 and kool:end markers in AGENTS.md, which Claude Code, Codex, Cursor and GitHub

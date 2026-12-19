@@ -4,9 +4,8 @@ Show the logs of a deployed service container
 
 ### Synopsis
 
-After deploying an application to Kool.dev Cloud using 'kool cloud deploy',
-you can see the logs from the specified SERVICE container.
-Must use a KOOL_API_TOKEN environment variable for authentication.
+Shows the logs of the SERVICE container that 'kool cloud deploy' deployed to
+the environment. With --follow they keep streaming until Ctrl-C.
 
 ```
 kool cloud logs [OPTIONS] SERVICE
