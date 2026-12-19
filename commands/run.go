@@ -149,7 +149,7 @@ A single-line SCRIPT can be run with optional arguments.`,
 	_ = runCmd.Flags().MarkHidden("json")
 
 	// after a non-flag arg, stop parsing flags
-	runCmd.Flags().SetInterspersed(false)
+	stopFlagsAtFirstArg(runCmd)
 
 	return
 }

@@ -87,6 +87,13 @@ func TestUsageErrorsUnderJSON(t *testing.T) {
 		{"KOOL_OUTPUT=json", "json", []string{"cloud", "logs"}, true},
 		{"--output text wins over KOOL_OUTPUT=json", "json", []string{"cloud", "deploy", "--bogus", "--output", "text"}, false},
 		{"--json given to the remote command of exec", "", []string{"cloud", "exec", "--bogus", "app", "--", "cmd", "--json"}, false},
+		{"--json given to the remote command of exec, without --", "", []string{"cloud", "exec", "--bogus", "app", "echo", "--json"}, false},
+		{"--json of exec before its service, past a flag value", "", []string{"cloud", "exec", "-c", "worker", "--bogus", "--json", "app"}, true},
+		{"--output given to a kool run script", "", []string{"run", "--bogus", "script", "--output", "json"}, false},
+		{"--json given to a kool run script", "", []string{"run", "--bogus", "script", "--json"}, false},
+		{"--json before a later parse error", "", []string{"cloud", "deploy", "--bogus", "--json", "--help=bad"}, true},
+		{"--output text before a bad --json", "json", []string{"cloud", "logs", "--output", "text", "--json=invalid"}, false},
+		{"--json parsed by cobra before the bad flag", "", []string{"--output", "json", "cloud", "deploy", "--json", "--bogus"}, true},
 		{"no --json on a command without it", "", []string{"start", "--json"}, false},
 		{"text", "", []string{"cloud", "deploy", "--bogus"}, false},
 	}

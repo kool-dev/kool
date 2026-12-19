@@ -121,7 +121,7 @@ the [COMMAND] to provide optional arguments required by the COMMAND.`,
 	cmd.Flags().StringVarP(&docker.Flags.User, "user", "u", "", "Username or UID (format: <name|uid>[:<group|gid>]) to run the container as.")
 
 	//After a non-flag arg, stop parsing flags
-	cmd.Flags().SetInterspersed(false)
+	stopFlagsAtFirstArg(cmd)
 
 	return
 }
