@@ -94,6 +94,11 @@ func TestUsageErrorsUnderJSON(t *testing.T) {
 		{"--json before a later parse error", "", []string{"cloud", "deploy", "--bogus", "--json", "--help=bad"}, true},
 		{"--output text before a bad --json", "json", []string{"cloud", "logs", "--output", "text", "--json=invalid"}, false},
 		{"--json parsed by cobra before the bad flag", "", []string{"--output", "json", "cloud", "deploy", "--json", "--bogus"}, true},
+		{"--json as the value of exec's --container", "", []string{"cloud", "exec", "--container", "--json"}, false},
+		{"--json as the value of --token", "", []string{"cloud", "logs", "--token", "--json"}, false},
+		{"a later --json=false wins over an earlier --json", "", []string{"cloud", "logs", "--json", "--bogus", "--json=false", "--output", "text"}, false},
+		{"--output after a cluster of shorthands taking a value", "", []string{"exec", "-de", "KEY=value", "--bogus", "--output", "json", "app", "echo"}, true},
+		{"a cluster of shorthands with its value inline", "", []string{"exec", "-deKEY=value", "--bogus", "--output", "json", "app", "echo"}, true},
 		{"no --json on a command without it", "", []string{"start", "--json"}, false},
 		{"text", "", []string{"cloud", "deploy", "--bogus"}, false},
 	}
