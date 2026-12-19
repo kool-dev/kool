@@ -132,6 +132,6 @@ func NewExecCommand(exec *KoolExec) (execCmd *cobra.Command) {
 	execCmd.Flags().BoolVarP(&exec.Flags.Detach, "detach", "d", false, "Detached mode: Run command in the background.")
 
 	//After a non-flag arg, stop parsing flags
-	execCmd.Flags().SetInterspersed(false)
+	stopFlagsAtFirstArg(execCmd)
 	return
 }

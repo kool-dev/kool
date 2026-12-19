@@ -167,10 +167,26 @@ func executeRoot(root *cobra.Command, args []string) error {
 	return err
 }
 
-// outputAsked reads the output mode from the arguments of a command that
-// failed to parse them: flag parsing stops at the first bad flag, so a
-// --json or --output after it is read here, unknown flags skipped. asked
-// is false when neither was given.
+// annotationFlagsStopAtArg marks a command whose flags end at its first
+// argument: what follows is the command it runs, with flags of its own
+const annotationFlagsStopAtArg = "kool:flags-stop-at-arg"
+
+// stopFlagsAtFirstArg makes cmd's flags end at its first argument (kool run
+// SCRIPT, kool exec SERVICE COMMAND), and says so for outputAsked
+func stopFlagsAtFirstArg(cmd *cobra.Command) {
+	cmd.Flags().SetInterspersed(false)
+
+	if cmd.Annotations == nil {
+		cmd.Annotations = map[string]string{}
+	}
+	cmd.Annotations[annotationFlagsStopAtArg] = "true"
+}
+
+// outputAsked reads the output mode asked for by a command that failed to
+// parse its flags or arguments. cobra stops at the first bad flag, so the
+// arguments are read again, unknown flags skipped, and what either read
+// counts, as the pre-run would take it: --json, else --output. asked is
+// false when neither was given: KOOL_OUTPUT then decides, as it is.
 func outputAsked(cmd *cobra.Command, args []string) (asked, json bool) {
 	flags := pflag.NewFlagSet("output", pflag.ContinueOnError)
 	flags.ParseErrorsAllowlist.UnknownFlags = true
@@ -179,18 +195,24 @@ func outputAsked(cmd *cobra.Command, args []string) (asked, json bool) {
 
 	var jsonFlag, help bool
 	var output string
+	hasJSON := false
 	if flag := cmd.Flags().Lookup("json"); flag != nil && flag.Value.Type() == "bool" {
+		hasJSON = true
 		flags.BoolVar(&jsonFlag, "json", false, "")
 	}
 	flags.StringVar(&output, "output", "", "")
 	flags.BoolVarP(&help, "help", "h", false, "")
 
-	if flags.Parse(args) != nil {
-		// what cobra parsed, before the bad flag
-		if jsonOutputRequested(cmd) {
-			return true, true
-		}
-		return false, false
+	// a later error (--help=bad) keeps what was read before it
+	_ = flags.Parse(flagArgs(cmd, args))
+
+	// and what cobra read, before the flag it stopped at
+	if parsed := cmd.Flags().Lookup("json"); hasJSON && parsed.Changed && parsed.Value.String() == "true" {
+		jsonFlag = true
+	}
+	if parsed := cmd.Flags().Lookup("output"); parsed != nil && parsed.Changed && !flags.Changed("output") {
+		output = parsed.Value.String()
+		_ = flags.Set("output", output)
 	}
 
 	switch {
@@ -201,6 +223,57 @@ func outputAsked(cmd *cobra.Command, args []string) (asked, json bool) {
 	}
 
 	return false, false
+}
+
+// flagArgs are the arguments that can hold cmd's flags: all of them, up to
+// "--", or, for a command whose flags end at its first argument, those
+// before it, its own name and its parents' skipped
+func flagArgs(cmd *cobra.Command, args []string) (flags []string) {
+	if cmd.Annotations[annotationFlagsStopAtArg] != "true" {
+		return args
+	}
+
+	path := strings.Fields(cmd.CommandPath())[1:]
+	takesValue := false
+
+	for _, arg := range args {
+		switch {
+		case arg == "--":
+			return
+		case takesValue:
+			// the value of the flag before it
+			takesValue = false
+		case strings.HasPrefix(arg, "-") && arg != "-":
+			takesValue = flagTakesValue(cmd, arg)
+		case len(path) > 0 && arg == path[0]:
+			path = path[1:]
+			continue
+		case len(path) == 0:
+			// the command's first argument: its flags end here
+			return
+		}
+
+		flags = append(flags, arg)
+	}
+
+	return
+}
+
+// flagTakesValue tells whether arg is a flag of cmd given its value in the
+// next argument (--container worker, -c worker)
+func flagTakesValue(cmd *cobra.Command, arg string) bool {
+	if strings.Contains(arg, "=") {
+		return false
+	}
+
+	var flag *pflag.Flag
+	if name, long := strings.CutPrefix(arg, "--"); long {
+		flag = cmd.Flags().Lookup(name)
+	} else if short := strings.TrimPrefix(arg, "-"); len(short) == 1 {
+		flag = cmd.Flags().ShorthandLookup(short)
+	}
+
+	return flag != nil && flag.NoOptDefVal == ""
 }
 
 // helpSection is a section a command adds to its help, before LEARN MORE

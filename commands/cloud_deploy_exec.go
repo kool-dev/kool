@@ -38,7 +38,7 @@ kool cloud exec app -- php artisan migrate --force`,
 		DisableFlagsInUseLine: true,
 	}
 
-	cmd.Flags().SetInterspersed(false)
+	stopFlagsAtFirstArg(cmd)
 	cmd.Flags().StringVarP(&deployExec.Flags.Container, "container", "c", "default", "Container target.")
 	return
 }
