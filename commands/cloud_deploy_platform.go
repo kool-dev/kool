@@ -283,10 +283,11 @@ func (d *KoolDeploy) unpinnedServices(arch string) (names []string) {
 	return d.unpinnedAmong(d.buildingServices(), arch)
 }
 
-// unpinnedAmong lists the services running a built image (the built ones,
-// and those taking their image from one with imageFrom) whose nodeSelector
-// in kool.cloud.yml does not pin kubernetes.io/arch to arch; a built service
-// kool.cloud.yml does not name pins nothing
+// unpinnedAmong lists the deployed services running a built image (the
+// built ones, and those taking their image from one with imageFrom) whose
+// nodeSelector in kool.cloud.yml does not pin kubernetes.io/arch to arch; a
+// built service kool.cloud.yml does not name pins nothing. A service with
+// deploy: false runs nowhere, though its image may serve one that runs.
 func (d *KoolDeploy) unpinnedAmong(built []string, arch string) (names []string) {
 	if len(built) == 0 {
 		return
@@ -301,13 +302,13 @@ func (d *KoolDeploy) unpinnedAmong(built []string, arch string) (names []string)
 	unpinned := map[string]bool{}
 	for _, name := range built {
 		isBuilt[name] = true
-		if svc := services[name]; svc == nil || svc.NodeSelectorLabel("kubernetes.io/arch") != arch {
+		if svc := services[name]; svc == nil || (svc.Deploy != false && svc.NodeSelectorLabel("kubernetes.io/arch") != arch) {
 			unpinned[name] = true
 		}
 	}
 
 	for name, svc := range services {
-		if svc != nil && !isBuilt[name] && isBuilt[svc.ImageFromService()] && svc.NodeSelectorLabel("kubernetes.io/arch") != arch {
+		if svc != nil && svc.Deploy != false && !isBuilt[name] && isBuilt[svc.ImageFromService()] && svc.NodeSelectorLabel("kubernetes.io/arch") != arch {
 			unpinned[name] = true
 		}
 	}

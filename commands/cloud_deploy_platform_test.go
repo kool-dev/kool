@@ -474,6 +474,7 @@ func TestUsedBuildTipFollowsTheBuildsPlatform(t *testing.T) {
 		usedBuild string
 		shown     *api.BuildShowResponse
 		warnings  []api.ConfigIssue
+		services  map[string]*cloud.DeployConfigService
 		tip       string
 	}{
 		{
@@ -506,6 +507,17 @@ func TestUsedBuildTipFollowsTheBuildsPlatform(t *testing.T) {
 			tip:       "Pin web there",
 		},
 		{
+			// a service left out of the deploy runs nowhere, but one taking
+			// its image from it does
+			name:      "a built service with deploy: false",
+			usedBuild: `{"id":7,"images":{"base":{"ref":"r/base:b7","source":"build","platform":"linux/arm64"}}}`,
+			services: map[string]*cloud.DeployConfigService{
+				"base": {Build: &build, Deploy: false},
+				"app":  {ImageFrom: "base"},
+			},
+			tip: "Pin app there",
+		},
+		{
 			name:      "images of several platforms",
 			usedBuild: `{"id":7,"images":{"app":{"ref":"r/app:b7","source":"build","platform":"linux/arm64"},"worker":{"ref":"r/worker:b7","source":"build","platform":"linux/amd64"}}}`,
 		},
@@ -513,11 +525,15 @@ func TestUsedBuildTipFollowsTheBuildsPlatform(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			d := deployWithServices(map[string]*cloud.DeployConfigService{
-				"app":    {Build: &build},
-				"worker": {ImageFrom: "app"},
-				"nginx":  {Image: strPointer("nginx")},
-			})
+			services := c.services
+			if services == nil {
+				services = map[string]*cloud.DeployConfigService{
+					"app":    {Build: &build},
+					"worker": {ImageFrom: "app"},
+					"nginx":  {Image: strPointer("nginx")},
+				}
+			}
+			d := deployWithServices(services)
 
 			deploy := created(t, c.usedBuild)
 			deploy.Warnings = c.warnings

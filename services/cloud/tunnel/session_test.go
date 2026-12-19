@@ -1460,6 +1460,8 @@ func TestRunAnimatedWaitEndsOnFailure(t *testing.T) {
 	h := newHarness(t)
 	h.options.Animate = true
 	h.options.Dialer = failDialer{}
+	// no proxy from the environment: through one, the probe is skipped
+	h.options.Proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
 	h.start()
 
 	if err := h.wait(t); err == nil {
@@ -1484,6 +1486,8 @@ func TestRunAnimatedWaitFailureColorsTheSymbolOnly(t *testing.T) {
 	h := newHarness(t)
 	h.options.Animate = true
 	h.options.Dialer = failDialer{}
+	// no proxy from the environment: through one, the probe is skipped
+	h.options.Proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
 	h.start()
 
 	if err := h.wait(t); err == nil {
