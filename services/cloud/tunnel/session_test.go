@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"kool-dev/kool/core/ui"
 	"kool-dev/kool/services/cloud/api"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -1409,4 +1411,123 @@ func TestRunSingleNotFoundIsRetried(t *testing.T) {
 			t.Errorf("expected the session to end at the second 404 in a row (refresh 4), got %d refreshes", refreshes)
 		}
 	})
+}
+
+func TestRunAnimatedWaitEndsBeforeTheConnectionDetails(t *testing.T) {
+	h := newHarness(t)
+	h.panel.openReady = false
+	h.panel.startingRefreshes = 2
+	h.options.Animate = true
+	// one stream, as a terminal shows stdout and stderr
+	h.out = h.err
+	h.start()
+
+	screen := h.err.waitFor(t, "Ctrl-C closes it.")
+
+	ready := strings.Index(screen, "Tunnel to ")
+	if ready < 0 {
+		t.Fatalf("no connection details in %q", screen)
+	}
+	waiting, details := screen[:ready], screen[ready:]
+
+	for _, text := range []string{`Opening a tunnel to service "database" of app.example.com`, "Waiting for the target to be ready"} {
+		if !strings.Contains(waiting, text) {
+			t.Errorf("expected the spinner to say %q, got %q", text, waiting)
+		}
+	}
+	if strings.Contains(waiting, "...\n") {
+		t.Errorf("the waits are the spinner's, not lines of their own: %q", waiting)
+	}
+	if !strings.HasSuffix(waiting, "\r\x1b[K") {
+		t.Errorf("the spinner line must be cleared before the details, got %q", waiting)
+	}
+	if strings.ContainsAny(details, "\r\x1b") {
+		t.Errorf("the spinner must not draw over the details: %q", details)
+	}
+
+	if err := h.stop(t); err != nil {
+		t.Errorf("Ctrl-C must end without error, got %v", err)
+	}
+	if after := h.err.String()[len(screen):]; strings.ContainsAny(after, "\r\x1b") || !strings.Contains(after, "Closing the tunnel...") {
+		t.Errorf("expected plain lines after the tunnel opened, got %q", after)
+	}
+}
+
+func TestRunAnimatedWaitEndsOnFailure(t *testing.T) {
+	// whatever the developer's environment: the line is checked uncolored
+	t.Setenv("NO_COLOR", "1")
+
+	h := newHarness(t)
+	h.options.Animate = true
+	h.options.Dialer = failDialer{}
+	// no proxy from the environment: through one, the probe is skipped
+	h.options.Proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
+	h.start()
+
+	if err := h.wait(t); err == nil {
+		t.Fatal("expected the unreachable cluster API error")
+	}
+
+	// the spinner line is cleared, then one line tells what failed, with
+	// how long it took when that was two seconds or more
+	failed := regexp.MustCompile(`\r\x1b\[K` + regexp.QuoteMeta(ui.DefaultSymbols().Failure+` Could not open a tunnel to service "database" of app.example.com`) + `( \([0-9.hms]+\))?\n$`)
+	if errOut := h.err.String(); !failed.MatchString(errOut) {
+		t.Errorf("the spinner must give way to one line telling what failed, before the error is printed; got %q", errOut)
+	}
+}
+
+func TestRunAnimatedWaitFailureColorsTheSymbolOnly(t *testing.T) {
+	t.Setenv("CLICOLOR_FORCE", "1")
+	t.Setenv("NO_COLOR", "")
+	if err := os.Unsetenv("NO_COLOR"); err != nil {
+		t.Fatal(err)
+	}
+
+	h := newHarness(t)
+	h.options.Animate = true
+	h.options.Dialer = failDialer{}
+	// no proxy from the environment: through one, the probe is skipped
+	h.options.Proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
+	h.start()
+
+	if err := h.wait(t); err == nil {
+		t.Fatal("expected the unreachable cluster API error")
+	}
+
+	if errOut := h.err.String(); !strings.Contains(errOut, "\r\x1b[K\x1b[31m"+ui.DefaultSymbols().Failure+"\x1b[0m Could not open a tunnel to") {
+		t.Errorf("expected the red symbol on the failure line, got %q", errOut)
+	}
+}
+
+func TestRunAnimatedWaitCtrlCLeavesNoLine(t *testing.T) {
+	h := newHarness(t)
+	h.panel.openReady = false
+	h.panel.startingRefreshes = 1 << 30
+	h.options.Animate = true
+	h.start()
+
+	h.err.waitFor(t, "Waiting for the target to be ready")
+	if err := h.stop(t); err != nil {
+		t.Fatalf("Ctrl-C must end without error, got %v", err)
+	}
+
+	if errOut := h.err.String(); !strings.HasSuffix(errOut, "\r\x1b[K") || strings.Contains(errOut, "Could not open") {
+		t.Errorf("a Ctrl-C while opening is no failure: the spinner just goes; got %q", errOut)
+	}
+}
+
+func TestRunWithoutAnimationPrintsTheWaits(t *testing.T) {
+	h := newHarness(t)
+	h.panel.openReady = false
+	h.panel.startingRefreshes = 1
+	h.start()
+
+	h.out.waitFor(t, "Ctrl-C closes it.")
+	if errOut := h.err.String(); !strings.HasPrefix(errOut, "Opening a tunnel to service \"database\" of app.example.com...\nWaiting for the target to be ready...\n") || strings.ContainsAny(errOut, "\r\x1b") {
+		t.Errorf("expected the waits as plain lines, got %q", errOut)
+	}
+
+	if err := h.stop(t); err != nil {
+		t.Errorf("Ctrl-C must end without error, got %v", err)
+	}
 }

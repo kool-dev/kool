@@ -168,7 +168,8 @@ cloud native applications.`,
 
 			if err == nil {
 				// we did find a script for it!
-				newDefaultKoolService().Shell().Info(fmt.Sprintf("Did you mean 'kool run %s'?", strings.Join(args, " ")))
+				sh := newDefaultKoolService().Shell()
+				sh.Info("Did you mean '", sh.Copyable("kool run "+strings.Join(args, " ")), "'?")
 
 				err = fmt.Errorf("command not found")
 				return

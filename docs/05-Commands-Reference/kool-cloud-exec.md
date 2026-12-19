@@ -4,9 +4,9 @@ Run a command in a deployed service container
 
 ### Synopsis
 
-After deploying an application to Kool.dev Cloud using 'kool cloud deploy',
-execute a COMMAND inside the specified SERVICE container (similar to an SSH session).
-Must use a KOOL_API_TOKEN environment variable for authentication.
+Runs COMMAND (bash when none is given) in the SERVICE container that 'kool
+cloud deploy' deployed to the environment, like an SSH session: in a terminal
+it is interactive.
 
 ```
 kool cloud exec SERVICE [--] [COMMAND] [ARG...]

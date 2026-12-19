@@ -28,9 +28,8 @@ func NewDeployLogsCommand(deployLogs *KoolDeployLogs) (cmd *cobra.Command) {
 	cmd = &cobra.Command{
 		Use:   "logs [OPTIONS] SERVICE",
 		Short: "Show the logs of a deployed service container",
-		Long: `After deploying an application to Kool.dev Cloud using 'kool cloud deploy',
-you can see the logs from the specified SERVICE container.
-Must use a KOOL_API_TOKEN environment variable for authentication.`,
+		Long: `Shows the logs of the SERVICE container that 'kool cloud deploy' deployed to
+the environment. With --follow they keep streaming until Ctrl-C.`,
 		Example: `kool cloud logs app
 kool cloud logs app --follow --tail 100
 kool cloud logs app --container worker`,
@@ -77,13 +76,19 @@ func (e *KoolDeployLogs) Execute(args []string) (err error) {
 
 	cluster := e.env.Get("KOOL_CLOUD_CLUSTER")
 
+	// the spinner ends before the logs stream, and on every way out
+	wait := startWait(e.Shell(), "Connecting to "+service)
+	defer wait.Stop()
+
 	if cloudService, err = e.cloud.Authenticate(domain, service, cluster); err != nil {
 		return
 	}
 
 	defer e.cloud.Cleanup(e.Shell())
 
-	if kubectl, err = e.cloud.Kubectl(e.Shell()); err != nil {
+	kubectl, err = e.cloud.Kubectl(e.Shell())
+	wait.Stop()
+	if err != nil {
 		return
 	}
 

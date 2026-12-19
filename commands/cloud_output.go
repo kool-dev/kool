@@ -65,12 +65,19 @@ func startStep(sh shell.Shell, text string) *ui.Step {
 		opts.Animate = false
 	}
 
-	// the symbol is colored where text output goes; with --output json the
-	// shell colors its diagnostics itself
-	opts.Style = ui.NewStyle(false)
-	if !sh.IsJSONOutput() {
-		opts.Style = ui.StyleFor(sh.OutStream())
+	// the symbol is colored as the stream its line goes to may be: stdout,
+	// or stderr with --output json, whose Info lines are neutral
+	opts.Style = ui.StyleFor(sh.OutStream())
+	if sh.IsJSONOutput() {
+		opts.Style = ui.StyleFor(sh.ErrStream())
 	}
 
 	return ui.StartStep(opts, text)
 }
+
+// startWait shows the wait of a command that prints nothing of its own
+// until Kool.dev Cloud answers (credentials, a list): a spinner on stderr,
+// in a terminal only. The caller ends it with Stop, which leaves no line,
+// before printing anything: a stream of logs, an interactive session, a
+// table. A variable so tests can see the spinner stop in time.
+var startWait = startStep

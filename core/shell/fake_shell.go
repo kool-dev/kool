@@ -185,6 +185,11 @@ func (f *FakeShell) Success(out ...interface{}) {
 	f.SuccessLines = append(f.SuccessLines, fmt.Sprint(out...))
 }
 
+// Copyable is a mocked testing function: the text, as it is
+func (f *FakeShell) Copyable(text string) string {
+	return text
+}
+
 // Info is a mocked testing function
 func (f *FakeShell) Info(out ...interface{}) {
 	f.CalledInfo = true

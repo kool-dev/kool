@@ -92,8 +92,6 @@ func NewCloudCommand(cloud *Cloud) (cloudCmd *cobra.Command) {
 deployed: the logs and a shell of its containers, a tunnel to a port or to a
 database.
 
-Pick the environment with --domain, or set KOOL_DEPLOY_DOMAIN.
-
 Authenticate with kool cloud login to act as yourself, in every team you
 belong to, or with an API token in the KOOL_API_TOKEN environment variable:
 prefer it over --token, whose value shows up in the process list (ps) and in
@@ -203,7 +201,14 @@ kool cloud exec app -- sh`,
 // jsonOutput applies --json, which is --output json; another --output with
 // it is an error
 func (c *Cloud) jsonOutput(cmd *cobra.Command) error {
-	if !c.flags.JSON {
+	asked := c.flags.JSON
+	// a command's own --json (kool cloud tunnel's) hides the cloud-wide
+	// one, and must switch on JSON output just the same, before anything
+	// (the KOOL_API_URL notice, say) prints on stdout
+	if local := cmd.LocalNonPersistentFlags().Lookup("json"); local != nil && local.Changed && local.Value.String() == "true" {
+		asked = true
+	}
+	if !asked {
 		return nil
 	}
 

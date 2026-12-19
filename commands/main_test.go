@@ -12,5 +12,9 @@ import (
 func TestMain(m *testing.M) {
 	detectBuilder = func() cloud.BuilderInfo { return cloud.BuilderInfo{} }
 
+	// the tests check output without a terminal is plain, whatever the
+	// developer's shell asks for; a test that wants color sets it
+	_ = os.Unsetenv("CLICOLOR_FORCE")
+
 	os.Exit(m.Run())
 }

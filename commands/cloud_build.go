@@ -123,7 +123,7 @@ func (b *kloudBuild) Execute(args []string) (err error) {
 	id := strconv.Itoa(buildID)
 
 	d.Shell().Success(ui.DefaultSymbols().Success, " Build ", id, " is ready. Deploy it with:")
-	d.Shell().Info("  kool cloud deploy --use-build=", id)
+	d.Shell().Info("  ", d.Shell().Copyable("kool cloud deploy --use-build="+id))
 
 	if d.Shell().IsJSONOutput() {
 		err = printJSONResult(d.Shell(), buildResultJSON{

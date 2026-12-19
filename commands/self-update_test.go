@@ -115,3 +115,16 @@ func TestNewSelfUpdatePermissionErrorCommand(t *testing.T) {
 		t.Errorf("unexpected non-error executing self-update command")
 	}
 }
+
+func TestSelfUpdatePermissionDeniedSaysWhy(t *testing.T) {
+	f := newFakeKoolSelfUpdate("1.0.0", "1.0.1", errors.New("open /usr/local/bin/kool: permission denied"), nil)
+
+	if err := f.Execute(nil); err == nil || err.Error() != "kool self-update failed: (maybe try again with sudo)" {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	warnings := f.shell.(*shell.FakeShell).WarningLines
+	if len(warnings) != 1 || warnings[0] != "Error: open /usr/local/bin/kool: permission denied" {
+		t.Errorf("expected the permission error in the warning, got %q", warnings)
+	}
+}

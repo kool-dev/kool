@@ -44,7 +44,7 @@ func (s *KoolSelfUpdate) Execute(args []string) (err error) {
 
 	if latestVersion, err = s.updater.Update(currentVersion); err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "permission denied") {
-			s.Shell().Warning("Error: %s", err)
+			s.Shell().Warning("Error: ", err)
 
 			return fmt.Errorf("kool self-update failed: (maybe try again with sudo)")
 		}

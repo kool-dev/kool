@@ -4,8 +4,11 @@
 // so that every rule below holds everywhere:
 //
 //   - nothing but plain text without a terminal: no ANSI codes, no
-//     carriage-return redraws, no spinner frames (agents, CI, pipes);
-//   - no color with NO_COLOR set, or TERM=dumb;
+//     carriage-return redraws, no spinner frames (agents, CI, pipes),
+//     unless CLICOLOR_FORCE asks for color;
+//   - no color with NO_COLOR set, or TERM=dumb. CLICOLOR_FORCE asks for
+//     color without a terminal too (NO_COLOR still wins), and nothing else:
+//     no animation, no prompts;
 //   - no animation unless both stdout and stderr are terminals, and never
 //     with TERM=dumb or KOOL_ACCESSIBLE set (screen readers read spinner
 //     frames aloud);
@@ -48,15 +51,35 @@ func IsTerminal(streams ...any) bool {
 	return len(streams) > 0
 }
 
-// ColorEnabled tells whether stream may carry ANSI colors: it is a terminal,
-// NO_COLOR is not set (set at all, even empty, as kool always read it) and
-// TERM is not dumb
+// ColorForceEnv names the variable that asks for color when the output is
+// not a terminal (https://bixense.com/clicolors/)
+const ColorForceEnv = "CLICOLOR_FORCE"
+
+// ColorEnabled tells whether stream may carry ANSI colors: never with
+// NO_COLOR set (set at all, even empty, as kool always read it); always
+// with CLICOLOR_FORCE set to anything but "" or "0", as the user asked for
+// color in a pipe or a log; otherwise only on a terminal, and not with
+// TERM=dumb
 func ColorEnabled(stream any) bool {
 	if _, noColor := lookupEnv("NO_COLOR"); noColor {
 		return false
 	}
 
+	if ColorForced() {
+		return true
+	}
+
 	return !dumbTerminal() && IsTerminal(stream)
+}
+
+// ColorForced tells whether CLICOLOR_FORCE asks for color without a
+// terminal. It only ever adds color: animation and prompts still need a
+// terminal, and NO_COLOR still turns color off (ColorEnabled).
+func ColorForced() bool {
+	value, _ := lookupEnv(ColorForceEnv)
+	value = strings.TrimSpace(value)
+
+	return value != "" && value != "0"
 }
 
 // AnimationEnabled tells whether a spinner may redraw a line: stdout and

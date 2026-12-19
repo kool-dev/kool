@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"kool-dev/kool/core/shell"
@@ -450,5 +451,103 @@ func stubBuilder(t *testing.T) func() {
 
 	return func() {
 		buildPushImage, detectBuilder = originalBuild, originalDetect
+	}
+}
+
+func TestUsedBuildTipFollowsTheBuildsPlatform(t *testing.T) {
+	var build interface{} = "."
+
+	// a --use-build deploy to a cluster mixing architectures whose default
+	// is linux/amd64, from a Kool.dev Cloud that does not warn itself
+	created := func(t *testing.T, usedBuild string) *api.DeployCreateResponse {
+		t.Helper()
+
+		created := &api.DeployCreateResponse{}
+		if err := json.Unmarshal([]byte(`{"deploy":{"cluster":{"architectures":["amd64","arm64"],"platform":"linux/amd64"}},"build":`+usedBuild+`}`), created); err != nil {
+			t.Fatal(err)
+		}
+		return created
+	}
+
+	cases := []struct {
+		name      string
+		usedBuild string
+		shown     *api.BuildShowResponse
+		warnings  []api.ConfigIssue
+		services  map[string]*cloud.DeployConfigService
+		tip       string
+	}{
+		{
+			name:      "build for arm64: the tip names arm64, not the cluster's default",
+			usedBuild: `{"id":7,"platform":"linux/arm64","images":{"app":{"ref":"r/app:b7","source":"build","platform":"linux/arm64"}}}`,
+			tip:       "images built for linux/arm64 run only on its arm64 nodes. Pin app, worker there with `nodeSelector: {kubernetes.io/arch: arm64}`",
+		},
+		{
+			name:      "images from build/{id} when deploy/create sends none",
+			usedBuild: `{"id":7,"platform":"linux/arm64"}`,
+			shown:     &api.BuildShowResponse{Images: api.DeployImages{"app": {Ref: "r/app:b7", Source: "build", Platform: "linux/arm64"}}},
+			tip:       "kubernetes.io/arch: arm64",
+		},
+		{
+			name:      "a Kool.dev Cloud that validates kool.cloud.yml warns itself",
+			usedBuild: `{"id":7,"platform":"linux/arm64","images":{"app":{"ref":"r/app:b7","source":"build","platform":"linux/arm64"}}}`,
+			warnings:  []api.ConfigIssue{},
+		},
+		{
+			// recorded with the cluster's default, and no platform on its
+			// images: nothing tells what it was built for
+			name:      "multi-platform build",
+			usedBuild: `{"id":7,"platform":"linux/amd64","images":{"app":{"ref":"r/app:b7","source":"build"}}}`,
+		},
+		{
+			// --use-build deploys a service whose build is in
+			// docker-compose.yml only: the build holds its image
+			name:      "a service building in docker-compose.yml only",
+			usedBuild: `{"id":7,"images":{"web":{"ref":"r/web:b7","source":"build","platform":"linux/arm64"}}}`,
+			tip:       "Pin web there",
+		},
+		{
+			// a service left out of the deploy runs nowhere, but one taking
+			// its image from it does
+			name:      "a built service with deploy: false",
+			usedBuild: `{"id":7,"images":{"base":{"ref":"r/base:b7","source":"build","platform":"linux/arm64"}}}`,
+			services: map[string]*cloud.DeployConfigService{
+				"base": {Build: &build, Deploy: false},
+				"app":  {ImageFrom: "base"},
+			},
+			tip: "Pin app there",
+		},
+		{
+			name:      "images of several platforms",
+			usedBuild: `{"id":7,"images":{"app":{"ref":"r/app:b7","source":"build","platform":"linux/arm64"},"worker":{"ref":"r/worker:b7","source":"build","platform":"linux/amd64"}}}`,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			services := c.services
+			if services == nil {
+				services = map[string]*cloud.DeployConfigService{
+					"app":    {Build: &build},
+					"worker": {ImageFrom: "app"},
+					"nginx":  {Image: strPointer("nginx")},
+				}
+			}
+			d := deployWithServices(services)
+
+			deploy := created(t, c.usedBuild)
+			deploy.Warnings = c.warnings
+			d.usedBuildTip(deploy, c.shown)
+
+			fakeShell := d.shell.(*shell.FakeShell)
+			got := strings.Join(fakeShell.WarningLines, "\n")
+
+			if c.tip == "" && got != "" {
+				t.Errorf("expected no tip, got %q", got)
+			}
+			if c.tip != "" && !strings.Contains(got, c.tip) {
+				t.Errorf("expected a tip with %q, got %q", c.tip, got)
+			}
+		})
 	}
 }

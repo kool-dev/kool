@@ -27,9 +27,9 @@ func NewDeployExecCommand(deployExec *KoolDeployExec) (cmd *cobra.Command) {
 	cmd = &cobra.Command{
 		Use:   "exec SERVICE [--] [COMMAND] [ARG...]",
 		Short: "Run a command in a deployed service container",
-		Long: `After deploying an application to Kool.dev Cloud using 'kool cloud deploy',
-execute a COMMAND inside the specified SERVICE container (similar to an SSH session).
-Must use a KOOL_API_TOKEN environment variable for authentication.`,
+		Long: `Runs COMMAND (bash when none is given) in the SERVICE container that 'kool
+cloud deploy' deployed to the environment, like an SSH session: in a terminal
+it is interactive.`,
 		Example: `kool cloud exec app -- sh
 kool cloud exec app -- php artisan migrate --force`,
 		Args: cobra.MinimumNArgs(1),
@@ -86,13 +86,19 @@ func (e *KoolDeployExec) Execute(args []string) (err error) {
 
 	cluster := e.env.Get("KOOL_CLOUD_CLUSTER")
 
+	// the spinner ends before the session starts, and on every way out
+	wait := startWait(e.Shell(), "Connecting to "+service)
+	defer wait.Stop()
+
 	if cloudService, err = e.cloud.Authenticate(domain, service, cluster); err != nil {
 		return
 	}
 
 	defer e.cloud.Cleanup(e.Shell())
 
-	if kubectl, err = e.cloud.Kubectl(e.Shell()); err != nil {
+	kubectl, err = e.cloud.Kubectl(e.Shell())
+	wait.Stop()
+	if err != nil {
 		return
 	}
 

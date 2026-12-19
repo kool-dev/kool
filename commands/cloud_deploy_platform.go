@@ -187,6 +187,60 @@ func (d *KoolDeploy) buildPlatform(requested string, deployCreated *api.DeployCr
 	return
 }
 
+// usedBuildTip tips, for a --use-build deploy to a cluster mixing
+// architectures, which services running the build's images are not pinned
+// to the nodes that can run them: for the platform the build's images were
+// recorded with, never the cluster's default. As in buildPlatform, only for
+// a Kool.dev Cloud that does not warn about it itself.
+func (d *KoolDeploy) usedBuildTip(deployCreated *api.DeployCreateResponse, build *api.BuildShowResponse) {
+	if deployCreated.Warnings != nil {
+		return
+	}
+
+	var images api.DeployImages
+	if deployCreated.UsedBuild != nil {
+		images = deployCreated.UsedBuild.Images
+	}
+	if len(images) == 0 && build != nil {
+		images = build.Images
+	}
+
+	platform, built := recordedPlatform(images)
+	if platform == "" {
+		return
+	}
+
+	// the services the build holds images for, which may build in
+	// docker-compose.yml only: a --use-build deploy runs them all the same
+	if tip := mixedClusterTip(deployCreated.Deploy.Cluster.Architectures, platform, d.unpinnedAmong(built, platformArch(platform))); tip != "" {
+		d.Shell().Warning(tip)
+	}
+}
+
+// recordedPlatform is the one platform the built images of a build were
+// recorded with, and the services they are for, sorted; "" when they name
+// none, or more than one. The build's own platform field is not enough: a
+// multi-platform build is recorded with the cluster's default there, and
+// with no platform on its images.
+func recordedPlatform(images api.DeployImages) (platform string, services []string) {
+	for service, image := range images {
+		recorded := strings.TrimSpace(image.Platform)
+		if recorded == "" {
+			continue
+		}
+
+		if isMultiPlatform(recorded) || platformArch(recorded) == "" || (platform != "" && platform != recorded) {
+			return "", nil
+		}
+
+		platform = recorded
+		services = append(services, service)
+	}
+
+	sort.Strings(services)
+	return
+}
+
 // mixedClusterTip tells, on a cluster mixing architectures, which services
 // running the built image are not pinned to the nodes that can run it; ""
 // when the cluster is not mixed or every one is pinned
@@ -226,26 +280,41 @@ func (d *KoolDeploy) buildingServices() (names []string) {
 // nodeSelector does not pin kubernetes.io/arch to arch. A selector set on the
 // cluster is not visible from here; Kool.dev Cloud warns with it in mind.
 func (d *KoolDeploy) unpinnedServices(arch string) (names []string) {
-	building := d.buildingServices()
-	if len(building) == 0 {
+	return d.unpinnedAmong(d.buildingServices(), arch)
+}
+
+// unpinnedAmong lists the deployed services running a built image (the
+// built ones, and those taking their image from one with imageFrom) whose
+// nodeSelector in kool.cloud.yml does not pin kubernetes.io/arch to arch; a
+// built service kool.cloud.yml does not name pins nothing. A service with
+// deploy: false runs nowhere, though its image may serve one that runs.
+func (d *KoolDeploy) unpinnedAmong(built []string, arch string) (names []string) {
+	if len(built) == 0 {
 		return
 	}
 
-	isBuilding := make(map[string]bool, len(building))
-	for _, name := range building {
-		isBuilding[name] = true
+	var services map[string]*cloud.DeployConfigService
+	if d.cloudConfig != nil && d.cloudConfig.Cloud != nil {
+		services = d.cloudConfig.Cloud.Services
 	}
 
-	for name, svc := range d.cloudConfig.Cloud.Services {
-		if svc == nil {
-			continue
+	isBuilt := make(map[string]bool, len(built))
+	unpinned := map[string]bool{}
+	for _, name := range built {
+		isBuilt[name] = true
+		if svc := services[name]; svc == nil || (svc.Deploy != false && svc.NodeSelectorLabel("kubernetes.io/arch") != arch) {
+			unpinned[name] = true
 		}
+	}
 
-		runsBuilt := isBuilding[name] || isBuilding[svc.ImageFromService()]
-
-		if runsBuilt && svc.NodeSelectorLabel("kubernetes.io/arch") != arch {
-			names = append(names, name)
+	for name, svc := range services {
+		if svc != nil && svc.Deploy != false && !isBuilt[name] && isBuilt[svc.ImageFromService()] && svc.NodeSelectorLabel("kubernetes.io/arch") != arch {
+			unpinned[name] = true
 		}
+	}
+
+	for name := range unpinned {
+		names = append(names, name)
 	}
 
 	sort.Strings(names)

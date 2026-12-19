@@ -199,7 +199,7 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 	d.printDeployWarnings(deployCreated)
 
 	if deployCreated.LogsUrl != "" {
-		d.Shell().Info("Logs available at: ", deployCreated.LogsUrl)
+		d.Shell().Info("Logs available at: ", d.Shell().Copyable(deployCreated.LogsUrl))
 	}
 
 	// what the images are built for: --platform, else the cluster's own
@@ -231,6 +231,7 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 
 		// the build's images, which Kool.dev Cloud recorded with it
 		d.Shell().Info("Deploying the images of build ", d.flags.UseBuild, ": nothing to build.")
+		d.usedBuildTip(deployCreated, useBuild)
 
 		// what the deploy runs of the build, as Kool.dev Cloud recorded it
 		images = api.DeployImages{}
@@ -449,11 +450,11 @@ func (d *KoolDeploy) printDeploySummary(deployCreated *api.DeployCreateResponse)
 	d.Shell().Success(headline)
 
 	if url := strings.TrimSpace(deployCreated.Deploy.Url); url != "" {
-		progress(d.Shell(), "  Access your environment at:", url)
+		progress(d.Shell(), "  Access your environment at:", d.Shell().Copyable(url))
 	}
 
 	if logs := strings.TrimSpace(deployCreated.LogsUrl); logs != "" {
-		progress(d.Shell(), "  Deploy logs:", logs)
+		progress(d.Shell(), "  Deploy logs:", d.Shell().Copyable(logs))
 	}
 }
 

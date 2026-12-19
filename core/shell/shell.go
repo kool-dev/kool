@@ -48,6 +48,9 @@ type OutputWritter interface {
 	Warning(...interface{})
 	Success(...interface{})
 	Info(...interface{})
+	// Copyable marks text the user copies, a command or a URL, for a
+	// Warning, Success or Info line: cyan where those lines may be colored
+	Copyable(string) string
 }
 
 // Outputable implements basic output handlers
@@ -264,8 +267,9 @@ func (s *DefaultShell) diagnosticStream() io.Writer {
 	return s.outStream
 }
 
-// useColor returns whether color output should be applied: only on a
-// terminal, never with NO_COLOR set or TERM=dumb (ui.ColorEnabled)
+// useColor returns whether color output should be applied: on a terminal
+// that is not TERM=dumb, or anywhere with CLICOLOR_FORCE; never with
+// NO_COLOR set (ui.ColorEnabled)
 func (s *DefaultShell) useColor() bool {
 	stream := s.outputTerminal
 	if stream == nil {
@@ -333,31 +337,26 @@ func (s *DefaultShell) Error(err error) {
 	_, _ = fmt.Fprintln(s.diagnosticStream(), msg)
 }
 
-// Warning warning message
+// Warning warning message, in yellow where color is on
 func (s *DefaultShell) Warning(out ...interface{}) {
-	out = []interface{}{fmt.Sprint(out...)}
-	if s.useColor() {
-		out = []interface{}{color.New(color.Yellow).Sprint(out...)}
-	}
-	_, _ = fmt.Fprintln(s.diagnosticStream(), out...)
+	_, _ = fmt.Fprintln(s.diagnosticStream(), ui.NewStyle(s.useColor()).Yellow(fmt.Sprint(out...)))
 }
 
-// Success success message
+// Success success message, in green where color is on
 func (s *DefaultShell) Success(out ...interface{}) {
-	out = []interface{}{fmt.Sprint(out...)}
-	if s.useColor() {
-		out = []interface{}{color.New(color.Green).Sprint(out...)}
-	}
-	_, _ = fmt.Fprintln(s.diagnosticStream(), out...)
+	_, _ = fmt.Fprintln(s.diagnosticStream(), ui.NewStyle(s.useColor()).Green(fmt.Sprint(out...)))
 }
 
-// Info info message
+// Info info message: neutral progress, in the terminal's own color; a
+// command or a URL in it is marked with Copyable
 func (s *DefaultShell) Info(out ...interface{}) {
-	out = []interface{}{fmt.Sprint(out...)}
-	if s.useColor() {
-		out = []interface{}{color.New(color.Cyan).Sprint(out...)}
-	}
-	_, _ = fmt.Fprintln(s.diagnosticStream(), out...)
+	_, _ = fmt.Fprintln(s.diagnosticStream(), fmt.Sprint(out...))
+}
+
+// Copyable marks text the user copies, a command or a URL: cyan where the
+// lines of Warning, Success and Info may be colored
+func (s *DefaultShell) Copyable(text string) string {
+	return ui.NewStyle(s.useColor()).Cyan(text)
 }
 
 // Exec will execute the given command silently and return the combined
