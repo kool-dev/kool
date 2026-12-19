@@ -184,8 +184,10 @@ func stopFlagsAtFirstArg(cmd *cobra.Command) {
 
 // outputAsked reads the output mode asked for by a command that failed to
 // parse its flags or arguments. cobra stops at the first bad flag, so the
-// arguments are read again, unknown flags skipped, and what either read
-// counts, as the pre-run would take it: --json, else --output. asked is
+// arguments are read again, with every flag of the command known as cobra
+// knows it (a --container or --token takes the next argument, even one
+// such as --json) and unknown ones skipped, the last value of a flag
+// winning, as the pre-run would take them: --json, else --output. asked is
 // false when neither was given: KOOL_OUTPUT then decides, as it is.
 func outputAsked(cmd *cobra.Command, args []string) (asked, json bool) {
 	flags := pflag.NewFlagSet("output", pflag.ContinueOnError)
@@ -193,37 +195,45 @@ func outputAsked(cmd *cobra.Command, args []string) (asked, json bool) {
 	flags.SetOutput(io.Discard)
 	flags.Usage = func() {}
 
-	var jsonFlag, help bool
-	var output string
-	hasJSON := false
-	if flag := cmd.Flags().Lookup("json"); flag != nil && flag.Value.Type() == "bool" {
-		hasJSON = true
-		flags.BoolVar(&jsonFlag, "json", false, "")
+	var jsonFlag bool
+	copyFlag := func(flag *pflag.Flag) {
+		switch {
+		case flags.Lookup(flag.Name) != nil:
+		case flag.Name == "json" && flag.Value.Type() == "bool":
+			flags.BoolVarP(&jsonFlag, flag.Name, flag.Shorthand, false, "")
+		default:
+			flags.AddFlag(&pflag.Flag{Name: flag.Name, Shorthand: flag.Shorthand, NoOptDefVal: flag.NoOptDefVal, Value: &recoveredValue{}})
+		}
 	}
-	flags.StringVar(&output, "output", "", "")
-	flags.BoolVarP(&help, "help", "h", false, "")
+	cmd.Flags().VisitAll(copyFlag)
+	cmd.InheritedFlags().VisitAll(copyFlag)
 
-	// a later error (--help=bad) keeps what was read before it
+	// a later error (--json=invalid) keeps what was read before it
 	_ = flags.Parse(flagArgs(cmd, args))
 
-	// and what cobra read, before the flag it stopped at
-	if parsed := cmd.Flags().Lookup("json"); hasJSON && parsed.Changed && parsed.Value.String() == "true" {
-		jsonFlag = true
-	}
-	if parsed := cmd.Flags().Lookup("output"); parsed != nil && parsed.Changed && !flags.Changed("output") {
-		output = parsed.Value.String()
-		_ = flags.Set("output", output)
-	}
-
-	switch {
-	case jsonFlag:
+	switch output := flags.Lookup("output"); {
+	case flags.Changed("json") && jsonFlag:
 		return true, true
-	case flags.Changed("output"):
-		return true, strings.EqualFold(output, "json")
+	case output != nil && flags.Changed("output"):
+		return true, strings.EqualFold(output.Value.String(), "json")
 	}
 
 	return false, false
 }
+
+// recoveredValue is a flag value outputAsked takes as it is
+type recoveredValue struct {
+	value string
+}
+
+func (v *recoveredValue) String() string { return v.value }
+
+func (v *recoveredValue) Set(value string) error {
+	v.value = value
+	return nil
+}
+
+func (v *recoveredValue) Type() string { return "string" }
 
 // flagArgs are the arguments that can hold cmd's flags: all of them, up to
 // "--", or, for a command whose flags end at its first argument, those
@@ -260,20 +270,29 @@ func flagArgs(cmd *cobra.Command, args []string) (flags []string) {
 }
 
 // flagTakesValue tells whether arg is a flag of cmd given its value in the
-// next argument (--container worker, -c worker)
+// next argument: --container worker, -c worker, or a cluster of shorthands
+// whose last one takes it (-de KEY=value)
 func flagTakesValue(cmd *cobra.Command, arg string) bool {
-	if strings.Contains(arg, "=") {
-		return false
-	}
-
-	var flag *pflag.Flag
 	if name, long := strings.CutPrefix(arg, "--"); long {
-		flag = cmd.Flags().Lookup(name)
-	} else if short := strings.TrimPrefix(arg, "-"); len(short) == 1 {
-		flag = cmd.Flags().ShorthandLookup(short)
+		flag := cmd.Flags().Lookup(name)
+		return !strings.Contains(name, "=") && flag != nil && flag.NoOptDefVal == ""
 	}
 
-	return flag != nil && flag.NoOptDefVal == ""
+	shorthands := strings.TrimPrefix(arg, "-")
+	for i := 0; i < len(shorthands); i++ {
+		flag := cmd.Flags().ShorthandLookup(shorthands[i : i+1])
+		switch {
+		case flag == nil:
+			// unknown: nothing tells what it takes
+			return false
+		case flag.NoOptDefVal == "":
+			// it takes a value: the rest of the cluster, or the next
+			// argument when there is no rest
+			return i == len(shorthands)-1
+		}
+	}
+
+	return false
 }
 
 // helpSection is a section a command adds to its help, before LEARN MORE
