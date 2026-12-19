@@ -112,3 +112,30 @@ func TestCloudCommandJSONFlag(t *testing.T) {
 		t.Errorf("unexpected error: %v", err)
 	}
 }
+
+// a subcommand's own --json, like kool cloud tunnel's, hides the cloud-wide
+// one: it must still switch on JSON output before the cloud checks print
+func TestCloudCommandLocalJSONFlag(t *testing.T) {
+	root, cloud := newTestCloudCommand()
+	cloud.env.Set("KOOL_API_TOKEN", "env-token")
+
+	var localJSON bool
+	tunnel := &cobra.Command{Use: "tunnel", RunE: func(*cobra.Command, []string) error { return nil }}
+	tunnel.Flags().BoolVar(&localJSON, "json", false, "")
+	for _, c := range root.Commands() {
+		if c.Name() == "cloud" {
+			c.AddCommand(tunnel)
+		}
+	}
+
+	root.SetArgs([]string{"cloud", "tunnel", "--domain", "app.example.com", "--json"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !localJSON {
+		t.Fatal("expected the command's own --json to be parsed")
+	}
+	if cloud.env.Get("KOOL_OUTPUT") != "json" {
+		t.Errorf("expected a command's own --json to set JSON output, got %q", cloud.env.Get("KOOL_OUTPUT"))
+	}
+}
