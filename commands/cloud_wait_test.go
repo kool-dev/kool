@@ -10,6 +10,7 @@ import (
 	"kool-dev/kool/core/shell"
 	"kool-dev/kool/core/ui"
 	"kool-dev/kool/services/cloud/api"
+	"os"
 	"sync"
 	"testing"
 )
@@ -268,4 +269,32 @@ func (w *syncWriter) String() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return string(w.buf)
+}
+
+func TestStepSymbolFollowsTheColorOfItsStream(t *testing.T) {
+	t.Setenv("CLICOLOR_FORCE", "1")
+	t.Setenv("NO_COLOR", "")
+	if err := os.Unsetenv("NO_COLOR"); err != nil {
+		t.Fatal(err)
+	}
+
+	done := "\x1b[32m" + ui.DefaultSymbols().Success + "\x1b[0m Deploy created"
+
+	// --output json: the outcome line is a neutral Info line on stderr, so
+	// the step colors its symbol itself, as stderr may be
+	sh := &shell.FakeShell{MockIsJSONOutput: true, MockOutStream: io.Discard, MockErrStream: io.Discard}
+	startStep(sh, "Creating deploy").Done("Deploy created")
+	if len(sh.InfoLines) != 1 || sh.InfoLines[0] != done {
+		t.Errorf("expected the symbol colored on stderr's line, got %q", sh.InfoLines)
+	}
+	if len(sh.OutLines) != 0 {
+		t.Errorf("stdout must stay free for the JSON, got %q", sh.OutLines)
+	}
+
+	// text: the outcome line goes to stdout
+	sh = &shell.FakeShell{MockOutStream: io.Discard, MockErrStream: io.Discard}
+	startStep(sh, "Creating deploy").Done("Deploy created")
+	if len(sh.OutLines) != 1 || sh.OutLines[0] != done {
+		t.Errorf("expected the symbol colored on stdout's line, got %q", sh.OutLines)
+	}
 }

@@ -499,6 +499,13 @@ func TestUsedBuildTipFollowsTheBuildsPlatform(t *testing.T) {
 			usedBuild: `{"id":7,"platform":"linux/amd64","images":{"app":{"ref":"r/app:b7","source":"build"}}}`,
 		},
 		{
+			// --use-build deploys a service whose build is in
+			// docker-compose.yml only: the build holds its image
+			name:      "a service building in docker-compose.yml only",
+			usedBuild: `{"id":7,"images":{"web":{"ref":"r/web:b7","source":"build","platform":"linux/arm64"}}}`,
+			tip:       "Pin web there",
+		},
+		{
 			name:      "images of several platforms",
 			usedBuild: `{"id":7,"images":{"app":{"ref":"r/app:b7","source":"build","platform":"linux/arm64"},"worker":{"ref":"r/worker:b7","source":"build","platform":"linux/amd64"}}}`,
 		},

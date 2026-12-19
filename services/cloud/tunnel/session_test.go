@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -1453,6 +1454,9 @@ func TestRunAnimatedWaitEndsBeforeTheConnectionDetails(t *testing.T) {
 }
 
 func TestRunAnimatedWaitEndsOnFailure(t *testing.T) {
+	// whatever the developer's environment: the line is checked uncolored
+	t.Setenv("NO_COLOR", "1")
+
 	h := newHarness(t)
 	h.options.Animate = true
 	h.options.Dialer = failDialer{}
@@ -1462,9 +1466,32 @@ func TestRunAnimatedWaitEndsOnFailure(t *testing.T) {
 		t.Fatal("expected the unreachable cluster API error")
 	}
 
-	failed := ui.DefaultSymbols().Failure + ` Could not open a tunnel to service "database" of app.example.com` + "\n"
-	if errOut := h.err.String(); !strings.HasSuffix(errOut, "\r\x1b[K"+failed) {
+	// the spinner line is cleared, then one line tells what failed, with
+	// how long it took when that was two seconds or more
+	failed := regexp.MustCompile(`\r\x1b\[K` + regexp.QuoteMeta(ui.DefaultSymbols().Failure+` Could not open a tunnel to service "database" of app.example.com`) + `( \([0-9.hms]+\))?\n$`)
+	if errOut := h.err.String(); !failed.MatchString(errOut) {
 		t.Errorf("the spinner must give way to one line telling what failed, before the error is printed; got %q", errOut)
+	}
+}
+
+func TestRunAnimatedWaitFailureColorsTheSymbolOnly(t *testing.T) {
+	t.Setenv("CLICOLOR_FORCE", "1")
+	t.Setenv("NO_COLOR", "")
+	if err := os.Unsetenv("NO_COLOR"); err != nil {
+		t.Fatal(err)
+	}
+
+	h := newHarness(t)
+	h.options.Animate = true
+	h.options.Dialer = failDialer{}
+	h.start()
+
+	if err := h.wait(t); err == nil {
+		t.Fatal("expected the unreachable cluster API error")
+	}
+
+	if errOut := h.err.String(); !strings.Contains(errOut, "\r\x1b[K\x1b[31m"+ui.DefaultSymbols().Failure+"\x1b[0m Could not open a tunnel to") {
+		t.Errorf("expected the red symbol on the failure line, got %q", errOut)
 	}
 }
 
