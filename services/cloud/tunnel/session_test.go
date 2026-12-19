@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"kool-dev/kool/core/ui"
 	"kool-dev/kool/services/cloud/api"
 	"net"
 	"net/http"
@@ -1461,8 +1462,26 @@ func TestRunAnimatedWaitEndsOnFailure(t *testing.T) {
 		t.Fatal("expected the unreachable cluster API error")
 	}
 
-	if errOut := h.err.String(); !strings.HasSuffix(errOut, "\r\x1b[K") {
-		t.Errorf("the spinner must be cleared before the error is printed, got %q", errOut)
+	failed := ui.DefaultSymbols().Failure + ` Could not open a tunnel to service "database" of app.example.com` + "\n"
+	if errOut := h.err.String(); !strings.HasSuffix(errOut, "\r\x1b[K"+failed) {
+		t.Errorf("the spinner must give way to one line telling what failed, before the error is printed; got %q", errOut)
+	}
+}
+
+func TestRunAnimatedWaitCtrlCLeavesNoLine(t *testing.T) {
+	h := newHarness(t)
+	h.panel.openReady = false
+	h.panel.startingRefreshes = 1 << 30
+	h.options.Animate = true
+	h.start()
+
+	h.err.waitFor(t, "Waiting for the target to be ready")
+	if err := h.stop(t); err != nil {
+		t.Fatalf("Ctrl-C must end without error, got %v", err)
+	}
+
+	if errOut := h.err.String(); !strings.HasSuffix(errOut, "\r\x1b[K") || strings.Contains(errOut, "Could not open") {
+		t.Errorf("a Ctrl-C while opening is no failure: the spinner just goes; got %q", errOut)
 	}
 }
 

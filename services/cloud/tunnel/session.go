@@ -237,9 +237,15 @@ func Run(ctx context.Context, o Options) (err error) {
 		}
 	}()
 
-	// the spinner ends before the connection details, and on every way out
+	// the spinner ends before the connection details, and on every way
+	// out: on a failure, with a line telling what could not open
 	r.startWait("Opening a tunnel to " + describeRequest(o.Request))
-	defer r.endWait()
+	defer func() {
+		if err != nil && ctx.Err() == nil {
+			r.failWait("Could not open a tunnel to " + describeRequest(o.Request))
+		}
+		r.endWait()
+	}()
 
 	if err = r.open(ctx); err != nil {
 		if ctx.Err() != nil {
@@ -772,7 +778,7 @@ func (r *runner) progress(format string, args ...any) {
 func (r *runner) startWait(text string) {
 	if r.o.Animate {
 		r.outMu.Lock()
-		r.wait = ui.StartStep(ui.StepOptions{Out: r.o.Err, Live: r.o.Err, Animate: true, Symbols: ui.DefaultSymbols()}, text)
+		r.wait = ui.StartStep(ui.StepOptions{Out: r.o.Err, Live: r.o.Err, Animate: true, Style: ui.StyleFor(r.o.Err), Symbols: ui.DefaultSymbols()}, text)
 		r.outMu.Unlock()
 		return
 	}
@@ -792,6 +798,18 @@ func (r *runner) status(text string) {
 	}
 
 	_, _ = fmt.Fprintf(r.o.Err, "%s...\n", text)
+}
+
+// failWait ends the spinner with the line "✗ text"; nothing once it ended
+func (r *runner) failWait(text string) {
+	r.outMu.Lock()
+	wait := r.wait
+	r.wait = nil
+	r.outMu.Unlock()
+
+	if wait != nil {
+		wait.Fail(text)
+	}
 }
 
 // endWait ends the spinner, leaving no line; it may be called more than
