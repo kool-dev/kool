@@ -6,6 +6,7 @@ import (
 	"io"
 	"kool-dev/kool/core/builder"
 	"kool-dev/kool/core/environment"
+	"kool-dev/kool/core/ui"
 	"os"
 	"os/exec"
 	"reflect"
@@ -339,16 +340,22 @@ func TestPrintfShell(t *testing.T) {
 
 func TestErrorShell(t *testing.T) {
 	o, b := newTestingOutputShell()
+	errOut := bytes.NewBufferString("")
+	o.SetErrStream(errOut)
 
 	o.Error(errors.New("testing error"))
 
-	output, err := readOutput(b)
+	if b.Len() != 0 {
+		t.Errorf("an error goes to stderr, got %q on stdout", b.String())
+	}
+
+	output, err := readOutput(errOut)
 
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	expected := "error: testing error"
+	expected := ui.DefaultSymbols().Failure + " testing error"
 
 	if output != expected {
 		t.Errorf("expecting output '%s', got '%s'", expected, output)
@@ -432,6 +439,7 @@ func TestColorDisabledOnNonTTY(t *testing.T) {
 
 	outBuf := bytes.NewBufferString("")
 	s.SetOutStream(outBuf)
+	s.SetErrStream(outBuf)
 
 	s.Error(errors.New("test"))
 

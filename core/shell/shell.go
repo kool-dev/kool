@@ -314,7 +314,20 @@ func jsonErrorMessage(err error) string {
 	return strings.TrimSpace(msg)
 }
 
-// Error error output
+// useErrorColor tells whether an error, written to stderr, may be colored
+// (ui.ColorEnabled)
+func (s *DefaultShell) useErrorColor() bool {
+	stream := s.errorTerminal
+	if stream == nil {
+		stream = s.errStream
+	}
+	return color.Enable && ui.ColorEnabled(stream)
+}
+
+// Error prints an error on stderr: in JSON output mode, as one JSON object
+// (error, suggestions and the fields the error carries); otherwise in text,
+// "✗ what failed", then its details (logs, docs, usage) and the hint last
+// (errorText)
 func (s *DefaultShell) Error(err error) {
 	var reported ReportedError
 	if errors.As(err, &reported) {
@@ -330,11 +343,7 @@ func (s *DefaultShell) Error(err error) {
 		_ = json.NewEncoder(s.ErrStream()).Encode(out)
 		return
 	}
-	msg := fmt.Sprintf("error: %v", err)
-	if s.useColor() {
-		msg = color.New(color.BgRed, color.FgWhite).Sprint(msg)
-	}
-	_, _ = fmt.Fprintln(s.diagnosticStream(), msg)
+	_, _ = fmt.Fprint(s.ErrStream(), errorText(err, ui.DefaultSymbols(), ui.NewStyle(s.useErrorColor())))
 }
 
 // Warning warning message, in yellow where color is on

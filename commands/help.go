@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"kool-dev/kool/core/environment"
+	"kool-dev/kool/core/shell"
 	"kool-dev/kool/core/ui"
 	"strings"
 
@@ -94,6 +95,112 @@ func setupHelp(root *cobra.Command) {
 		renderUsage(cmd, cmd.OutOrStderr())
 		return nil
 	})
+
+	// a usage error is printed by main with the error, how to call the
+	// command and where its help is (usageError), never by cobra before it
+	root.SilenceUsage = true
+	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		return newUsageError(cmd, err)
+	})
+}
+
+// usageError is an error in how a command was called: an unknown flag, a
+// wrong number of arguments, an unknown subcommand. Its message is the
+// error's own, so the JSON error object is too; its text form adds how to
+// call the command and where its help is.
+type usageError struct {
+	err   error
+	usage string
+	help  string
+}
+
+func newUsageError(cmd *cobra.Command, err error) error {
+	var known *usageError
+	if err == nil || errors.As(err, &known) {
+		return err
+	}
+
+	return &usageError{err: err, usage: usageLine(cmd), help: cmd.CommandPath() + " --help"}
+}
+
+func (e *usageError) Error() string { return e.err.Error() }
+
+func (e *usageError) Unwrap() error { return e.err }
+
+// TextDetails tells how to call the command and where its help is
+func (e *usageError) TextDetails() []shell.ErrorDetail {
+	return []shell.ErrorDetail{
+		{Label: "Usage", Value: e.usage},
+		{Label: "Help", Value: e.help, Copyable: true},
+	}
+}
+
+// executeRoot runs root with args, as cobra's Execute does, and makes an
+// error in how a command was called a usageError: one cobra returned
+// before the pre-run hooks, which silence usage once they run. A usage
+// error under --json (or --output json, or KOOL_OUTPUT=json) sets the JSON
+// output mode, which the pre-run hooks did not get to, so main prints it as
+// the JSON error object; --output text wins over KOOL_OUTPUT=json, as in
+// the pre-run.
+func executeRoot(root *cobra.Command, args []string) error {
+	cmd, err := root.ExecuteC()
+	if err == nil {
+		return nil
+	}
+
+	if cmd != nil && cmd != root && !cmd.SilenceUsage {
+		err = newUsageError(cmd, err)
+	}
+
+	var usage *usageError
+	if cmd != nil && errors.As(err, &usage) {
+		env := environment.NewEnvStorage()
+		if asked, json := outputAsked(cmd, args); asked {
+			if json {
+				env.Set("KOOL_OUTPUT", "json")
+			} else {
+				env.Set("KOOL_OUTPUT", "text")
+			}
+		}
+	}
+
+	return err
+}
+
+// outputAsked reads the output mode from the arguments of a command that
+// failed to parse them: flag parsing stops at the first bad flag, so a
+// --json or --output after it is read here, unknown flags skipped. asked
+// is false when neither was given.
+func outputAsked(cmd *cobra.Command, args []string) (asked, json bool) {
+	flags := pflag.NewFlagSet("output", pflag.ContinueOnError)
+	flags.ParseErrorsAllowlist.UnknownFlags = true
+	flags.SetOutput(io.Discard)
+	flags.Usage = func() {}
+
+	var jsonFlag, help bool
+	var output string
+	if flag := cmd.Flags().Lookup("json"); flag != nil && flag.Value.Type() == "bool" {
+		flags.BoolVar(&jsonFlag, "json", false, "")
+	}
+	flags.StringVar(&output, "output", "", "")
+	flags.BoolVarP(&help, "help", "h", false, "")
+
+	if flags.Parse(args) != nil {
+		// what cobra parsed, before the bad flag
+		if jsonOutputRequested(cmd) {
+			return true, true
+		}
+		return false, false
+	}
+
+	switch {
+	case jsonFlag:
+		return true, true
+	case flags.Changed("output"):
+		return true, strings.EqualFold(output, "json")
+	}
+
+	return false, false
 }
 
 // helpSection is a section a command adds to its help, before LEARN MORE
@@ -145,11 +252,10 @@ func subcommandArgs(cmd *cobra.Command, args []string) error {
 
 	// cobra validates arguments before the pre-run hooks apply the output
 	// mode: apply it here, so main prints the error as asked. JSON is the
-	// JSON object on stderr, with no text usage; --output text overrides
-	// KOOL_OUTPUT=json, as the root pre-run does.
+	// JSON object on stderr; --output text overrides KOOL_OUTPUT=json, as
+	// the root pre-run does.
 	if jsonOutputRequested(cmd) {
 		environment.NewEnvStorage().Set("KOOL_OUTPUT", "json")
-		cmd.SilenceUsage = true
 	} else if output := cmd.Flags().Lookup("output"); output != nil && output.Changed {
 		environment.NewEnvStorage().Set("KOOL_OUTPUT", "text")
 	}

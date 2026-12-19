@@ -192,7 +192,7 @@ cloud native applications.`,
 // Execute proxies the call to cobra root command
 func Execute() error {
 	setRecursiveCall(rootCmd)
-	return rootCmd.Execute()
+	return executeRoot(rootCmd, os.Args[1:])
 }
 
 func setRecursiveCall(root *cobra.Command) {
@@ -227,7 +227,7 @@ func setRecursiveCall(root *cobra.Command) {
 
 		AddCommands(childRoot)
 
-		return childRoot.Execute()
+		return executeRoot(childRoot, args)
 	}
 }
 
