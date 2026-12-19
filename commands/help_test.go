@@ -136,7 +136,7 @@ func TestUnknownSubcommandFailsWithSuggestions(t *testing.T) {
 	for _, c := range cases {
 		root, out := newHelpTestRoot(t, c.args...)
 
-		err := root.Execute()
+		err := executeRoot(root, c.args)
 		if err == nil {
 			t.Fatalf("kool %v succeeded: a typo must not exit 0", c.args)
 		}
@@ -149,11 +149,33 @@ func TestUnknownSubcommandFailsWithSuggestions(t *testing.T) {
 			t.Errorf("kool %v: no suggestion of %q in %q", c.args, c.suggest, err)
 		}
 
-		usage := out.String()
-		if !strings.HasPrefix(usage, "Usage:  kool ") || !strings.Contains(usage, "--help' for more.") || strings.Contains(usage, "FLAGS") {
-			t.Errorf("kool %v: expected the short usage, got:\n%s", c.args, usage)
+		// the short usage is part of the error, printed by main
+		if out.Len() != 0 {
+			t.Errorf("kool %v: cobra must print nothing before the error, got:\n%s", c.args, out.String())
+		}
+		text := errorTextOf(t, err)
+		if !strings.Contains(text, "\n  Usage:  kool ") || !strings.Contains(text, " --help\n") || strings.Contains(text, "FLAGS") {
+			t.Errorf("kool %v: expected the short usage with the error, got:\n%s", c.args, text)
 		}
 	}
+}
+
+// errorTextOf is err as main prints it in text, on stderr
+func errorTextOf(t *testing.T, err error) string {
+	t.Helper()
+	t.Setenv("KOOL_OUTPUT", "text")
+
+	var out, errOut bytes.Buffer
+	sh := shell.NewShell()
+	sh.SetOutStream(&out)
+	sh.SetErrStream(&errOut)
+	sh.Error(err)
+
+	if out.Len() != 0 {
+		t.Errorf("an error must print nothing on stdout, got %q", out.String())
+	}
+
+	return errOut.String()
 }
 
 func TestRootUnknownCommandSuggests(t *testing.T) {
@@ -367,9 +389,11 @@ func TestUnknownSubcommandWithJSONOutputFromEnvironment(t *testing.T) {
 func TestUnknownSubcommandOutputTextOverridesEnvironment(t *testing.T) {
 	t.Setenv("KOOL_OUTPUT", "json")
 
-	root, out := newHelpTestRoot(t, "cloud", "deplyo", "--output", "text")
+	args := []string{"cloud", "deplyo", "--output", "text"}
+	root, _ := newHelpTestRoot(t, args...)
 
-	if err := root.Execute(); err == nil || !strings.HasPrefix(err.Error(), `unknown command "deplyo"`) {
+	err := executeRoot(root, args)
+	if err == nil || !strings.HasPrefix(err.Error(), `unknown command "deplyo"`) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -377,7 +401,7 @@ func TestUnknownSubcommandOutputTextOverridesEnvironment(t *testing.T) {
 		t.Errorf("expected --output text to win over KOOL_OUTPUT=json for main to print the error, got %q", env)
 	}
 
-	if !strings.HasPrefix(out.String(), "Usage:  kool cloud") {
-		t.Errorf("expected the text usage with --output text, got %q", out.String())
+	if text := errorTextOf(t, err); !strings.Contains(text, "  Usage:  kool cloud <command>") {
+		t.Errorf("expected the text usage with --output text, got %q", text)
 	}
 }

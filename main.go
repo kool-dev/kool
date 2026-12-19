@@ -14,12 +14,9 @@ func main() {
 	log.SetFlags(log.Ldate | log.Ltime | log.Lmicroseconds)
 
 	if err := commands.Execute(); err != nil {
-		s := shell.NewShell()
-		if s.IsJSONOutput() {
-			s.Error(err)
-		} else {
-			s.Println(err)
-		}
+		// on stderr: one JSON object with --output json, else the error
+		// and its details in text
+		shell.NewShell().Error(err)
 		code := 1
 		var ex shell.ErrExitable
 		if errors.As(err, &ex) {
