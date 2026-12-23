@@ -73,3 +73,23 @@ func TestMergerMapNestedOverride(t *testing.T) {
 
 	testMerger(t, foo, bar, expected)
 }
+
+func TestMergerMapKeyEqualToExistingValue(t *testing.T) {
+	// "b" is a value of "a" in the destination, and also the key being
+	// merged: only keys may be matched, never values
+	foo := "a: b\nb: 1"
+	bar := "b: 2"
+	expected := "a: b\nb: 2"
+
+	testMerger(t, foo, bar, expected)
+}
+
+func TestMergerMapNewKeyEqualToExistingValue(t *testing.T) {
+	// the value "b" must not be taken for the key "b" when it is the last
+	// node of the destination either
+	foo := "a: b"
+	bar := "b: 2"
+	expected := "a: b\nb: 2"
+
+	testMerger(t, foo, bar, expected)
+}
