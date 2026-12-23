@@ -58,8 +58,9 @@ func (m *DefaultMerger) Merge(src *yaml.Node, dst *yaml.Node) (err error) {
 
 		for tag, index := range mapInfo {
 			var exists = false
-			for i, nd := range dst.Content {
-				if tag == nd.Value {
+			// keys sit at even positions; values must never be matched
+			for i = 0; i < len(dst.Content)-1; i += 2 {
+				if nd := dst.Content[i]; tag == nd.Value {
 					m.mergeComments(src.Content[index], nd)
 
 					if err = m.Merge(src.Content[index+1], dst.Content[i+1]); err != nil {
