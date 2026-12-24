@@ -23,6 +23,7 @@ const watchSyncTimeout = 20 * time.Second
 // Outcomes of the watch block of a deploy, in its --json result
 const (
 	watchSyncWatching    = "watching"
+	watchSyncPaused      = "paused"
 	watchSyncPlanLimit   = "plan_limit"
 	watchSyncUnavailable = "unavailable"
 	watchSyncUnsupported = "unsupported"
@@ -69,19 +70,37 @@ func (d *KoolDeploy) syncWatch() (result *watchSyncResult) {
 	var apiErr *api.ErrAPI
 	switch {
 	case err == nil && answer != nil && answer.Warning != nil:
+		d.watchNote(answer.Note)
 		return d.watchPlanLimit(declared, domain, answer.Warning.Message, answer.Warning.NextPlan, answer.Warning.UpgradeURL)
 
 	case err == nil:
+		note := ""
+		if answer != nil {
+			note = d.watchNote(answer.Note)
+		}
 		if !declared {
 			return nil
 		}
-		result = &watchSyncResult{Status: watchSyncWatching}
+
+		result = &watchSyncResult{Status: watchSyncWatching, Message: note}
 		if answer != nil && answer.Site != nil {
 			result.SiteID, result.URL = answer.Site.ID, answer.Site.URL
+			if answer.Site.Status == "paused" {
+				result.Status = watchSyncPaused
+			}
 		}
+		if note != "" {
+			// the note says what became of the site
+			return result
+		}
+
 		what := domain
 		if result.URL != "" {
 			what = result.URL
+		}
+		if result.Status == watchSyncPaused {
+			progress(d.Shell(), "  Kool Watch:", what+" is paused (see", d.Shell().Copyable("kool cloud watch status")+")")
+			return result
 		}
 		progress(d.Shell(), "  Kool Watch:", "watching "+what+" (see", d.Shell().Copyable("kool cloud watch status")+")")
 		return result
@@ -106,6 +125,16 @@ func (d *KoolDeploy) syncWatch() (result *watchSyncResult) {
 	message := watchErrorMessage(err)
 	d.Shell().Warning(fmt.Sprintf("Kool Watch: the watch block of kool.cloud.yml was not applied (%s). The deploy is done; the next one tries again.", message))
 	return &watchSyncResult{Status: watchSyncFailed, Message: message}
+}
+
+// watchNote prints the note Kool Watch sent with the sync (a site a person
+// paused, which the file does not resume), as one line; it returns the
+// note, empty when there is none
+func (d *KoolDeploy) watchNote(note string) string {
+	if note = strings.Join(strings.Fields(note), " "); note != "" {
+		d.Shell().Info("Kool Watch: " + note)
+	}
+	return note
 }
 
 // watchPlanLimit tells that the team's Watch plan has no room for the
