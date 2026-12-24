@@ -6,7 +6,9 @@ List the incidents of the watched sites
 
 Lists the latest incidents of the team's watched sites (a site down, slow,
 its DNS changed, its certificate expiring or invalid), newest first; --open
-only the ones still going on, --site only one site's.
+only the ones still going on. Only the site of --site, else the site of the
+environment of --domain (or KOOL_DEPLOY_DOMAIN) when one is set; --all lists
+every site's.
 
 With --json, the answer of Kool.dev Cloud is printed on stdout as it is:
 {incidents}.
@@ -19,12 +21,14 @@ kool cloud watch incidents
 
 ```
   kool cloud watch incidents --open
+  kool cloud watch incidents --domain app.example.com
   kool cloud watch incidents --site 12 --json
 ```
 
 ### Options
 
 ```
+      --all           Every site's incidents, even with an environment set
   -h, --help          help for incidents
       --limit int     How many incidents to list (default 20)
       --open          Only the incidents still going on

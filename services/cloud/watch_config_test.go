@@ -32,6 +32,8 @@ func TestParseWatchConfig(t *testing.T) {
 		{name: "yaml merge", yml: "x-watch: &w\n  path: /up\nwatch:\n  <<: *w\n  slow_ms: 30000\n", payload: map[string]any{"path": "/up", "slow_ms": 30000}},
 		{name: "alias", yml: "x-watch: &w\n  path: /up\nwatch: *w\n", payload: map[string]any{"path": "/up"}},
 
+		{name: "a merge of itself", yml: "watch: &w\n  <<: *w\n  path: /up\n", errs: []string{"kool.cloud.yml:2:3:", "`watch` merges itself"}},
+		{name: "the same mapping merged twice", yml: "x-w: &w\n  path: /up\nwatch:\n  <<: [*w, *w]\n", payload: map[string]any{"path": "/up"}},
 		{name: "empty block", yml: "watch:\n", errs: []string{"kool.cloud.yml:1:1:", "`watch` is empty", "watch: true"}},
 		{name: "a string", yml: "watch: yes\n", errs: []string{"must be true or a map", `"yes"`}},
 		{name: "a list", yml: "watch: [path]\n", errs: []string{"must be true or a map"}},

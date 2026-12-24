@@ -11,6 +11,7 @@ import (
 	"kool-dev/kool/services/cloud"
 	"kool-dev/kool/services/cloud/api"
 	"net/http"
+	neturl "net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -250,11 +251,14 @@ func NewCloudWatchIncidentsCommand(w *KoolCloudWatch) *cobra.Command {
 		Short: "List the incidents of the watched sites",
 		Long: `Lists the latest incidents of the team's watched sites (a site down, slow,
 its DNS changed, its certificate expiring or invalid), newest first; --open
-only the ones still going on, --site only one site's.
+only the ones still going on. Only the site of --site, else the site of the
+environment of --domain (or KOOL_DEPLOY_DOMAIN) when one is set; --all lists
+every site's.
 
 With --json, the answer of Kool.dev Cloud is printed on stdout as it is:
 {incidents}.`,
 		Example: `  kool cloud watch incidents --open
+  kool cloud watch incidents --domain app.example.com
   kool cloud watch incidents --site 12 --json`,
 		Args: cobra.NoArgs,
 		RunE: watchRun(w),
@@ -264,6 +268,7 @@ With --json, the answer of Kool.dev Cloud is printed on stdout as it is:
 
 	cmd.Flags().BoolVar(&w.Flags.Open, "open", false, "Only the incidents still going on")
 	cmd.Flags().StringVar(&w.Flags.Site, "site", "", "Only the incidents of this site (its id, name or URL)")
+	cmd.Flags().BoolVar(&w.Flags.All, "all", false, "Every site's incidents, even with an environment set")
 	cmd.Flags().IntVar(&w.Flags.Limit, "limit", 20, "How many incidents to list")
 
 	return cmd
@@ -751,17 +756,48 @@ func (w *KoolCloudWatch) resolveSite(ctx context.Context, ref string) (*api.Watc
 	return nil, fmt.Errorf("%q names %d sites (ids %s): pass the id instead", ref, len(matches), strings.Join(ids, ", "))
 }
 
-// siteMatches tells whether ref names the site: its name, its URL (with or
-// without the scheme and the trailing slash) or its environment
+// siteMatches tells whether ref names the site: its name or its
+// environment (a domain, in any case), or its URL, with or without the
+// scheme and the trailing slash, whose path and query keep their case
 func siteMatches(site api.WatchSite, ref string) bool {
-	bare := func(s string) string {
-		s = strings.ToLower(strings.TrimSpace(s))
-		s = strings.TrimPrefix(strings.TrimPrefix(s, "https://"), "http://")
-		return strings.TrimSuffix(s, "/")
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return false
 	}
 
-	ref = bare(ref)
-	return ref != "" && (bare(site.Name) == ref || bare(site.URL) == ref || bare(site.EnvironmentDomain()) == ref)
+	if strings.EqualFold(ref, strings.TrimSpace(site.Name)) || strings.EqualFold(ref, site.EnvironmentDomain()) {
+		return true
+	}
+
+	given, ok := comparableURL(ref)
+	if !ok {
+		return false
+	}
+	watched, ok := comparableURL(site.URL)
+	return ok && given == watched
+}
+
+// comparableURL is a URL as siteMatches compares it: no scheme, the host
+// lowercased, the path and query as they are, no trailing slash
+func comparableURL(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", false
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+
+	parsed, err := neturl.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return "", false
+	}
+
+	comparable := strings.ToLower(parsed.Host) + strings.TrimSuffix(parsed.EscapedPath(), "/")
+	if parsed.RawQuery != "" {
+		comparable += "?" + parsed.RawQuery
+	}
+	return comparable, true
 }
 
 // incidents lists the incidents
@@ -775,11 +811,20 @@ func (w *KoolCloudWatch) incidents(args []string) (err error) {
 		return fmt.Errorf("--limit takes 1 to 100; got %d", w.Flags.Limit)
 	}
 
-	if w.Flags.changed["site"] {
+	switch {
+	case w.Flags.changed["site"]:
 		if strings.TrimSpace(w.Flags.Site) == "" {
 			return errors.New("--site takes a site: its id, name or URL, as 'kool cloud watch status' shows it")
 		}
 		site, siteErr := w.resolveSite(ctx, w.Flags.Site)
+		if siteErr != nil {
+			return siteErr
+		}
+		filter.SiteID = site.ID
+
+	case !w.Flags.All && w.domain() != "":
+		// the environment's, as the other watch commands
+		site, siteErr := w.resolveSite(ctx, "")
 		if siteErr != nil {
 			return siteErr
 		}
