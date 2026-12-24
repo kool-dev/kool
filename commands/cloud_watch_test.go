@@ -256,6 +256,29 @@ func TestCloudWatchEnableRefusesBadFlags(t *testing.T) {
 	}
 }
 
+func TestCloudWatchRangeFlagsMatchThePanel(t *testing.T) {
+	for _, tc := range []struct {
+		flag       string
+		slow, wait int
+		ok         bool
+	}{
+		{"slow-ms", 99, 0, false}, {"slow-ms", 100, 0, true}, {"slow-ms", 30000, 0, true}, {"slow-ms", 30001, 0, false},
+		{"alert-delay", 0, -1, false}, {"alert-delay", 0, 0, true}, {"alert-delay", 0, 60, true}, {"alert-delay", 0, 61, false},
+	} {
+		cmd, _, _ := fakeWatch(&fakeWatchAPI{}, "app.acme.com", (*KoolCloudWatch).enable)
+		cmd.Flags.SlowMS, cmd.Flags.AlertDelay = tc.slow, tc.wait
+		cmd.Flags.changed = map[string]bool{tc.flag: true}
+
+		settings, err := cmd.settings()
+		if tc.ok != (err == nil) {
+			t.Errorf("--%s %d/%d: ok %v, got %v", tc.flag, tc.slow, tc.wait, tc.ok, err)
+		}
+		if tc.ok && len(settings) != 1 {
+			t.Errorf("--%s: expected one setting, got %v", tc.flag, settings)
+		}
+	}
+}
+
 func testPlanLimitError() *api.ErrAPI {
 	return &api.ErrAPI{
 		Status: 402, Code: "plan_limit", Message: "The free plan covers 2 sites.",
