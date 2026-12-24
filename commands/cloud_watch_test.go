@@ -445,6 +445,24 @@ func TestCloudWatchIncidents(t *testing.T) {
 		t.Errorf("unexpected filter %+v", filter)
 	}
 
+	// the environment's, by default, with one set; --all every site's
+	fake.calls = nil
+	cmd, _, _ = fakeWatch(fake, "app.acme.com", (*KoolCloudWatch).incidents)
+	if err := cmd.Execute(nil); err != nil {
+		t.Fatal(err)
+	}
+	if filter := fake.filters[2]; filter.SiteID != 12 || strings.Join(fake.calls, ",") != "sites,incidents" {
+		t.Errorf("expected the environment's site, got %+v (%v)", filter, fake.calls)
+	}
+	cmd, _, _ = fakeWatch(fake, "app.acme.com", (*KoolCloudWatch).incidents)
+	cmd.Flags.All = true
+	if err := cmd.Execute(nil); err != nil {
+		t.Fatal(err)
+	}
+	if filter := fake.filters[3]; filter.SiteID != 0 {
+		t.Errorf("expected --all to list every site's, got %+v", filter)
+	}
+
 	// --json: the answer only
 	cmd, sh, table := fakeWatch(fake, "", (*KoolCloudWatch).incidents)
 	sh.MockIsJSONOutput = true
@@ -495,6 +513,26 @@ func TestCloudWatchIncidentAndAck(t *testing.T) {
 	cmd, _, _ = fakeWatch(fake, "", (*KoolCloudWatch).ack)
 	if err := cmd.Execute([]string{"x"}); err == nil || !strings.Contains(err.Error(), "the id of an incident") {
 		t.Errorf("expected the bad-id error, got %v", err)
+	}
+}
+
+func TestSiteMatches(t *testing.T) {
+	site := api.WatchSite{Name: "App.Acme.com", URL: "https://App.Acme.com/Health?token=ABC", Environment: strp("app.acme.com")}
+
+	for ref, want := range map[string]bool{
+		"app.acme.com":                          true,
+		"APP.ACME.COM":                          true,
+		"https://app.acme.com/Health?token=ABC": true,
+		"http://APP.acme.com/Health?token=ABC/": false,
+		"app.acme.com/Health?token=ABC":         true,
+		"app.acme.com/health?token=abc":         false,
+		"https://app.acme.com/Health":           false,
+		"other.acme.com":                        false,
+		"":                                      false,
+	} {
+		if got := siteMatches(site, ref); got != want {
+			t.Errorf("%q: got %v, want %v", ref, got, want)
+		}
 	}
 }
 

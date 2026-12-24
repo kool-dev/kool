@@ -147,7 +147,12 @@ func (p *watchParser) parse(key, value *yaml3.Node) *WatchConfig {
 
 	watch := &WatchConfig{}
 
-	for _, pair := range mappingPairs(value) {
+	pairs, cycle := mappingPairs(value)
+	if cycle != nil {
+		p.fail(cycle, "`watch` merges itself (`<<`): merge another mapping into it")
+	}
+
+	for _, pair := range pairs {
 		k, v := pair[0], resolveAlias(pair[1])
 
 		switch k.Value {
@@ -315,8 +320,17 @@ func resolveAlias(node *yaml3.Node) *yaml3.Node {
 
 // mappingPairs are the key and value nodes of a mapping, with the keys a
 // YAML merge (`<<: *anchor`) brings in; a key written in the mapping wins
-// over a merged one
-func mappingPairs(mapping *yaml3.Node) (pairs [][2]*yaml3.Node) {
+// over a merged one. A merge of a mapping into itself (`&w {<<: *w}`) is
+// left out, and cycle is the merge key that made it; the same mapping
+// merged twice, side by side, is no cycle.
+func mappingPairs(mapping *yaml3.Node) (pairs [][2]*yaml3.Node, cycle *yaml3.Node) {
+	return collectPairs(mapping, map[*yaml3.Node]bool{})
+}
+
+func collectPairs(mapping *yaml3.Node, merging map[*yaml3.Node]bool) (pairs [][2]*yaml3.Node, cycle *yaml3.Node) {
+	merging[mapping] = true
+	defer delete(merging, mapping)
+
 	written := map[string]bool{}
 	var merged [][2]*yaml3.Node
 
@@ -326,12 +340,23 @@ func mappingPairs(mapping *yaml3.Node) (pairs [][2]*yaml3.Node) {
 		if key.Tag == "!!merge" || key.Value == "<<" {
 			value = resolveAlias(value)
 			sources := []*yaml3.Node{value}
-			if value.Kind == yaml3.SequenceNode {
+			if value != nil && value.Kind == yaml3.SequenceNode {
 				sources = value.Content
 			}
 			for _, source := range sources {
-				if source = resolveAlias(source); source != nil && source.Kind == yaml3.MappingNode {
-					merged = append(merged, mappingPairs(source)...)
+				if source = resolveAlias(source); source == nil || source.Kind != yaml3.MappingNode {
+					continue
+				}
+				if merging[source] {
+					if cycle == nil {
+						cycle = key
+					}
+					continue
+				}
+				more, inner := collectPairs(source, merging)
+				merged = append(merged, more...)
+				if cycle == nil {
+					cycle = inner
 				}
 			}
 			continue
@@ -354,7 +379,8 @@ func mappingPairs(mapping *yaml3.Node) (pairs [][2]*yaml3.Node) {
 // mappingValue is the key and value nodes of key in a mapping; nil when
 // it is not there
 func mappingValue(mapping *yaml3.Node, key string) (*yaml3.Node, *yaml3.Node) {
-	for _, pair := range mappingPairs(mapping) {
+	pairs, _ := mappingPairs(mapping)
+	for _, pair := range pairs {
 		if pair[0].Value == key {
 			return pair[0], pair[1]
 		}
