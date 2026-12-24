@@ -137,11 +137,13 @@ type WatchIncidentAnswer struct {
 
 // WatchConfigSync is the answer of PUT watch/environments/{domain}/config:
 // the environment's site (nil when the plan had no room, or there is none),
-// and the plan-limit warning when it had no room
+// the plan-limit warning when it had no room, and a note for people (a
+// site a person paused, which the file does not resume)
 type WatchConfigSync struct {
 	Site    *WatchSite      `json:"site"`
 	Plan    *WatchPlan      `json:"plan"`
 	Warning *WatchPlanLimit `json:"warning"`
+	Note    string          `json:"note"`
 }
 
 // WatchEnableRequest is the body of POST watch/sites: exactly one of

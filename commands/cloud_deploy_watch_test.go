@@ -221,3 +221,45 @@ func TestFailedDeployDoesNotSyncWatch(t *testing.T) {
 		t.Error("only a successful deploy applies the watch block")
 	}
 }
+
+func TestDeployPrintsTheWatchNote(t *testing.T) {
+	paused := &api.WatchSite{ID: 12, URL: "https://app.acme.com/", Status: "paused"}
+	for name, tc := range map[string]struct {
+		yml    string
+		result *watchSyncResult
+	}{
+		"with a block":    {"watch: true\n", &watchSyncResult{Status: "paused", SiteID: 12, URL: "https://app.acme.com/", Message: "Paused by a person: kool.cloud.yml does not resume it."}},
+		"without a block": {"", nil},
+	} {
+		syncer := &fakeWatchSyncer{answer: &api.WatchConfigSync{Site: paused, Note: "Paused by a person:\nkool.cloud.yml does not resume it."}}
+		deploy, sh := deployWithWatch(t, tc.yml, syncer)
+
+		result := deploy.syncWatch()
+
+		if len(sh.InfoLines) != 1 || sh.InfoLines[0] != "Kool Watch: Paused by a person: kool.cloud.yml does not resume it." {
+			t.Errorf("%s: expected the note on one line, got %q", name, sh.InfoLines)
+		}
+		if len(sh.WarningLines) != 0 || len(sh.OutLines) != 0 {
+			t.Errorf("%s: expected only the note, got %v %v", name, sh.WarningLines, sh.OutLines)
+		}
+		if (result == nil) != (tc.result == nil) || result != nil && *result != *tc.result {
+			t.Errorf("%s: unexpected result %+v", name, result)
+		}
+	}
+
+	// with the deploy: it still succeeds, and the JSON result carries it
+	deploy, sh := deployWithWatch(t, "watch: true\n", &fakeWatchSyncer{answer: &api.WatchConfigSync{Site: paused, Note: "Paused by a person."}})
+	sh.MockIsJSONOutput = true
+	finishes := make(chan deployWaitResult, 1)
+	finishes <- deployWaitResult{status: &api.DeployStatusResponse{Status: "success"}}
+	if err := deploy.waitDeploy(fakeStartedDeploy(), finishes, make(chan time.Time), make(chan os.Signal), func(bool) {}); err != nil {
+		t.Fatalf("a note never fails a deploy, got %v", err)
+	}
+	var out struct {
+		Watch *watchSyncResult `json:"watch"`
+	}
+	assertOneJSONObject(t, sh.OutLines, &out)
+	if out.Watch == nil || out.Watch.Status != "paused" || out.Watch.Message != "Paused by a person." {
+		t.Errorf("expected the note in the JSON result, got %+v", out.Watch)
+	}
+}

@@ -171,6 +171,17 @@ func TestWatchSyncEnvironmentConfig(t *testing.T) {
 	}
 }
 
+func TestWatchSyncEnvironmentConfigNote(t *testing.T) {
+	watch, _ := withWatchServer(t, func(w http.ResponseWriter, _ watchCall) {
+		_, _ = io.WriteString(w, `{"site":{"id":12,"status":"paused"},"plan":null,"note":"Paused by a person."}`)
+	})
+
+	answer, err := watch.SyncEnvironmentConfig(context.Background(), "app.acme.com", map[string]any{})
+	if err != nil || answer.Note != "Paused by a person." || answer.Site.Status != "paused" {
+		t.Errorf("expected the note, got %+v, %v", answer, err)
+	}
+}
+
 func TestWatchPlanLimitError(t *testing.T) {
 	watch, _ := withWatchServer(t, func(w http.ResponseWriter, _ watchCall) {
 		w.WriteHeader(http.StatusPaymentRequired)
