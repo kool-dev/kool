@@ -34,4 +34,5 @@
     - a crashing daemon.
 - **`persists`.** It gives one disk per service and makes each deploy stop-then-start. Never set `sync: true` on a database path.
 - **Verify.** Curl the URL, then a real page or API call. `Deploy finished` only means the rollout finished.
+- **Kool Watch** (uptime, DNS and certificate checks, with alerts). Turn it on for the environment with a top-level `watch: true` in kool.cloud.yml, or a map (`path`, `expect`, `contains`, `not_contains`, `slow_ms`, `alert_delay_minutes`, `dns`); each successful deploy applies it, and a bad block stops the deploy before the build. Or run `kool cloud watch enable --domain <d>` (or `enable <url>`). Read it with `kool cloud watch status --json` and `kool cloud watch incidents --open --json`. On `plan_limit` (HTTP 402) don't retry or work around it: upgrading the plan is for a person, so pass on the `upgrade_url`. Watch never fails a deploy.
 <!-- kool:end -->

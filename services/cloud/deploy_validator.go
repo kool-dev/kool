@@ -46,6 +46,14 @@ type DeployConfig struct {
 	// Warnings found reading the file locally, before any network call; the
 	// file still deploys, Kool.dev Cloud validates it fully
 	Warnings []string
+
+	// Watch is the file's watch block: Kool Watch checks the environment
+	// once it deploys. nil when the file has none (or `watch: false`).
+	Watch *WatchConfig
+
+	// WatchErr lists what is wrong with the watch block; ValidateConfig
+	// refuses the deploy with it, before anything is built
+	WatchErr error
 }
 
 func (c *DeployConfig) GetEnvFiles() []string {
@@ -176,11 +184,12 @@ func ParseCloudConfig(workingDir string, koolDeployFile string) (deployConfig *D
 	}
 
 	deployConfig.Warnings = PrecheckCloudConfig(filepath.Base(path), content)
+	deployConfig.Watch, deployConfig.WatchErr = ParseWatchConfig(filepath.Base(path), content)
 	return
 }
 
 // cloudConfigTopLevelKeys are the top-level keys of kool.cloud.yml
-var cloudConfigTopLevelKeys = []string{"services", "version"}
+var cloudConfigTopLevelKeys = []string{"services", "version", "watch"}
 
 // PrecheckCloudConfig finds, without any network call, top-level keys of
 // kool.cloud.yml that nothing reads, such as a misspelled `services`. They
@@ -214,7 +223,7 @@ func PrecheckCloudConfig(filename string, content []byte) (warnings []string) {
 			continue
 		}
 
-		if key.Value == "version" || strings.HasPrefix(key.Value, "x-") {
+		if key.Value == "version" || key.Value == "watch" || strings.HasPrefix(key.Value, "x-") {
 			continue
 		}
 
@@ -285,6 +294,12 @@ func closestKey(given string, known []string) (closest string) {
 }
 
 func ValidateConfig(deployConfig *DeployConfig) (err error) {
+	// the watch block is checked here, with the rest of the file, so a
+	// mistake in it stops the deploy before anything is built
+	if deployConfig.WatchErr != nil {
+		return deployConfig.WatchErr
+	}
+
 	for service, config := range deployConfig.Cloud.Services {
 		// validates build file exists if defined
 		if config != nil && config.Build != nil {

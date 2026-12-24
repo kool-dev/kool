@@ -48,9 +48,9 @@ databases linked to that environment, and that environment's shared ones.`,
 }
 
 // cloudCommandSkipsDomain tells whether cmd needs no environment domain: a
-// tunnel to a database, and the kool cloud db commands
+// tunnel to a database, and the kool cloud db and kool cloud watch commands
 func cloudCommandSkipsDomain(cmd *cobra.Command) bool {
-	if tunnelSkipsDomain(cmd) || isCloudAuthCommand(cmd) {
+	if tunnelSkipsDomain(cmd) || isCloudAuthCommand(cmd) || isCloudWatchCommand(cmd) {
 		return true
 	}
 
