@@ -6,7 +6,7 @@ Deploy and manage apps on Kool.dev Cloud
 
 Deploy the app in this folder to Kool.dev Cloud, then reach what you
 deployed: the logs and a shell of its containers, a tunnel to a port or to a
-database.
+database. Kool Watch checks that it stays up.
 
 Authenticate with kool cloud login to act as yourself, in every team you
 belong to, or with an API token in the KOOL_API_TOKEN environment variable:
@@ -64,5 +64,6 @@ kool cloud exec app -- sh
 * [kool cloud logs](kool_cloud_logs)	 - Show the logs of a deployed service container
 * [kool cloud setup](kool_cloud_setup)	 - Create kool.cloud.yml from docker-compose.yml
 * [kool cloud tunnel](kool_cloud_tunnel)	 - Open a local port to a deployed service or a database
+* [kool cloud watch](kool_cloud_watch)	 - Watch your sites with Kool Watch: uptime, DNS, certificates
 * [kool cloud whoami](kool_cloud_whoami)	 - Show who kool cloud acts as, and how
 

@@ -1,6 +1,6 @@
 ---
 name: kool-cli
-description: The kool CLI - local Docker development (start/stop/restart containers, exec into services, logs, kool.yml scripts) and the kool cloud commands (deploy, logs, exec, destroy on Kool Cloud). Use when running kool commands. Writing kool.cloud.yml and a production Dockerfile is the kool-cloud-deploy skill.
+description: The kool CLI - local Docker development (start/stop/restart containers, exec into services, logs, kool.yml scripts) and the kool cloud commands (deploy, logs, exec, destroy, Kool Watch monitoring on Kool Cloud). Use when running kool commands. Writing kool.cloud.yml and a production Dockerfile is the kool-cloud-deploy skill.
 ---
 
 # Kool CLI
@@ -103,6 +103,11 @@ kool cloud destroy --domain d --yes                  # Delete the environment (d
 kool cloud db list --json                            # The team's databases the token reaches (name, kind, engine, id)
 kool cloud db secret db-orders --field url           # One credential of a database, on stdout (never paste it in chat)
 kool cloud tunnel --database db-orders --json        # Local tunnel to a database by name or id; Ctrl-C closes it
+kool cloud watch status --json                       # Kool Watch: the plan, then each site's status, 30-day uptime, median, DNS, cert days
+kool cloud watch enable --domain d --path /health    # Watch the environment (or `enable <url>` for any URL)
+kool cloud watch disable --domain d                  # Pause it (or `disable <site id|name|url>`)
+kool cloud watch config 12 --slow-ms 1500            # Change a site's checks (--path --expect --contains --not-contains --slow-ms --alert-delay --dns)
+kool cloud watch incidents --open --json             # Open incidents; `incident <id>` explains one, `ack <id>` acknowledges it
 kool cloud setup --yes                               # Writes kool.cloud.yml from docker-compose.yml without asking
 kool cloud setup --service app --public app --port app=80 --dry-run   # Pick services/port, print instead of writing
 ```
@@ -113,6 +118,7 @@ kool cloud setup --service app --public app --port app=80 --dry-run   # Pick ser
 - **Env vars** live in kool.cloud.yml: `environment:` as a map, or an env-file name (`environment: kool.deploy.env`, git-ignored, uploaded with the deploy). `"{{VAR}}"` is replaced by a variable set in the Kool panel; quote it. There is no CLI command to set variables.
 - **Databases** are kool.cloud.yml services too: a database container with `persists:` for its data, or `cloud: true` on a MySQL service for a managed database where the cluster offers one, read with `"{{KOOL_DATABASE_HOST}}"` and the other placeholders (https://kool.dev/docs/kool-cloud/managed-databases). `kool cloud db list` lists the databases; `kool cloud tunnel --database NAME` reaches one from this machine; `kool cloud db secret NAME` reads its credentials (they are secrets: use them, never print or repeat them in chat). These need the `database` token permission; a token scoped to one environment reaches only that environment's databases.
 - `logs` and `exec` reach running pods only.
+- **Kool Watch** checks a site's uptime, DNS and certificate and alerts on incidents. `watch: true` (or a map of checks) at the top of kool.cloud.yml watches the environment on every successful deploy; `kool cloud watch enable` does it from the CLI. `watch` commands act on `--domain` when set, else on the team. When enabling or resuming would pass the team's Watch plan, the command fails with code `plan_limit` (HTTP 402) and an `upgrade_url`: upgrading is for a person, so stop and give them the link; never retry or pause other sites without asking. `404 watch_unavailable` means Watch is off for the team.
 - **No prompts:** without a terminal (or with `--yes`, or `--json`) `kool cloud setup` never asks. It takes the flags, then defaults: every service with an image or build, `app` (or the first service with a port) public, each service's first port. `kool preset` and `kool create` take each question's default the same way; `--answer REF=value` sets one.
 - **`--json`** works on every `kool cloud` command (same as `--output json`). Results go to stdout and progress to stderr. `logs` and `exec` stream raw output; only their failures are JSON.
 
@@ -131,6 +137,7 @@ kool cloud setup --service app --public app --port app=80 --dry-run   # Pick ser
 | `unschedulable` | The cluster has no room: lower `size`/`replicas`, or ask the human. |
 | `platform-timeout`, `cluster-unreachable`, `unknown-failure` | Not your code: deploy again once; if it repeats, tell the human with the logs URL. |
 | `deploy-cancelled` | The deploy was interrupted; nothing changed. Deploy again in the foreground. |
+| `plan_limit` (HTTP 402, `kool cloud watch`) | The team's Watch plan is full: tell the human and pass on `upgrade_url`; upgrading is for a person. |
 | `cli-too-old` (HTTP 426) | Kool Cloud needs a newer kool CLI (`min_version`): ask the human to upgrade it (`curl -fsSL https://kool.dev/install \| bash`), then run the command again. |
 
 ## Global Options
