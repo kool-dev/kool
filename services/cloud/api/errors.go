@@ -75,6 +75,15 @@ type ErrAPI struct {
 	Teams    []Choice `json:"teams"`
 	Projects []Choice `json:"projects"`
 
+	// UpgradeURL, Plan and NextPlan come with Kool Watch's plan limit
+	// (HTTP 402, code plan_limit): where a person upgrades the plan, the
+	// plan and the one that would make room. Site is the site already
+	// watched, with code already_watched (HTTP 409).
+	UpgradeURL string         `json:"upgrade_url"`
+	Plan       *WatchPlan     `json:"plan"`
+	NextPlan   *WatchNextPlan `json:"next_plan"`
+	Site       *WatchSite     `json:"site"`
+
 	// RawError, ErrorDescription and Interval are a device-flow answer
 	// (RFC 8628); see OAuthError. Other answers send "error": true, so the
 	// field takes any JSON value.
@@ -122,6 +131,17 @@ func (e *ErrAPI) ErrorFields() map[string]any {
 	if e.MinVersion != "" {
 		fields["min_version"] = e.MinVersion
 		fields["current_version"] = e.CurrentVersion
+	}
+
+	// where a person upgrades the Kool Watch plan, and to what
+	if e.UpgradeURL != "" {
+		fields["upgrade_url"] = e.UpgradeURL
+	}
+	if e.Plan != nil {
+		fields["plan"] = e.Plan
+	}
+	if e.NextPlan != nil {
+		fields["next_plan"] = e.NextPlan
 	}
 
 	// the teams or projects to pick from, when a login must say which

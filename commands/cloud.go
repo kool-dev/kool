@@ -54,6 +54,9 @@ func AddKoolCloud(root *cobra.Command) {
 		NewCloudTunnelCommand(NewKoolCloudTunnel()),
 		NewCloudDBCommand(),
 	}
+	monitorCommands := []*cobra.Command{
+		NewCloudWatchCommand(),
+	}
 	accountCommands := []*cobra.Command{
 		NewCloudLoginCommand(cloud),
 		NewCloudWhoamiCommand(cloud),
@@ -68,6 +71,10 @@ func AddKoolCloud(root *cobra.Command) {
 		cmd.GroupID = cloudGroupAccess
 		cloudCmd.AddCommand(cmd)
 	}
+	for _, cmd := range monitorCommands {
+		cmd.GroupID = cloudGroupMonitor
+		cloudCmd.AddCommand(cmd)
+	}
 	for _, cmd := range accountCommands {
 		cmd.GroupID = cloudGroupAccount
 		cloudCmd.AddCommand(cmd)
@@ -80,6 +87,7 @@ func AddKoolCloud(root *cobra.Command) {
 const (
 	cloudGroupDeploy  = "cloud-deploy"
 	cloudGroupAccess  = "cloud-access"
+	cloudGroupMonitor = "cloud-monitor"
 	cloudGroupAccount = "cloud-account"
 )
 
@@ -90,7 +98,7 @@ func NewCloudCommand(cloud *Cloud) (cloudCmd *cobra.Command) {
 		Short: "Deploy and manage apps on Kool.dev Cloud",
 		Long: `Deploy the app in this folder to Kool.dev Cloud, then reach what you
 deployed: the logs and a shell of its containers, a tunnel to a port or to a
-database.
+database. Kool Watch checks that it stays up.
 
 Authenticate with kool cloud login to act as yourself, in every team you
 belong to, or with an API token in the KOOL_API_TOKEN environment variable:
@@ -191,6 +199,7 @@ kool cloud exec app -- sh`,
 	cloudCmd.AddGroup(
 		&cobra.Group{ID: cloudGroupDeploy, Title: "Deploy"},
 		&cobra.Group{ID: cloudGroupAccess, Title: "Inspect and access"},
+		&cobra.Group{ID: cloudGroupMonitor, Title: "Monitor"},
 		&cobra.Group{ID: cloudGroupAccount, Title: "Account"},
 	)
 	asCommandGroup(cloudCmd)

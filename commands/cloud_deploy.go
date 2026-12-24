@@ -52,6 +52,10 @@ type KoolDeploy struct {
 
 	// startedAt is when the deploy started rolling out
 	startedAt time.Time
+
+	// watchSync applies the watch block of kool.cloud.yml once the deploy
+	// is live; nil skips it
+	watchSync WatchConfigSyncer
 }
 
 // NewDeployCommand initializes new kool deploy Cobra command
@@ -118,6 +122,7 @@ func NewKoolDeploy(cloud *Cloud) *KoolDeploy {
 		nil,
 		nil,
 		time.Time{},
+		api.NewWatch(),
 	}
 }
 
@@ -414,6 +419,9 @@ func (d *KoolDeploy) waitDeploy(deployCreated *api.DeployCreateResponse, finishe
 
 		d.printDeploySummary(deployCreated)
 
+		// the deploy is live: whatever happens to Kool Watch, it succeeded
+		watched := d.syncWatch()
+
 		if d.Shell().IsJSONOutput() {
 			err = printJSONResult(d.Shell(), deployResultJSON{
 				Status:      "success",
@@ -423,6 +431,7 @@ func (d *KoolDeploy) waitDeploy(deployCreated *api.DeployCreateResponse, finishe
 				LogsURL:     deployCreated.LogsUrl,
 				Images:      d.images,
 				BuildID:     d.flags.UseBuild,
+				Watch:       watched,
 			})
 		}
 
@@ -470,6 +479,9 @@ type deployResultJSON struct {
 	// reused (build_id), with their digests
 	Images  api.DeployImages `json:"images,omitempty"`
 	BuildID string           `json:"build_id,omitempty"`
+	// Watch is what became of the watch block of kool.cloud.yml; left out
+	// when the file has none
+	Watch *watchSyncResult `json:"watch,omitempty"`
 }
 
 // deployInterruptedError tells that the CLI stopped waiting for a deploy that
