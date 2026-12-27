@@ -45,3 +45,20 @@ services:
 ```
 
 This is useful for apps that require the .env file, but you do not wish to have that built into your Docker image itself.
+
+### Secrets: values nobody can read back
+
+For API keys and passwords, set a secret on the environment instead of writing the value in a file or in the panel's variables. It reaches your containers as an ordinary environment variable, but its value can only be set, replaced or removed, never read:
+
+```bash
+kool cloud secret set STRIPE_KEY --domain app.example.com               # asks for the value, without showing it
+kool cloud secret set STRIPE_KEY --domain app.example.com < stripe.key  # or reads it from a file
+kool cloud secret list --domain app.example.com                         # the names, never a value
+kool cloud secret rm STRIPE_KEY --domain app.example.com
+```
+
+The API token needs the `secrets` permission. After a change, the command says whether the environment needs a deploy or a restart to see it.
+
+- If a plain variable has the same name, the secret is used.
+- Secrets are not available while images are built, nor as `{{NAME}}` in `kool.cloud.yml`.
+- Your app's own code, and anyone who may run commands in the environment, can read the values.

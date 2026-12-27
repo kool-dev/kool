@@ -103,6 +103,7 @@ kool cloud destroy --domain d --yes                  # Delete the environment (d
 kool cloud db list --json                            # The team's databases the token reaches (name, kind, engine, id)
 kool cloud db secret db-orders --field url           # One credential of a database, on stdout (never paste it in chat)
 kool cloud tunnel --database db-orders --json        # Local tunnel to a database by name or id; Ctrl-C closes it
+kool cloud secret list --domain d --json              # Names of an environment's secrets, never a value
 kool cloud setup --yes                               # Writes kool.cloud.yml from docker-compose.yml without asking
 kool cloud setup --service app --public app --port app=80 --dry-run   # Pick services/port, print instead of writing
 ```
@@ -110,7 +111,7 @@ kool cloud setup --service app --public app --port app=80 --dry-run   # Pick ser
 - **Token:** `KOOL_API_TOKEN` from the environment or the git-ignored `.env`. A first deploy to a new domain needs a project-scoped token. Never pass `--token`, never print or ask for the token in chat.
 - **Domain:** `--domain`, or `KOOL_DEPLOY_DOMAIN`. Run every command from the repo root.
 - **Foreground only:** a deploy takes minutes; run it with your longest tool timeout, never in the background. Never add `--verbose` (it prints secrets).
-- **Env vars** live in kool.cloud.yml: `environment:` as a map, or an env-file name (`environment: kool.deploy.env`, git-ignored, uploaded with the deploy). `"{{VAR}}"` is replaced by a variable set in the Kool panel; quote it. There is no CLI command to set variables.
+- **Env vars** live in kool.cloud.yml: `environment:` as a map, or an env-file name (`environment: kool.deploy.env`, git-ignored, uploaded with the deploy). `"{{VAR}}"` is replaced by a variable set in the Kool panel; quote it. There is no CLI command to set plain variables. For keys and passwords, `kool cloud secret set NAME --domain d < file` sets one that nobody can read back (token permission `secrets`): ask the user to run it, never ask for the value in chat, never put it in the command.
 - **Databases** are kool.cloud.yml services too: a database container with `persists:` for its data, or `cloud: true` on a MySQL service for a managed database where the cluster offers one, read with `"{{KOOL_DATABASE_HOST}}"` and the other placeholders (https://kool.dev/docs/kool-cloud/managed-databases). `kool cloud db list` lists the databases; `kool cloud tunnel --database NAME` reaches one from this machine; `kool cloud db secret NAME` reads its credentials (they are secrets: use them, never print or repeat them in chat). These need the `database` token permission; a token scoped to one environment reaches only that environment's databases.
 - `logs` and `exec` reach running pods only.
 - **No prompts:** without a terminal (or with `--yes`, or `--json`) `kool cloud setup` never asks. It takes the flags, then defaults: every service with an image or build, `app` (or the first service with a port) public, each service's first port. `kool preset` and `kool create` take each question's default the same way; `--answer REF=value` sets one.

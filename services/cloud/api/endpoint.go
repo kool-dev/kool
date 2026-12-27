@@ -216,7 +216,7 @@ func (e *DefaultEndpoint) DoCall() (err error) {
 		e.SetRawBody(&e.postBodyBuff)
 	}
 
-	if e.method == "POST" {
+	if e.method == "POST" || e.method == "PUT" {
 		if e.rawBody != nil {
 			body = e.rawBody
 		} else if e.body != nil {
