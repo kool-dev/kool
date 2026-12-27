@@ -32,6 +32,7 @@ services:
 - `after: [[cmd, arg]]` runs **once per deploy**, as a Job after the new pods are up. If it fails, the release rolls back.
 - Hooks, daemons and cron run with the same image, env and persisted paths. Their command is passed as **arguments to the image's ENTRYPOINT**, so start your app with `CMD`, and keep any `ENTRYPOINT` one that `exec`s its arguments.
 - Services reach each other by service name (`cache:6379`).
+- `watch: true` (top level, next to `services`) turns on Kool Watch for the environment: uptime, DNS and certificate checks with alerts, applied by each successful deploy. A map sets the checks: `{path: /health, expect: 200 (or [200, 301]), contains: "ok", not_contains: "error", slow_ms: 1500 (100-30000), alert_delay_minutes: 2 (0-60), dns: [A, MX] (A, AAAA, CNAME, MX, NS, TXT, CAA)}`. A wrong value or unknown key stops the deploy before the build, with the line. Removing the block pauses the site, but only one the block enabled. Watch never fails a deploy: at the plan limit it prints a warning with the upgrade link; upgrading is for a person, so pass the link on and never retry around it.
 - **If a docker-compose.yml exists, it is uploaded and merged under kool.cloud.yml.** Every compose service deploys unless kool.cloud.yml sets `deploy: false` on it, and compose keys you don't override (`image`, `command`, `environment`) carry over.
 
 ## Rules for every stack
@@ -60,6 +61,8 @@ A failed deploy prints the reason, a `Hint:` and `Error code: <code> (how to fix
 | `file not found, not including on tarball: X` | Create X (the env file) first, or the deploy fails on the server. |
 | `401 - Unauthenticated.` | The token is wrong or revoked: ask the human. |
 | `402 - Your trial has expired...` | The human must add a payment method. |
+| `the watch block of kool.cloud.yml is not valid` | Fix the `watch:` key at the file:line printed (see the watch bullet above). |
+| `Kool Watch: ... is not watched` with an upgrade link | The deploy succeeded; the team's Watch plan is full. Tell the human and pass on the link; don't change the config. |
 | `token > ...project-scoped token` | Ask for a project-scoped token. |
 | `token > This token is scoped to environment 'X'` | Deploy to domain X. |
 | `environment > Token does not have permission for this environment.` | Another team owns the domain: pick another name. |

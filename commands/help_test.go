@@ -87,6 +87,7 @@ func TestCloudHelpGroupsAndSections(t *testing.T) {
 		"  exec SERVICE [COMMAND]   ",
 		"  tunnel [SERVICE]   ",
 		"  db COMMAND   ",
+		"MONITOR\n  watch COMMAND   ",
 		"ACCOUNT\n  login    ",
 		"  whoami   ",
 		"  logout   ",
@@ -108,7 +109,7 @@ func TestCloudHelpGroupsAndSections(t *testing.T) {
 }
 
 func TestCommandGroupsShowHelpWithoutToken(t *testing.T) {
-	for _, args := range [][]string{{"cloud"}, {"cloud", "db"}, {"proxy"}, {"agents"}} {
+	for _, args := range [][]string{{"cloud"}, {"cloud", "db"}, {"cloud", "watch"}, {"proxy"}, {"agents"}} {
 		root, out := newHelpTestRoot(t, args...)
 
 		if err := root.Execute(); err != nil {

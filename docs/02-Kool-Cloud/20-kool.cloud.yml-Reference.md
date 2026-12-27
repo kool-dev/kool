@@ -142,3 +142,36 @@ services:
       source: kool.deploy.env
       target: .env
 ```
+
+### watch
+
+The top-level `watch` block turns on Kool Watch for the environment: once a deploy succeeds, Kool Watch checks the environment's URL from several locations and alerts you when it is down, slow, its DNS changes or its certificate is about to expire.
+
+```yaml
+services:
+  app:
+    build: .
+    expose: 80
+    public: true
+
+# every default: the environment's URL, path /, any 2xx or 3xx status
+watch: true
+```
+
+Or, to set the checks:
+
+```yaml
+watch:
+  path: /health          # the path to check; default /
+  expect: 200            # the status codes that mean up: one, or a list such as [200, 301]; default any 2xx or 3xx
+  contains: "ok"         # text the response must contain
+  not_contains: "error"  # text the response must not contain
+  slow_ms: 1500          # a response slower than this is slow (100 to 30000)
+  alert_delay_minutes: 2 # minutes the site stays down before an alert (0 to 60)
+  dns: [A, MX, TXT]      # DNS records to follow for changes: A, AAAA, CNAME, MX, NS, TXT, CAA
+```
+
+- The block is checked before anything is built, with the rest of the file: a wrong type, a value out of range, an unknown DNS record type or an unknown key (`slow_msec`, with the key it most likely meant) stops the deploy, with the line it is on.
+- Each successful deploy applies the block. Removing it (or `watch: false`) pauses the environment's site, but only when the block enabled it: a site watched from the dashboard or with `kool cloud watch enable` is never touched.
+- Kool Watch never fails a deploy. When the team's Watch plan has no room for the site, the deploy prints a warning with the link where a person on the team upgrades the plan, and goes on; when Kool Watch isn't available for the team, it prints one line and goes on.
+- `kool cloud watch status` shows how the environment does; see the [`kool cloud watch` commands](/docs/commands-reference/kool-cloud-watch).
