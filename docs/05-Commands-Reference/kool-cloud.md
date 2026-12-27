@@ -62,6 +62,7 @@ kool cloud exec app -- sh
 * [kool cloud login](kool_cloud_login)	 - Log in as yourself, across all your teams
 * [kool cloud logout](kool_cloud_logout)	 - Revoke your login on this computer
 * [kool cloud logs](kool_cloud_logs)	 - Show the logs of a deployed service container
+* [kool cloud secret](kool_cloud_secret)	 - Set, list and remove the secrets of an environment
 * [kool cloud setup](kool_cloud_setup)	 - Create kool.cloud.yml from docker-compose.yml
 * [kool cloud tunnel](kool_cloud_tunnel)	 - Open a local port to a deployed service or a database
 * [kool cloud watch](kool_cloud_watch)	 - Watch your sites with Kool Watch: uptime, DNS, certificates

@@ -53,6 +53,7 @@ func AddKoolCloud(root *cobra.Command) {
 		NewDeployExecCommand(NewKoolDeployExec()),
 		NewCloudTunnelCommand(NewKoolCloudTunnel()),
 		NewCloudDBCommand(),
+		NewCloudSecretCommand(),
 	}
 	monitorCommands := []*cobra.Command{
 		NewCloudWatchCommand(),
