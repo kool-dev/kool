@@ -805,7 +805,8 @@ func TestWatchResumeCommand(t *testing.T) {
 		path     string
 		expected string
 	}{
-		{environment, "/", "kool cloud watch enable --domain app.acme.com"},
+		{environment, "/", "kool cloud watch enable --domain app.acme.com --path /"},
+		{environment, "", "kool cloud watch enable --domain app.acme.com --path /"},
 		{environment, "/health", "kool cloud watch enable --domain app.acme.com --path /health"},
 		{external, "", "kool cloud watch enable https://www.example.com"},
 		{external, "/up?a=1&b=2", "kool cloud watch enable https://www.example.com --path '/up?a=1&b=2'"},

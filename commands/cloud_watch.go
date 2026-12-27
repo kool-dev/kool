@@ -683,7 +683,12 @@ func (w *KoolCloudWatch) disable(args []string) (err error) {
 func resumeCommand(site *api.WatchSite) string {
 	command := "kool cloud watch enable URL"
 	if domain := site.EnvironmentDomain(); domain != "" {
-		command = "kool cloud watch enable --domain " + domain
+		// always with the path: the environment may have several sites
+		path := site.Settings.Path
+		if path == "" {
+			path = "/"
+		}
+		return "kool cloud watch enable --domain " + domain + " --path " + shellQuote(path)
 	} else if site.URL != "" {
 		command = "kool cloud watch enable " + site.URL
 	}

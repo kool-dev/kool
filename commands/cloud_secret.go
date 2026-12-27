@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 )
@@ -239,6 +240,10 @@ func (s *KoolCloudSecretSet) value(name string) (value string, err error) {
 	}
 	if len(value) > maxSecretBytes {
 		return "", errors.New("the value is larger than 16 KB")
+	}
+	if !utf8.ValidString(value) {
+		// sent as JSON, its invalid bytes would be replaced without a word
+		return "", errors.New("the value isn't valid UTF-8 text: convert it, or encode it (as base64, for example)")
 	}
 
 	return

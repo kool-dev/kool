@@ -138,7 +138,8 @@ cloud native applications.`,
 			if output := cmd.Flags().Lookup("output"); output != nil && output.Changed {
 				value := strings.ToLower(output.Value.String())
 				if value != "json" && value != "text" {
-					return fmt.Errorf("invalid output format %q: expected text or json", output.Value.String())
+					// not repeated: it may be a secret pasted in the wrong place
+					return errors.New("invalid --output format: expected text or json")
 				}
 				env.Set("KOOL_OUTPUT", value)
 			}
