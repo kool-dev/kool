@@ -8,8 +8,11 @@ import (
 	"kool-dev/kool/core/environment"
 	"kool-dev/kool/core/shell"
 	"kool-dev/kool/services/cloud/api"
+	"os"
 	"strings"
 	"testing"
+
+	"github.com/creack/pty"
 )
 
 const testSecretValue = "sk-Pa55word-xyz"
@@ -62,6 +65,25 @@ func fakeSecretSet(fake *fakeSecretsAPI, stdin string) (*KoolCloudSecretSet, *sh
 	return &KoolCloudSecretSet{DefaultKoolService{sh}, secretEnv(), fake, prompt}, sh, prompt
 }
 
+// openTerminal opens a terminal where typed was typed
+func openTerminal(t *testing.T, typed string) *os.File {
+	t.Helper()
+
+	master, tty, err := pty.Open()
+	if err != nil {
+		t.Fatalf("failed to open a terminal: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = tty.Close()
+		_ = master.Close()
+	})
+	if _, err = master.WriteString(typed); err != nil {
+		t.Fatalf("failed to type in the terminal: %v", err)
+	}
+
+	return tty
+}
+
 func said(sh *shell.FakeShell) string {
 	return strings.Join(append(append(append([]string{}, sh.OutLines...), sh.SuccessLines...), sh.InfoLines...), "\n")
 }
@@ -94,7 +116,8 @@ func TestCloudSecretSetFromStdin(t *testing.T) {
 func TestCloudSecretSetAsksInATerminal(t *testing.T) {
 	fake := &fakeSecretsAPI{change: &api.SecretChange{Name: "STRIPE_KEY", Pending: "restart"}}
 	set, sh, prompt := fakeSecretSet(fake, "not this")
-	sh.MockIsTerminal, prompt.value = true, testSecretValue
+	tty := openTerminal(t, "")
+	sh.MockIsTerminal, sh.MockInStream, sh.MockErrStream, prompt.value = true, tty, tty, testSecretValue
 
 	if err := set.Execute([]string{"STRIPE_KEY"}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -106,6 +129,28 @@ func TestCloudSecretSetAsksInATerminal(t *testing.T) {
 	prompt.err = shell.ErrUserCancelled
 	if err := set.Execute([]string{"STRIPE_KEY"}); !errors.Is(err, shell.ErrUserCancelled) || len(fake.calls) != 1 {
 		t.Errorf("expected nothing to be set after cancelling, got %v", err)
+	}
+}
+
+func TestCloudSecretSetNeverReadsATerminalInTheOpen(t *testing.T) {
+	// typed with an end of file, so that a plain read of it would end
+	const typed = "typed-in-the-open\n\x04"
+
+	// kool cloud secret set STRIPE_KEY > result.json
+	fake := &fakeSecretsAPI{change: &api.SecretChange{Name: "STRIPE_KEY"}}
+	set, sh, prompt := fakeSecretSet(fake, "")
+	tty := openTerminal(t, typed)
+	sh.MockInStream, sh.MockErrStream, sh.MockOutStream, prompt.value = tty, tty, &bytes.Buffer{}, testSecretValue
+	if err := set.Execute([]string{"STRIPE_KEY"}); err != nil || prompt.asked != 1 || fake.setWith != testSecretValue {
+		t.Errorf("stdout redirected: expected the hidden prompt, asked %d times: %v", prompt.asked, err)
+	}
+
+	// and with 2> errors.log there is nowhere to ask
+	fake = &fakeSecretsAPI{change: &api.SecretChange{Name: "STRIPE_KEY"}}
+	set, sh, prompt = fakeSecretSet(fake, "")
+	sh.MockInStream, sh.MockErrStream = openTerminal(t, typed), &bytes.Buffer{}
+	if err := set.Execute([]string{"STRIPE_KEY"}); err == nil || !strings.Contains(err.Error(), "stderr") || prompt.asked != 0 || len(fake.calls) != 0 {
+		t.Errorf("stderr redirected: expected a refusal, got %v %v", err, fake.calls)
 	}
 }
 
@@ -133,6 +178,21 @@ func TestCloudSecretSetNeverRepeatsAValueGivenAsArgument(t *testing.T) {
 		err := cmd.Execute()
 		if err == nil || strings.Contains(err.Error()+out.String(), testSecretValue) {
 			t.Errorf("expected a refusal without the value, got %v", err)
+		}
+	}
+}
+
+func TestCloudSecretSetNeverRepeatsAValueParsedAsAFlag(t *testing.T) {
+	for _, value := range []string{"--" + testSecretValue, "-" + testSecretValue, "--" + testSecretValue + "=x", "--=" + testSecretValue, "--json=" + testSecretValue} {
+		cobraOut, _, err := runUsageCase(t, "", "cloud", "secret", "set", "STRIPE_KEY", value)
+
+		var usage *usageError
+		if !errors.As(err, &usage) {
+			t.Fatalf("%s: expected a usage error, got %T %v", value, err, err)
+		}
+		// a shorthand's error repeats the value without its dash
+		if out := cobraOut + errorTextOf(t, err); strings.Contains(out, "Pa55word") || !strings.Contains(out, "only the name") {
+			t.Errorf("%s: expected a refusal without the value, got %s", value, out)
 		}
 	}
 }

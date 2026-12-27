@@ -8,6 +8,7 @@ import (
 	"io"
 	"kool-dev/kool/core/environment"
 	"kool-dev/kool/core/shell"
+	"kool-dev/kool/core/ui"
 	"kool-dev/kool/services/cloud/api"
 	"net/http"
 	"regexp"
@@ -147,7 +148,7 @@ func NewKoolCloudSecretSet() *KoolCloudSecretSet {
 
 // NewCloudSecretSetCommand initializes the kool cloud secret set command
 func NewCloudSecretSetCommand(s *KoolCloudSecretSet) *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "set NAME",
 		Short: "Set or replace a secret",
 		Long: `Sets the secret NAME of the environment, or replaces its value. The value is
@@ -170,6 +171,14 @@ have several lines, up to 16 KB.`,
 
 		DisableFlagsInUseLine: true,
 	}
+
+	// a value that starts with a dash is parsed as a flag, before Args, and
+	// the parser's own error repeats it
+	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, _ error) error {
+		return newUsageError(cmd, errors.New("a flag is unknown or not valid; it isn't repeated here, as it may be the value. Pass only the name of the secret: its value is asked for, or read from stdin"))
+	})
+
+	return cmd
 }
 
 // Execute sets the secret
@@ -206,9 +215,14 @@ func (s *KoolCloudSecretSet) Execute(args []string) (err error) {
 	return
 }
 
-// value asks for the value, or reads it from stdin without a terminal
+// value asks for the value, or reads it from stdin when that is no terminal.
+// Only stdin and stderr, where the prompt goes, matter: with stdout sent to a
+// file, reading a terminal's stdin as it is would show what is typed.
 func (s *KoolCloudSecretSet) value(name string) (value string, err error) {
-	if s.Shell().IsTerminal() {
+	if ui.IsTerminal(s.Shell().InStream()) {
+		if !ui.IsTerminal(s.Shell().ErrStream()) {
+			return "", errors.New("the value can't be asked for with stderr redirected: leave stderr in the terminal, or pipe the value to this command")
+		}
 		if value, err = s.prompt.Password("Value of " + name); err != nil {
 			return
 		}
