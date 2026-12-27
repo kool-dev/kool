@@ -181,7 +181,7 @@ func NewCloudWatchEnableCommand(w *KoolCloudWatch) *cobra.Command {
 		Long: `Starts watching URL, or the environment of --domain (or KOOL_DEPLOY_DOMAIN)
 when no URL is given. A site already watched is resumed if it was paused,
 and gets the checks the flags set. An environment's site is found whatever
-path it checks; --path names one when the environment has several.
+path it checks; when it has several, --path must say which one.
 
 The flags set the checks; Kool Watch's defaults apply to the rest. When the
 team's Watch plan has no room for one more site, the command fails with the
@@ -603,25 +603,25 @@ func (w *KoolCloudWatch) enable(args []string) (err error) {
 	return
 }
 
-// environmentSite is the only site that watches the environment, whatever its
-// path; nil with none, or with several (the path tells which one is meant)
+// environmentSite is the site that watches the environment, whatever its
+// path; nil with none. With several, only the path tells which one is meant
 func (w *KoolCloudWatch) environmentSite(ctx context.Context, domain string) (*api.WatchSite, error) {
+	// the panel answers only the environment's sites, and also takes its URL
 	answer, _, err := w.api.Sites(ctx, domain)
-	if err != nil || answer == nil {
+	if err != nil || answer == nil || len(answer.Sites) == 0 {
 		return nil, err
 	}
-
-	var found *api.WatchSite
-	for i, site := range answer.Sites {
-		if !strings.EqualFold(site.EnvironmentDomain(), domain) {
-			continue
-		}
-		if found != nil {
-			return nil, nil
-		}
-		found = &answer.Sites[i]
+	if len(answer.Sites) == 1 {
+		return &answer.Sites[0], nil
 	}
-	return found, nil
+
+	paths := make([]string, len(answer.Sites))
+	for i, site := range answer.Sites {
+		if paths[i] = site.Settings.Path; paths[i] == "" {
+			paths[i] = "/"
+		}
+	}
+	return nil, fmt.Errorf("%s is watched on %d paths (%s): pass --path to say which one", domain, len(paths), strings.Join(paths, ", "))
 }
 
 // siteLabel names a site, with its URL when that says more

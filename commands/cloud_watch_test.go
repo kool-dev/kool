@@ -758,7 +758,20 @@ func TestCloudWatchEnableLeavesAnActiveSiteAsItIs(t *testing.T) {
 	}
 }
 
-func TestCloudWatchEnableWithSeveralSitesLetsThePanelDecide(t *testing.T) {
+func TestCloudWatchEnableFindsTheSiteOfADomainGivenAsAURL(t *testing.T) {
+	sites := watchedOnHealth("paused")
+	fake := &fakeWatchAPI{sites: sites, answer: &api.WatchSiteAnswer{Site: &sites.Sites[0]}}
+	cmd, _, _ := fakeWatch(fake, "https://app.acme.com", (*KoolCloudWatch).enable)
+
+	if err := cmd.Execute(nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(fake.calls, ",") != "sites,resume 12" {
+		t.Errorf("expected the environment's site resumed, got %v", fake.calls)
+	}
+}
+
+func TestCloudWatchEnableWithSeveralSitesAsksForThePath(t *testing.T) {
 	sites := watchedOnHealth("paused")
 	other := sites.Sites[0]
 	other.ID, other.Settings.Path = 15, "/up"
@@ -766,11 +779,20 @@ func TestCloudWatchEnableWithSeveralSitesLetsThePanelDecide(t *testing.T) {
 	fake := &fakeWatchAPI{sites: sites, answer: &api.WatchSiteAnswer{Site: &other}}
 	cmd, _, _ := fakeWatch(fake, "app.acme.com", (*KoolCloudWatch).enable)
 
-	if err := cmd.Execute(nil); err != nil {
-		t.Fatal(err)
+	err := cmd.Execute(nil)
+	if err == nil || !strings.Contains(err.Error(), "--path") || !strings.Contains(err.Error(), "/health, /up") {
+		t.Errorf("expected the paths to pick from, got %v", err)
 	}
-	if strings.Join(fake.calls, ",") != "sites,enable" {
-		t.Errorf("expected no site guessed, got %v", fake.calls)
+	if strings.Join(fake.calls, ",") != "sites" {
+		t.Errorf("expected nothing changed, got %v", fake.calls)
+	}
+
+	// with the path, the panel finds it
+	fake.calls = nil
+	cmd, _, _ = fakeWatch(fake, "app.acme.com", (*KoolCloudWatch).enable)
+	cmd.Flags.Path, cmd.Flags.changed = "/up", map[string]bool{"path": true}
+	if err := cmd.Execute(nil); err != nil || strings.Join(fake.calls, ",") != "enable" {
+		t.Errorf("expected the enable sent, got %v %v", fake.calls, err)
 	}
 }
 
