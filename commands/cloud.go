@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"kool-dev/kool/core/environment"
 	"strings"
@@ -223,7 +224,7 @@ func (c *Cloud) jsonOutput(cmd *cobra.Command) error {
 	}
 
 	if output := cmd.Flags().Lookup("output"); output != nil && output.Changed && !strings.EqualFold(output.Value.String(), "json") {
-		return fmt.Errorf("--json conflicts with --output %s: pass only one of them", output.Value.String())
+		return errors.New("--json conflicts with the --output given: pass only one of them")
 	}
 
 	c.env.Set("KOOL_OUTPUT", "json")
