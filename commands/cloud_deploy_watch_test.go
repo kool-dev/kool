@@ -263,3 +263,17 @@ func TestDeployPrintsTheWatchNote(t *testing.T) {
 		t.Errorf("expected the note in the JSON result, got %+v", out.Watch)
 	}
 }
+
+func TestDeployTellsTheChecksArePaused(t *testing.T) {
+	paused := &api.WatchChecksPaused{Code: "something_new", Message: "Not checked now."}
+	deploy, sh := deployWithWatch(t, "watch: true\n", &fakeWatchSyncer{answer: &api.WatchConfigSync{Site: &api.WatchSite{ID: 12, URL: "https://app.acme.com/", Status: "active", ChecksPaused: paused}}})
+
+	result := deploy.syncWatch()
+
+	if result == nil || result.Status != "watching" || result.ChecksPaused != paused {
+		t.Errorf("unexpected result %+v", result)
+	}
+	if out := strings.Join(sh.OutLines, "\n"); !strings.Contains(out, "Kool Watch: https://app.acme.com/: Not checked now.") || strings.Contains(out, "watching") {
+		t.Errorf("expected the reason, got %q", out)
+	}
+}

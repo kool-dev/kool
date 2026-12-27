@@ -155,7 +155,9 @@ func NewCloudWatchStatusCommand(w *KoolCloudWatch) *cobra.Command {
 		Short: "Show the Watch plan and how the watched sites do",
 		Long: `Shows the team's Kool Watch plan (the sites it covers, and how many are
 watched), then each watched site: its status, its uptime over 30 days, its
-median response time, its DNS and the days left on its certificate.
+median response time, its DNS and the days left on its certificate. A site
+whose checks are paused, as when its environment is stopped, shows as
+paused, with the reason below the table.
 
 Only the environment of --domain (or KOOL_DEPLOY_DOMAIN) when one is set;
 --all lists every site of the team. With --json, the answer of Kool.dev
@@ -439,6 +441,12 @@ func (w *KoolCloudWatch) status(args []string) (err error) {
 	}
 	w.table.Render()
 
+	for i := range answer.Sites {
+		if reason := checksPaused(&answer.Sites[i]); reason != "" {
+			w.Shell().Println(siteLabel(&answer.Sites[i]) + ": " + reason)
+		}
+	}
+
 	return
 }
 
@@ -452,7 +460,7 @@ func planLine(plan *api.WatchPlan) string {
 
 // siteStatus is how a site does: paused, or what its last check found
 func siteStatus(site api.WatchSite, style ui.Style) string {
-	if site.Status == "paused" {
+	if site.Status == "paused" || checksPaused(&site) != "" {
 		return "paused"
 	}
 
@@ -466,6 +474,18 @@ func siteStatus(site api.WatchSite, style ui.Style) string {
 		return style.Yellow(status)
 	}
 	return status
+}
+
+// checksPaused says, on one line, why an active site is not checked now, as
+// Kool Watch puts it; empty when it is checked, or paused itself
+func checksPaused(site *api.WatchSite) string {
+	if site == nil || site.ChecksPaused == nil || site.Status == "paused" {
+		return ""
+	}
+	if reason := strings.TrimSpace(printable(strings.Join(strings.Fields(site.ChecksPaused.Message), " "))); reason != "" {
+		return reason
+	}
+	return "Checks are paused."
 }
 
 func uptime(value *float64) string {
@@ -591,6 +611,9 @@ func (w *KoolCloudWatch) enable(args []string) (err error) {
 		w.Shell().Success(fmt.Sprintf("%s %s was already watched", ui.DefaultSymbols().Success, siteLabel(site)))
 	default:
 		w.Shell().Success(fmt.Sprintf("%s Watching %s", ui.DefaultSymbols().Success, siteLabel(site)))
+	}
+	if reason := checksPaused(site); reason != "" {
+		progress(w.Shell(), "  "+reason)
 	}
 	if alreadyWatched && len(settings) > 0 {
 		progress(w.Shell(), "  Its checks were updated.")
@@ -747,6 +770,9 @@ func (w *KoolCloudWatch) config(args []string) (err error) {
 		site = answer.Site
 	}
 	w.Shell().Success(fmt.Sprintf("%s Updated the checks of %s", ui.DefaultSymbols().Success, siteLabel(site)))
+	if reason := checksPaused(site); reason != "" {
+		progress(w.Shell(), "  "+reason)
+	}
 	if site.Source == "kool.cloud.yml" {
 		progress(w.Shell(), "  It is watched from its kool.cloud.yml, whose watch block applies again on the next deploy: change the checks there too.")
 	}

@@ -818,3 +818,79 @@ func TestWatchResumeCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestCloudWatchChecksPaused(t *testing.T) {
+	const stopped = "Checks are paused because the environment is stopped."
+
+	for name, tc := range map[string]struct {
+		field  string
+		status string
+		reason string
+	}{
+		"null":                {`"checks_paused":null,`, "unknown", ""},
+		"an older Kool Cloud": {``, "unknown", ""},
+		"environment stopped": {`"checks_paused":{"code":"environment_stopped","message":"` + stopped + `"},`, "paused", stopped},
+		"a code to come":      {`"checks_paused":{"code":"something_new","message":"Not\n checked\u001b now."},`, "paused", "Not checked now."},
+		"no message":          {`"checks_paused":{"code":"something_new"},`, "paused", "Checks are paused."},
+	} {
+		raw := `{"id":12,"name":"app.acme.com","url":"https://app.acme.com/","status":"active",` + tc.field + `"last_status":"unknown"}`
+		site := api.WatchSite{}
+		if err := json.Unmarshal([]byte(raw), &site); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		fake := &fakeWatchAPI{
+			sites:    &api.WatchSites{Sites: []api.WatchSite{site}},
+			sitesRaw: json.RawMessage(`{"sites":[` + raw + `]}`),
+			answer:   &api.WatchSiteAnswer{Site: &site},
+		}
+
+		cmd, sh, table := fakeWatch(fake, "", (*KoolCloudWatch).status)
+		if err := cmd.Execute(nil); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !strings.Contains(table.TableOut, "app.acme.com | "+tc.status+" |") {
+			t.Errorf("%s: expected the site %s, got:\n%s", name, tc.status, table.TableOut)
+		}
+		expected := ""
+		if tc.reason != "" {
+			expected = "app.acme.com: " + tc.reason
+		}
+		if out := strings.Join(sh.OutLines, "\n"); out != expected {
+			t.Errorf("%s: expected %q below the table, got %q", name, expected, out)
+		}
+
+		// --json: the answer as it is
+		cmd, sh, _ = fakeWatch(fake, "", (*KoolCloudWatch).status)
+		sh.MockIsJSONOutput = true
+		if err := cmd.Execute(nil); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var out struct {
+			Sites []map[string]json.RawMessage `json:"sites"`
+		}
+		assertOneJSONObject(t, sh.OutLines, &out)
+		if _, has := out.Sites[0]["checks_paused"]; has != (tc.field != "") || string(out.Sites[0]["last_status"]) != `"unknown"` {
+			t.Errorf("%s: expected the raw answer, got %v", name, sh.OutLines)
+		}
+
+		// enable and config say it too
+		for action, run := range map[string]func(*KoolCloudWatch, []string) error{
+			"enable": (*KoolCloudWatch).enable,
+			"config": (*KoolCloudWatch).config,
+		} {
+			cmd, sh, _ = fakeWatch(fake, "", run)
+			cmd.Flags.Path, cmd.Flags.changed = "/up", map[string]bool{"path": true}
+			if err := cmd.Execute([]string{"https://app.acme.com"}); err != nil {
+				t.Fatalf("%s: %s: %v", name, action, err)
+			}
+			if said := tc.reason != "" && strings.Contains(strings.Join(sh.OutLines, "\n"), tc.reason); said != (tc.reason != "") {
+				t.Errorf("%s: %s: expected %q, got %v", name, action, tc.reason, sh.OutLines)
+			}
+		}
+	}
+
+	// a site paused itself is only that
+	if reason := checksPaused(&api.WatchSite{Status: "paused", ChecksPaused: &api.WatchChecksPaused{Message: stopped}}); reason != "" {
+		t.Errorf("expected no reason for a paused site, got %q", reason)
+	}
+}

@@ -38,6 +38,8 @@ type watchSyncResult struct {
 	URL        string `json:"url,omitempty"`
 	Message    string `json:"message,omitempty"`
 	UpgradeURL string `json:"upgrade_url,omitempty"`
+	// ChecksPaused is why the site, though watched, is not checked now
+	ChecksPaused *api.WatchChecksPaused `json:"checks_paused,omitempty"`
 }
 
 // syncWatch applies the watch block of kool.cloud.yml to the environment
@@ -85,6 +87,7 @@ func (d *KoolDeploy) syncWatch() (result *watchSyncResult) {
 		result = &watchSyncResult{Status: watchSyncWatching, Message: note}
 		if answer != nil && answer.Site != nil {
 			result.SiteID, result.URL = answer.Site.ID, answer.Site.URL
+			result.ChecksPaused = answer.Site.ChecksPaused
 			if answer.Site.Status == "paused" {
 				result.Status = watchSyncPaused
 			}
@@ -101,6 +104,12 @@ func (d *KoolDeploy) syncWatch() (result *watchSyncResult) {
 		if result.Status == watchSyncPaused {
 			progress(d.Shell(), "  Kool Watch:", what+" is paused (see", d.Shell().Copyable("kool cloud watch status")+")")
 			return result
+		}
+		if answer != nil {
+			if reason := checksPaused(answer.Site); reason != "" {
+				progress(d.Shell(), "  Kool Watch:", what+":", reason, "(see", d.Shell().Copyable("kool cloud watch status")+")")
+				return result
+			}
 		}
 		progress(d.Shell(), "  Kool Watch:", "watching "+what+" (see", d.Shell().Copyable("kool cloud watch status")+")")
 		return result
