@@ -6,7 +6,8 @@ Start watching an environment or a URL
 
 Starts watching URL, or the environment of --domain (or KOOL_DEPLOY_DOMAIN)
 when no URL is given. A site already watched is resumed if it was paused,
-and gets the checks the flags set.
+and gets the checks the flags set. An environment's site is found whatever
+path it checks; --path names one when the environment has several.
 
 The flags set the checks; Kool Watch's defaults apply to the rest. When the
 team's Watch plan has no room for one more site, the command fails with the

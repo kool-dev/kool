@@ -8,8 +8,8 @@ Pauses SITE (its id, name or URL), or the environment of --domain (or
 KOOL_DEPLOY_DOMAIN) when none is given: it is not checked, nor counted in
 the plan, until 'kool cloud watch enable' resumes it. Its history is kept.
 
-An environment watched from the watch block of its kool.cloud.yml is
-resumed by its next deploy: remove the block to keep it paused.
+An environment watched from the watch block of its kool.cloud.yml stays
+paused too: its next deploys save the block's checks, but do not resume it.
 
 ```
 kool cloud watch disable [SITE]

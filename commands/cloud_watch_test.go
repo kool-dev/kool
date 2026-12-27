@@ -373,7 +373,7 @@ func TestCloudWatchDisable(t *testing.T) {
 		t.Errorf("expected the environment's site paused, got %v (%v)", fake.calls, fake.envAsked)
 	}
 	out := strings.Join(sh.OutLines, "\n")
-	if !strings.Contains(sh.SuccessLines[0], "Paused app.acme.com") || !strings.Contains(out, "kool cloud watch enable --domain app.acme.com") || !strings.Contains(out, "next deploy") {
+	if !strings.Contains(sh.SuccessLines[0], "Paused app.acme.com") || !strings.Contains(out, "kool cloud watch enable --domain app.acme.com") || !strings.Contains(out, "stays paused on the next deploys") {
 		t.Errorf("unexpected output %v %v", sh.SuccessLines, sh.OutLines)
 	}
 
@@ -718,5 +718,80 @@ func TestCloudWatchNeedsNoDomain(t *testing.T) {
 
 	if err := root.Execute(); err != nil {
 		t.Errorf("kool cloud watch acts on the team without a domain, got %v", err)
+	}
+}
+
+// watchedOnHealth is the environment's only site, checking /health
+func watchedOnHealth(status string) *api.WatchSites {
+	sites := testWatchSites()
+	sites.Sites = sites.Sites[:1]
+	sites.Sites[0].Status = status
+	sites.Sites[0].Settings.Path = "/health"
+	return sites
+}
+
+func TestCloudWatchEnableResumesTheEnvironmentsSiteWhateverItsPath(t *testing.T) {
+	sites := watchedOnHealth("paused")
+	fake := &fakeWatchAPI{sites: sites, answer: &api.WatchSiteAnswer{Site: &sites.Sites[0]}}
+	cmd, sh, _ := fakeWatch(fake, "app.acme.com", (*KoolCloudWatch).enable)
+
+	if err := cmd.Execute(nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(fake.calls, ",") != "sites,resume 12" {
+		t.Errorf("expected the site on /health resumed, not a second one; got %v", fake.calls)
+	}
+	if !strings.Contains(sh.SuccessLines[0], "again (it was paused)") {
+		t.Errorf("expected the resumed line, got %v", sh.SuccessLines)
+	}
+}
+
+func TestCloudWatchEnableLeavesAnActiveSiteAsItIs(t *testing.T) {
+	fake := &fakeWatchAPI{sites: watchedOnHealth("active")}
+	cmd, sh, _ := fakeWatch(fake, "app.acme.com", (*KoolCloudWatch).enable)
+
+	if err := cmd.Execute(nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(fake.calls, ",") != "sites" || !strings.Contains(sh.SuccessLines[0], "was already watched") {
+		t.Errorf("expected nothing changed, got %v %v", fake.calls, sh.SuccessLines)
+	}
+}
+
+func TestCloudWatchEnableWithSeveralSitesLetsThePanelDecide(t *testing.T) {
+	sites := watchedOnHealth("paused")
+	other := sites.Sites[0]
+	other.ID, other.Settings.Path = 15, "/up"
+	sites.Sites = append(sites.Sites, other)
+	fake := &fakeWatchAPI{sites: sites, answer: &api.WatchSiteAnswer{Site: &other}}
+	cmd, _, _ := fakeWatch(fake, "app.acme.com", (*KoolCloudWatch).enable)
+
+	if err := cmd.Execute(nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(fake.calls, ",") != "sites,enable" {
+		t.Errorf("expected no site guessed, got %v", fake.calls)
+	}
+}
+
+func TestWatchResumeCommand(t *testing.T) {
+	environment := api.WatchSite{Environment: strp("app.acme.com"), URL: "https://app.acme.com"}
+	external := api.WatchSite{URL: "https://www.example.com"}
+
+	for _, test := range []struct {
+		site     api.WatchSite
+		path     string
+		expected string
+	}{
+		{environment, "/", "kool cloud watch enable --domain app.acme.com"},
+		{environment, "/health", "kool cloud watch enable --domain app.acme.com --path /health"},
+		{external, "", "kool cloud watch enable https://www.example.com"},
+		{external, "/up?a=1&b=2", "kool cloud watch enable https://www.example.com --path '/up?a=1&b=2'"},
+		{external, "/it's", `kool cloud watch enable https://www.example.com --path '/it'\''s'`},
+	} {
+		test.site.Settings.Path = test.path
+		if got := resumeCommand(&test.site); got != test.expected {
+			t.Errorf("expected %q, got %q", test.expected, got)
+		}
 	}
 }

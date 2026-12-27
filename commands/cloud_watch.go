@@ -180,7 +180,8 @@ func NewCloudWatchEnableCommand(w *KoolCloudWatch) *cobra.Command {
 		Short: "Start watching an environment or a URL",
 		Long: `Starts watching URL, or the environment of --domain (or KOOL_DEPLOY_DOMAIN)
 when no URL is given. A site already watched is resumed if it was paused,
-and gets the checks the flags set.
+and gets the checks the flags set. An environment's site is found whatever
+path it checks; --path names one when the environment has several.
 
 The flags set the checks; Kool Watch's defaults apply to the rest. When the
 team's Watch plan has no room for one more site, the command fails with the
@@ -209,8 +210,8 @@ func NewCloudWatchDisableCommand(w *KoolCloudWatch) *cobra.Command {
 KOOL_DEPLOY_DOMAIN) when none is given: it is not checked, nor counted in
 the plan, until 'kool cloud watch enable' resumes it. Its history is kept.
 
-An environment watched from the watch block of its kool.cloud.yml is
-resumed by its next deploy: remove the block to keep it paused.`,
+An environment watched from the watch block of its kool.cloud.yml stays
+paused too: its next deploys save the block's checks, but do not resume it.`,
 		Example: `  kool cloud watch disable --domain app.example.com
   kool cloud watch disable 12`,
 		Args: cobra.MaximumNArgs(1),
@@ -514,22 +515,37 @@ func (w *KoolCloudWatch) enable(args []string) (err error) {
 		return errors.New("pass the URL to watch, or --domain (or KOOL_DEPLOY_DOMAIN) to watch an environment")
 	}
 
-	ctx := context.Background()
-	wait := startWait(w.Shell(), "Watching "+what)
-	answer, raw, err := w.api.Enable(ctx, request)
-	wait.Stop()
+	var (
+		ctx      = context.Background()
+		answer   *api.WatchSiteAnswer
+		raw      json.RawMessage
+		existing *api.WatchSite
+	)
 
-	alreadyWatched, resumed := false, false
+	wait := startWait(w.Shell(), "Watching "+what)
+	if request.Environment != "" && !w.Flags.changed["path"] {
+		// the panel reads a missing path as "/": without this, an environment
+		// watched on /health would get a second site instead of a resumed one
+		existing, err = w.environmentSite(ctx, request.Environment)
+	}
+	if err == nil && existing == nil {
+		answer, raw, err = w.api.Enable(ctx, request)
+	}
+	wait.Stop()
 
 	var apiErr *api.ErrAPI
 	if err != nil && errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict && apiErr.Site != nil {
+		existing, err = apiErr.Site, nil
+	}
+
+	alreadyWatched, resumed := existing != nil, false
+	if existing != nil {
 		// watched already: resume it if it was paused, and give it the
 		// checks the flags set
-		alreadyWatched, err = true, nil
-		answer, raw = &api.WatchSiteAnswer{Site: apiErr.Site}, nil
+		answer, raw = &api.WatchSiteAnswer{Site: existing}, nil
 
-		if apiErr.Site.Status == "paused" {
-			if answer, raw, err = w.api.Resume(ctx, apiErr.Site.ID); err != nil {
+		if existing.Status == "paused" {
+			if answer, raw, err = w.api.Resume(ctx, existing.ID); err != nil {
 				return explainWatchError(err)
 			}
 			resumed = true
@@ -537,7 +553,7 @@ func (w *KoolCloudWatch) enable(args []string) (err error) {
 
 		if len(settings) > 0 {
 			var updated *api.WatchSiteAnswer
-			if updated, raw, err = w.api.Update(ctx, apiErr.Site.ID, api.WatchUpdateRequest{Settings: settings}); err != nil {
+			if updated, raw, err = w.api.Update(ctx, existing.ID, api.WatchUpdateRequest{Settings: settings}); err != nil {
 				return explainWatchError(err)
 			}
 			if updated.Plan == nil {
@@ -587,6 +603,27 @@ func (w *KoolCloudWatch) enable(args []string) (err error) {
 	return
 }
 
+// environmentSite is the only site that watches the environment, whatever its
+// path; nil with none, or with several (the path tells which one is meant)
+func (w *KoolCloudWatch) environmentSite(ctx context.Context, domain string) (*api.WatchSite, error) {
+	answer, _, err := w.api.Sites(ctx, domain)
+	if err != nil || answer == nil {
+		return nil, err
+	}
+
+	var found *api.WatchSite
+	for i, site := range answer.Sites {
+		if !strings.EqualFold(site.EnvironmentDomain(), domain) {
+			continue
+		}
+		if found != nil {
+			return nil, nil
+		}
+		found = &answer.Sites[i]
+	}
+	return found, nil
+}
+
 // siteLabel names a site, with its URL when that says more
 func siteLabel(site *api.WatchSite) string {
 	name := strings.TrimSpace(site.Name)
@@ -634,7 +671,7 @@ func (w *KoolCloudWatch) disable(args []string) (err error) {
 		progress(w.Shell(), "  "+line)
 	}
 	if site.Source == "kool.cloud.yml" {
-		progress(w.Shell(), "  The watch block of its kool.cloud.yml resumes it on the next deploy: remove the block to keep it paused.")
+		progress(w.Shell(), "  It stays paused on the next deploys too, even with the watch block in its kool.cloud.yml.")
 	}
 	progress(w.Shell(), "  Resume it with:", w.Shell().Copyable(resumeCommand(site)))
 
@@ -642,14 +679,26 @@ func (w *KoolCloudWatch) disable(args []string) (err error) {
 }
 
 // resumeCommand is the command that watches a paused site again
+// (with its path: the panel tells an origin's sites apart by it)
 func resumeCommand(site *api.WatchSite) string {
+	command := "kool cloud watch enable URL"
 	if domain := site.EnvironmentDomain(); domain != "" {
-		return "kool cloud watch enable --domain " + domain
+		command = "kool cloud watch enable --domain " + domain
+	} else if site.URL != "" {
+		command = "kool cloud watch enable " + site.URL
 	}
-	if site.URL != "" {
-		return "kool cloud watch enable " + site.URL
+	if path := site.Settings.Path; path != "" && path != "/" {
+		command += " --path " + shellQuote(path)
 	}
-	return "kool cloud watch enable URL"
+	return command
+}
+
+// shellQuote quotes a value for a command to paste, when it needs it
+func shellQuote(value string) string {
+	if strings.Trim(value, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-") == "" {
+		return value
+	}
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
 // config changes the checks of a site
