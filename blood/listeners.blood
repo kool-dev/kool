@@ -10,6 +10,11 @@ priv fn save_text(path: str, text: str) -> bool needs { std.sys.Fs } {
 priv fn trust_proxy(env: std.sys.EnvMap) -> Plan needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
     let cert = "${get(env, "HOME")}/.kool/edge/ca.crt"
     if std.sys.Fs.exists(cert) ?? false {
+        if std.os.macos() {
+            return .Commands([["sudo", "security", "add-trusted-cert", "-d", "-r", "trustRoot",
+                "-k", "/Library/Keychains/System.keychain", cert]])
+        }
+        if std.os.windows() { return .Commands([["certutil.exe", "-user", "-addstore", "Root", cert]]) }
         if child(["sudo", "cp", cert.clone(), "/usr/local/share/ca-certificates/kool-proxy.crt"], env) != 0 ||
             child(["sudo", "update-ca-certificates"], env) != 0 { return .Error("Could not install root certificate") }
         return .Print("Installed the Kool proxy certificate.")
@@ -81,7 +86,7 @@ priv fn proxy_lifecycle(steps: Vec<Vec<str>>, services: Vec<str>, move env: std.
     let .Some(project) = project_name(env) else { return 1 }
     let network = ""
     let .Some(routes) = parse_routes(env, project, mut network) else { std.sys.Stdio.eprintln("Invalid proxy routes"); return 1 }
-    let .Some(path) = capture(["mktemp", "--suffix=.yml"]) else { return 1 }
+    let .Some(path) = temporary_file(env, "proxy.yml") else { return 1 }
     defer cleanup(path)
     let content = "services:\n"
     let included: Vec<str> = []
@@ -92,7 +97,7 @@ priv fn proxy_lifecycle(steps: Vec<Vec<str>>, services: Vec<str>, move env: std.
     }
     content.push("networks:\n  kool_global:\n    name: ${std.json.encode(network)}\n    external: true\n")
     let separator = get(env, "COMPOSE_PATH_SEPARATOR")
-    if separator.is_empty() { separator = ":" }
+    if separator.is_empty() { separator = if std.os.windows() { ";" } else { ":" } }
     let files = compose_files(env, separator)
     if files.is_empty() || !save_text(path, content) { return 1 }
     files.push(path.clone())

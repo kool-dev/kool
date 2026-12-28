@@ -26,7 +26,7 @@ priv fn compose_files(env: std.sys.EnvMap, separator: str) -> Vec<str> needs { s
 }
 
 priv fn workspace(mut env: std.sys.EnvMap, doc: yaml.Doc, list: yaml.NodeId, mut temporary: str) -> bool
-    needs { std.sys.Fs, std.sys.Process } {
+    needs { std.sys.Fs, std.sys.Process, FileClone } {
     let selected: Vec<str> = []
     for i in 0..doc.child_count(list) {
         let .Some(id) = doc.at(list, i) else { return false }
@@ -67,7 +67,7 @@ priv fn workspace(mut env: std.sys.EnvMap, doc: yaml.Doc, list: yaml.NodeId, mut
         }
     }
     let separator = get(env, "COMPOSE_PATH_SEPARATOR")
-    if separator.is_empty() { separator = ":" }
+    if separator.is_empty() { separator = if std.os.windows() { ";" } else { ":" } }
     let files = compose_files(env, separator)
     let project = get(env, "COMPOSE_PROJECT_NAME")
     if project.is_empty() {
@@ -110,7 +110,7 @@ priv fn workspace(mut env: std.sys.EnvMap, doc: yaml.Doc, list: yaml.NodeId, mut
     for service in selected {
         content.push("  ${std.json.encode(service)}:\n    ports: !reset []\n    container_name: !reset null\n    labels:\n      \"dev.kool.workspace.source\": ${std.json.encode(project)}\n")
     }
-    let .Some(path) = capture(["mktemp", "--suffix=.yml", "-t", "kool-workspace-XXXXXXXX"]) else { return false }
+    let .Some(path) = temporary_file(env, "workspace.yml") else { return false }
     temporary = path.clone()
     let data = std.bytes.Bytes.new()
     data.push_str(content)

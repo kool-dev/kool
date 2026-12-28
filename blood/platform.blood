@@ -1,0 +1,49 @@
+namespace kool
+
+priv fn host_path(path: str) -> str {
+    if std.os.windows() { return path.replace("\\", "/") }
+    path.clone()
+}
+
+priv fn project_path(path: str) -> bool {
+    if std.os.windows() {
+        if path.starts_with("//") { return path.split("/").len() > 4 && !path.starts_with("//?/") }
+        return path.len() > 3 && path.byte(1) == ':' && path.byte(2) == '/'
+    }
+    path.starts_with("/") && path != "/"
+}
+
+priv fn workspace_name(name: str) -> bool {
+    if !slug(name) || name.len() > 255 { return false }
+    if !std.os.windows() { return true }
+    let base = std.text.ascii_lower_str(name.split(".")[0])
+    if name.ends_with(".") || base == "con" || base == "prn" || base == "aux" || base == "nul" { return false }
+    if base.len() == 4 && (base.starts_with("com") || base.starts_with("lpt")) &&
+        base.byte(3) >= '0' && base.byte(3) <= '9' { return false }
+    true
+}
+
+priv fn private_directory(path: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let meta = std.sys.Fs.lstat(path) ?? { return false }
+    if meta.kind != .Dir { return false }
+    if std.os.windows() { return host_path(std.sys.Fs.resolve(path) ?? "") == path }
+    if (meta.mode & 511) != 448 { return false }
+    let flag = if std.os.macos() { "-f" } else { "-c" }
+    capture(["stat", flag, "%u", path.clone()]) == .Some("${std.os.current_euid() ?? 0}")
+}
+
+priv fn temporary_file(env: std.sys.EnvMap, suffix: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = get(env, if std.os.windows() { "TEMP" } else { "TMPDIR" })
+    if dir.is_empty() && !std.os.windows() { dir = "/tmp" }
+    if dir.is_empty() { return .None }
+    let (pid, nonce) = std.sys.Fs.temp_seed(suffix)
+    let path = "${host_path(dir)}/kool-$pid-$nonce-$suffix"
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNew) ?? { return .None }
+    std.sys.Fs.close_quiet(move fd)
+    .Some(path)
+}
+
+priv fn checksum(path: str) -> Option<str> needs { std.sys.Fs } {
+    let data = std.sys.Fs.read(path) ?? { return .None }
+    .Some(std.enc.hex_str(std.crypto.sha256(data)))
+}

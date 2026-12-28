@@ -1,0 +1,47 @@
+namespace kool
+
+// linux/btrfs.h: BTRFS_IOC_GET_SUBVOL_INFO, GET_SUBVOL_ROOTREF,
+// SNAP_CREATE and SNAP_DESTROY on Linux amd64/arm64.
+priv const SUBVOL_INFO: u64 = 0x81f8943c
+priv const ROOT_REFS: u64 = 0xd000943d
+priv const SNAP_CREATE: u64 = 0x50009401
+priv const SNAP_DESTROY: u64 = 0x5000940f
+
+priv fn subvolume_id(path: str) -> str needs { std.sys.Fs, FileClone } {
+    if std.os.target() is .Linux {
+        let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? { return "" }
+        defer std.sys.Fs.close_quiet(move fd)
+        let info = VolumeArgs { bytes: [0; 4096] }
+        if (FileClone.volume(fd.borrow().raw_fd(), SUBVOL_INFO, mut info) ?? -1) == 0 {
+            // A snapshot's device number can change across mounts.
+            return "btrfs:${std.enc.hex_str(info.bytes[296..312])}"
+        }
+    }
+    ""
+}
+
+priv fn snapshot(dir: str, name: str, source: str, remove: bool) -> bool needs { std.sys.Fs, FileClone } {
+    if std.os.target() is .Linux {
+        if name.len() > 255 || !slug(name) { return false }
+        let meta = std.sys.Fs.lstat(source) ?? { return false }
+        if meta.kind != .Dir || meta.inode != 256 { return false }
+        let src = std.sys.Fs.open(source, .ReadNonBlockNoFollow) ?? { return false }
+        defer std.sys.Fs.close_quiet(move src)
+        let parent = std.sys.Fs.open(dir, .ReadNonBlockNoFollow) ?? { return false }
+        defer std.sys.Fs.close_quiet(move parent)
+        let args = VolumeArgs { bytes: [0; 4096] }
+        if !remove {
+            // Btrfs silently replaces nested subvolumes with empty stubs.
+            // Fall back to walking if we find any or cannot prove absence.
+            let refs = VolumeArgs { bytes: [0; 4096] }
+            if (FileClone.volume(src.borrow().raw_fd(), ROOT_REFS, mut refs) ?? -1) != 0 ||
+                refs.bytes[4088] != 0 { return false }
+            let raw = src.borrow().raw_fd().to_u64()
+            for i in 0..8 { args.bytes[i] = (raw & 255).to_u8(); raw = raw / 256 }
+        }
+        for i in 0..name.len() { args.bytes[8+i] = name.byte(i) }
+        let request = if remove { SNAP_DESTROY } else { SNAP_CREATE }
+        return (FileClone.volume(parent.borrow().raw_fd(), request, mut args) ?? -1) == 0
+    }
+    false
+}

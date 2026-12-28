@@ -9,8 +9,8 @@ priv fn config_file(dir: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 // Process values win over .env.local and .env. Never evaluate shell syntax.
-priv fn project_env(move env: std.sys.EnvMap, mut temporary: str) -> Option<std.sys.EnvMap> needs { std.sys.Fs, std.sys.Process } {
-    let cwd = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => { return .None } }
+priv fn project_env(move env: std.sys.EnvMap, mut temporary: str) -> Option<std.sys.EnvMap> needs { std.sys.Fs, std.sys.Process, FileClone } {
+    let cwd = host_path(std.sys.Fs.resolve(".") ?? "")
     let name = std.text.rsplit_once(cwd, "/") catch { NotFound { .. } => { return .None } }
     let uid = if std.os.current_euid() is .Some(n) { "$n" } else { "" }
     env = std.sys.EnvMap.set(move env, "PWD", cwd) catch { std.Malformed { .. } => { return .None } }

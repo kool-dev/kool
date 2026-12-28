@@ -1,0 +1,55 @@
+name: Blood CLI
+on:
+  pull_request:
+    paths: ['blood/**', '.github/workflows/blood.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            archive: linux-x86_64.tar.gz
+            sha256: 22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+          - os: macos-15
+            archive: macos-arm64.tar.gz
+            sha256: f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355
+          - os: windows-2025
+            archive: windows-x86_64.zip
+            sha256: 5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Blood compiler
+        shell: bash
+        run: |
+          file=blood-0.0.23-${{ matrix.archive }}
+          curl -fLsS --retry 3 "https://github.com/anomalyco/blood/releases/download/v0.0.23/$file" -o "$file"
+          python -c "import hashlib,pathlib; assert hashlib.sha256(pathlib.Path('$file').read_bytes()).hexdigest() == '${{ matrix.sha256 }}'"
+          mkdir compiler
+          case "$file" in
+            *.zip) unzip -q "$file" -d compiler ;;
+            *) tar xzf "$file" -C compiler ;;
+          esac
+          python -c "from pathlib import Path; print(next(p.parent.resolve() for p in Path('compiler').rglob('*') if p.is_file() and p.name in ['blood','blood.exe']))" >> "$GITHUB_PATH"
+      - name: Build native CLI and test workspace operations
+        shell: bash
+        run: |
+          cd blood
+          blood check
+          blood test
+          if [ "$RUNNER_OS" = Linux ]; then
+            sh build.sh --package
+            (cd edge && blood check && blood test)
+          else
+            sh build.sh --cli-only
+          fi
+          python test_workspaces.py

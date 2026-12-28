@@ -57,7 +57,8 @@ priv fn exit_code(status: std.sys.Exit) -> u8 {
 }
 
 priv fn replace(argv: Vec<str>, env: std.sys.EnvMap) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, std.sys.Process } {
+    if std.os.windows() { return child(argv, env) }
     let path = argv[0].clone()
     if !path.contains("/") {
         let .Some(found) = std.sys.which(path, .BinaryOnly) else {
@@ -74,7 +75,7 @@ priv fn replace(argv: Vec<str>, env: std.sys.EnvMap) -> u8
 }
 
 priv fn plan(args: Vec<str>, exe: str, env: std.sys.EnvMap) -> Plan
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, LinuxClone, std.os.Libc } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, FileClone, std.os.Libc } {
     if args.is_empty() { return .Invalid }
     let name = args[0]
     if name == "workspace" {
@@ -115,12 +116,17 @@ priv fn plan(args: Vec<str>, exe: str, env: std.sys.EnvMap) -> Plan
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.sys.Signals }
     fails { std.sys.IoError } {
     let args = std.os.args()
-    let exe = std.sys.Process.self_path()?
+    let exe = host_path(std.sys.Process.self_path()?)
     if reference(args, exe) is .Some(text) {
         std.sys.Stdio.write_out("$text\n")?
         return 0
     }
     let env = std.sys.Env.snapshot()
+    if std.os.windows() {
+        let home = get(env, "HOME")
+        if home.is_empty() { home = get(env, "USERPROFILE") }
+        if !put(mut env, "HOME", host_path(home)) { return 1 }
+    }
     let argv: Vec<str> = []
     let i: u64 = 0
     while i < args.len() {
@@ -138,10 +144,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
             if i == args.len() { return 1 }
             let dir = std.sys.Fs.resolve(args[i]) ?? ""
             if dir.is_empty() { return 1 }
-            let cmd: Vec<str> = ["/bin/sh", "-ec", "cd \"$$1\"; shift; exec \"$$@\"", "kool", dir, exe.clone()]
+            let cmd: Vec<str> = [exe.clone()]
             append(mut cmd, argv, 0)
             append(mut cmd, args, i+1)
-            return replace(cmd, env)
+            let launch = raw_command(cmd, env)
+            launch.cwd = dir
+            return exit_code(std.sys.run_raw_inherit(launch, inherited())?)
         }
         argv.push(arg.clone())
         if arg == "--" || arg == "__complete" || arg == "__completeNoDesc" || arg == "compose" || arg == "kubectl" ||
@@ -154,7 +162,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
     let local: Vec<str> = ["run", "info", "docker", "start", "stop", "restart", "status", "logs", "exec", "share", "proxy", "agents"]
     let temporary = ""
     if !argv.is_empty() && local.contains(argv[0]) {
-        let .Some(project) = project_env(move env, mut temporary) else {
+        let .Some(project) = provide { FileClone } { project_env(move env, mut temporary) } else {
             cleanup(temporary)
             std.sys.Stdio.eprintln("Cannot load project environment or workspace")
             return 1
@@ -162,7 +170,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
         env = project
     }
     defer cleanup(temporary)
-    let action = provide { LinuxClone, std.os.Libc } { plan(argv, exe, env) }
+    let action = provide { FileClone, std.os.Libc } { plan(argv, exe, env) }
     match action {
         .Invalid => { std.sys.Stdio.eprintln("Invalid command, options or configuration. See kool help."); 1 },
         .LogStream(cmd) => stream_logs(cmd, env)?,

@@ -8,7 +8,7 @@
 *.obj
 /kool
 /kool-go
-/kool-blood-linux-*.tar.gz
+/kool-blood-*.tar.gz
 /.assets/
 /.assets.??????/
 __pycache__/

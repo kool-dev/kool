@@ -25,10 +25,10 @@ priv fn publish(file: str, data: str) -> bool needs { std.sys.Fs } {
     true
 }
 
-priv fn listener_image(env: std.sys.EnvMap) -> Option<str> needs { std.sys.Process } {
-    let exe = std.sys.Process.self_path() catch { std.sys.IoError { .. } => { return .None } }
+priv fn listener_image(env: std.sys.EnvMap) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    let exe = host_path(std.sys.Process.self_path() ?? "")
     let archive = "${std.path.parent(exe) ?? ""}/.assets/edge.tar.gz"
-    let .Some(sum) = capture(["sha256sum", archive.clone()]) else { return .None }
+    let .Some(sum) = checksum(archive) else { return .None }
     let image = "kool-edge:${sum[0..16]}"
     if captured(["docker", "image", "inspect", "--format", "{{.Id}}", image.clone()], env) is .None {
         if captured(["docker", "import", "--change", "ENTRYPOINT [\"/edge\"]", archive, image.clone()], env) is .None { return .None }
@@ -84,10 +84,13 @@ priv fn sync_listener(root: str, port: u64, table: str, network: str, env: std.s
 
 priv fn update_routes(routes: Vec<Route>, services: Vec<str>, network: str, project: str, start: bool, env: std.sys.EnvMap) -> bool
     needs { std.sys.Fs, std.sys.Process } {
-    if !get(env, "HOME").starts_with("/") { return false }
+    if !project_path(get(env, "HOME")) { return false }
     let root = "${get(env, "HOME")}/.kool/edge"
-    if capture(["mkdir", "-p", "-m", "700", root.clone()]) is .None ||
-        capture(["stat", "-c", "%u:%a", root.clone()]) != .Some("${std.os.current_euid() ?? 0}:700") { return false }
+    std.sys.Fs.make_dir_all("${get(env, "HOME")}/.kool") catch { std.sys.IoError { .. } => { return false } }
+    if !(std.sys.Fs.exists(root) ?? true) {
+        std.sys.Fs.create_dir_mode(root, 448) catch { std.sys.IoError { kind, .. } => { if kind != .Exists { return false } } }
+    }
+    if !private_directory(root) { return false }
     std.sys.Fs.with_lock("$root/lock", .Exclusive, || {
         let ports: Vec<u64> = []
         let owner = alias_name(project, "")
@@ -108,7 +111,9 @@ priv fn update_routes(routes: Vec<Route>, services: Vec<str>, network: str, proj
         let previous: Vec<str> = []
         for port in ports {
             let dir = "$root/$port"
-            if !(std.sys.Fs.exists(dir) ?? true) && capture(["mkdir", "-m", "700", dir.clone()]) is .None { return false }
+            if !(std.sys.Fs.exists(dir) ?? true) {
+                std.sys.Fs.create_dir_mode(dir, 448) catch { std.sys.IoError { .. } => { return false } }
+            }
             let old = std.sys.Fs.read_text("$dir/table") ?? ""
             if !requested.contains(port) && !old.contains(" $owner ") { continue }
             let rows: Vec<str> = []
