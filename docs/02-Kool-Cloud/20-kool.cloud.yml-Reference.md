@@ -172,6 +172,6 @@ watch:
 ```
 
 - The block is checked before anything is built, with the rest of the file: a wrong type, a value out of range, an unknown DNS record type or an unknown key (`slow_msec`, with the key it most likely meant) stops the deploy, with the line it is on.
-- Each successful deploy applies the block. Removing it (or `watch: false`) pauses the environment's site, but only when the block enabled it: a site watched from the dashboard or with `kool cloud watch enable` is never touched.
+- Each successful deploy applies the block. When the environment is already watched, from the dashboard or with `kool cloud watch enable`, the block takes that site over: its checks become the block's. Removing the block (or `watch: false`) pauses the site it manages, one it took over included; to keep watching it, resume it in the dashboard or with `kool cloud watch enable`. A site no block ever managed is not touched.
 - Kool Watch never fails a deploy. When the team's Watch plan has no room for the site, the deploy prints a warning with the link where a person on the team upgrades the plan, and goes on; when Kool Watch isn't available for the team, it prints one line and goes on.
 - `kool cloud watch status` shows how the environment does; see the [`kool cloud watch` commands](/docs/commands-reference/kool-cloud-watch).
