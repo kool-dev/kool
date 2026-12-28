@@ -1,8 +1,8 @@
 # Kool workspaces for OpenCode v2
 
 This plugin lets OpenCode's worktree commands create and manage independent
-Kool copies. It also exposes `kool.create`, `kool.list` and `kool.remove` in
-Code Mode. The TypeScript adapter calls the [Blood CLI](../../blood/README.md)
+Kool copies. It also exposes `kool.worktree_create`, `kool.worktree_list`
+and `kool.worktree_remove` in Code Mode. The TypeScript adapter calls the [Blood CLI](../../blood/README.md)
 directly. No Rift installation or per-project initialization is required.
 
 ## Configure
@@ -53,9 +53,9 @@ an independent sibling. Kool always includes ignored files; `allowCopy` only
 controls whether to allow full file copies if cloning fails. Enable it on
 NTFS and other filesystems without cloning, accounting for disk usage.
 
-`kool.list` refreshes OpenCode's inventory, including copies created from the
+`kool.worktree_list` refreshes OpenCode's inventory, including copies created from the
 CLI. Move your session back to the source before asking for removal. Save
-changes and push local commits first. `kool.remove` requires the absolute
+changes and push local commits first. `kool.worktree_remove` requires the absolute
 directory and `force: true`, checks `kool.remove` permissions, and refuses
 the current session's workspace. Check for other sessions using it yourself.
 Kool runs its normal stop and cleanup logic. Rift hooks do not run.

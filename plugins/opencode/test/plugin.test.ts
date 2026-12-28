@@ -47,7 +47,8 @@ test("tools use session checkout, protect active and foreign workspaces, and req
         add: ({ name, execute }: any) => tools.set(name, execute),
       }) },
     } as any)
-    const run = (name: string, args = {}) => tools.get(name)!(args, { sessionID: "session" })
+    expect([...tools.keys()].sort()).toEqual(["worktree_create", "worktree_list", "worktree_remove"])
+    const run = (action: string, args = {}) => tools.get(`worktree_${action}`)!(args, { sessionID: "session" })
     expect((await run("list")).output.workspaces).toEqual([])
     const first = (await run("create", { name: "first" })).output.directory
     await mkdir(path.join(first, "sub"))

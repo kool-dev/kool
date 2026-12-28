@@ -29,7 +29,7 @@ export default Plugin.define({
     await ctx.tool.transform(editor => {
       editor.namespace({ name: "kool", description: "Manage independent Kool workspaces for this project." })
       editor.add({
-        name: "create", options: { ...options, pinned: true },
+        name: "worktree_create", options: { ...options, pinned: true },
         description: "Copy the current checkout, including ignored files and uncommitted edits, into a Kool workspace.",
         input: { type: "object", properties: { name: { type: "string" } }, additionalProperties: false },
         output: result,
@@ -46,7 +46,7 @@ export default Plugin.define({
         },
       })
       editor.add({
-        name: "list", options, description: "Refresh and list Kool workspaces for this project.",
+        name: "worktree_list", options, description: "Refresh and list Kool workspaces for this project.",
         input: { type: "object", properties: {}, additionalProperties: false },
         output: { type: "object", properties: { workspaces: { type: "array", items: result } }, required: ["workspaces"] },
         async execute(_, tool) {
@@ -55,7 +55,7 @@ export default Plugin.define({
         },
       })
       editor.add({
-        name: "remove", options,
+        name: "worktree_remove", options,
         description: "Delete a Kool workspace and its local history. Set force only after the user confirms data loss.",
         input: { type: "object", properties: { directory, force: { type: "boolean" } }, required: ["directory"], additionalProperties: false },
         output: result,

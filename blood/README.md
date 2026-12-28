@@ -46,7 +46,8 @@ CLIs; the latter uses your current Kubernetes context.
 ## Copy-on-write workspaces
 
 The [OpenCode v2 plugin](../plugins/opencode/README.md) registers Kool as
-the worktree strategy and exposes `kool.create`, `kool.list` and `kool.remove`.
+the worktree strategy and exposes `kool.worktree_create`, `kool.worktree_list`
+and `kool.worktree_remove`.
 
 Run from the primary project directory:
 
