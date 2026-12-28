@@ -86,19 +86,38 @@ esac
         run("start")
         alias = "kool-ace75ef9c56acd40"
         assert alias in (root / "override").read_text()
-        route = home / ".kool/proxy-blood/8080" / (alias + ".caddy")
-        assert f"reverse_proxy {alias}:80" in route.read_text()
+        route = home / ".kool/edge/8080/table"
+        assert route.read_text().startswith(f"http {alias} 80 ")
+        assert route.read_text().endswith(" demo.test *.demo.test")
         run("stop")
-        assert not route.exists()
+        assert not route.read_text()
         (root / "kool.yml").write_text("workspaces: [app]\nscripts: {show: env}\n")
-        (root / ".rift").mkdir()
-        tool(home / "rift", 'echo "$HOME/source"\n')
+        source = root
+        root = Path(run("workspace", "create", "feature", "--copy").strip())
+        assert run("-w", str(source), "workspace", "list").strip() == str(root)
         variables = dict(line.split("=", 1) for line in run("run", "show").splitlines())
-        assert variables["COMPOSE_PROJECT_NAME"].startswith("source-workspace-demo-")
+        assert variables["COMPOSE_PROJECT_NAME"].startswith("demo-workspace-feature-")
+        assert variables["KOOL_WORKSPACE_PROVIDER"] == "kool"
         assert not Path(variables["COMPOSE_FILE"].split(":")[-1]).exists()
         run("start", "other", ok=False)
         run("start")
         assert "dev.kool.workspace.source" in (root / "override").read_text()
+        copy = root
+        root = source
+        run("workspace", "remove", "feature", ok=False)
+        run("workspace", "remove", "feature", "--force")
+        assert not copy.exists()
+        run("workspace", "create", "../outside", ok=False)
+        run("workspace", "create", "feature", "--copy")
+        run("workspace", "create", "feature", "--copy", ok=False)
+        moved = copy.with_name("renamed")
+        copy.rename(moved)
+        copy.symlink_to(root, target_is_directory=True)
+        run("workspace", "remove", "feature", "--force", ok=False)
+        assert (root / "kool.yml").exists()
+        copy.unlink()
+        run("workspace", "gc")
+        assert moved.exists() and not run("workspace", "list").strip()
 
         session = {"id": "demo", "ping_interval": 2,
                    "connection": {"username": "user", "password": "private", "scheme": "redis"},

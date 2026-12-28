@@ -1,0 +1,11 @@
+Manage independent copies of this project
+
+USAGE
+  kool workspace create NAME [--copy]
+  kool workspace list
+  kool workspace remove NAME --force
+  kool workspace gc
+
+By default creation requires filesystem reflinks. Use --copy to allow a
+full copy. Removal discards everything in the workspace, including Git history.
+gc forgets missing directories without deleting any workspace contents.

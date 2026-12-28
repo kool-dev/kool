@@ -1,0 +1,86 @@
+namespace edge
+
+extern service Transport {
+    fn run() -> i32 = "edge_run";
+}
+
+pub fn main() -> u8 {
+    provide { Transport } { if Transport.run() == 0 { 0 } else { 1 } }
+}
+
+// Each row is scheme, Docker alias, target port, owner, then hostnames.
+// Exact routes take priority over single-label wildcards.
+priv fn lookup(table: str, domain: str) -> Vec<str> {
+    let fallback: Vec<str> = []
+    let wildcard = ""
+    if domain.contains(".") {
+        let first = std.text.split_once(domain, ".") catch { NotFound { .. } => { return [] } }
+        wildcard = "*.${first.after}"
+    }
+    for line in table.lines() {
+        let row = line.split(" ")
+        if row.len() < 5 { continue }
+        for i in 4..row.len() {
+            if row[i] == domain { return row }
+            if row[i] == wildcard { fallback = row.clone() }
+        }
+    }
+    fallback
+}
+
+// llhttp validates framing in the transport. Forward one request per connection,
+// replacing client-supplied forwarding headers at the loopback boundary.
+@export("edge_route")
+pub fn route(raw: [u8], config: [u8], tls: i32, mut out: [u8]) -> i32 {
+    let header = std.bytes.to_str(raw) catch { std.Malformed { .. } => { return 400 } }
+    let table = std.bytes.to_str(config) catch { std.Malformed { .. } => { return 503 } }
+    let lines = header.split("\r\n")
+    if lines.is_empty() { return 400 }
+    let parts = lines[0].split(" ")
+    if parts.len() != 3 || !parts[1].starts_with("/") || parts[0] == "CONNECT" { return 400 }
+    let host = ""
+    let upgrade = false
+    let connection = false
+    let request = "${lines[0]}\r\n"
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.is_empty() { continue }
+        let pair = std.text.split_once(line, ":") catch { NotFound { .. } => { return 400 } }
+        let key = std.text.ascii_lower_str(pair.before)
+        let value = pair.after.trim()
+        if key == "host" {
+            if !host.is_empty() || value.is_empty() { return 400 }
+            host = value.clone()
+        }
+        if key == "connection" {
+            for token in std.text.ascii_lower_str(value).split(",") {
+                if token.trim() == "upgrade" { connection = true }
+            }
+            continue
+        }
+        if key == "upgrade" { upgrade = std.text.ascii_lower_str(value) == "websocket"; continue }
+        if key.starts_with("x-forwarded-") || key == "forwarded" || key == "x-real-ip" ||
+            key == "proxy-connection" || key == "keep-alive" || key == "proxy-authorization" { continue }
+        request.push("$line\r\n")
+    }
+    if host.is_empty() { return 400 }
+    let domain = std.text.ascii_lower_str(host.split(":")[0])
+    let row = lookup(table, domain)
+    if row.is_empty() { return 404 }
+    let scheme = if tls == 1 { "https" } else { "http" }
+    if row[0] != scheme { return 503 }
+    request.push("X-Forwarded-Host: $host\r\nX-Forwarded-Proto: $scheme\r\nX-Forwarded-For: 127.0.0.1\r\n")
+    if upgrade && connection { request.push("Upgrade: websocket\r\nConnection: Upgrade\r\n\r\n") }
+    else { request.push("Connection: close\r\n\r\n") }
+    let result = "${row[1]}\x00${row[2]}\x00$request\x00"
+    if result.len() > out.len() { return 431 }
+    for i in 0..result.len() { out[i] = result.byte(i) }
+    if upgrade && connection { 101 } else { 200 }
+}
+
+test "exact routes win and wildcards only match a single label" {
+    let table = "http a 80 owner *.demo.test\nhttp b 80 owner api.demo.test"
+    assert lookup(table, "api.demo.test")[1] == "b"
+    assert lookup(table, "x.demo.test")[1] == "a"
+    assert lookup(table, "x.y.demo.test").is_empty()
+}

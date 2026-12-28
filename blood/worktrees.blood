@@ -37,21 +37,15 @@ priv fn workspace(mut env: std.sys.EnvMap, doc: yaml.Doc, list: yaml.NodeId, mut
     if selected.is_empty() { return true }
     selected.sort()
     if !put(mut env, "KOOL_WORKSPACES_ENABLED", "true") { return false }
-    if !get(env, "KOOL_WORKSPACE_PROVIDER").is_empty() { return true }
     let cwd = get(env, "PWD")
+    if !get(env, "KOOL_WORKSPACE_PROVIDER").is_empty() && native_source(cwd) is .None { return true }
     let root = cwd.clone()
     let source = cwd.clone()
     let provider = ""
     let duplicate = false
-    while root != "/" {
-        if std.sys.Fs.exists("$root/.rift") ?? false {
-            let .Some(chain) = capture(["rift", "ancestors", cwd.clone()]) else { return false }
-            source = root.clone()
-            for path in chain.lines() { if !path.is_empty() { source = path.clone() } }
-            provider = "rift"
-            break
-        }
-        root = std.path.parent(root) ?? "/"
+    if native_source(cwd) is .Some(original) {
+        source = original
+        provider = "kool"
     }
     if provider.is_empty() {
         if capture(["git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"]) is .Some(result) {

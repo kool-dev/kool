@@ -1,6 +1,7 @@
 namespace kool
 
 priv fn lifecycle(args: Vec<str>, env: std.sys.EnvMap) -> Plan needs { std.sys.Process } {
+    if !get(env, "KOOL_WORKSPACE_ERROR").is_empty() { return .Error(get(env, "KOOL_WORKSPACE_ERROR")) }
     let network = get(env, "KOOL_GLOBAL_NETWORK")
     let start = args[0] != "stop"
     let stop = args[0] != "start"

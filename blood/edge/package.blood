@@ -1,0 +1,9 @@
+Package {
+    name: "edge"
+    toolchain: "0.0.23"
+    entry: "edge.main"
+    ffi: .Some { value: Ffi {
+        symbols: ["edge_run", "edge_route"]
+        linux: Link { c_sources: ["transport.c"], libs: ["event_openssl", "event", "ssl", "crypto", "llhttp"] }
+    } }
+}

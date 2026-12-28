@@ -77,6 +77,10 @@ priv fn plan(args: Vec<str>, exe: str, env: std.sys.EnvMap) -> Plan
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } {
     if args.is_empty() { return .Invalid }
     let name = args[0]
+    if name == "workspace" {
+        if args.len() == 1 { return .Print(asset(exe, "help", name) ?? "") }
+        return manage_workspace(args, exe, env)
+    }
     if name == "__complete" || name == "__completeNoDesc" { return complete(args, exe, env) }
     if args.len() == 1 && (name == "agents" || name == "proxy" || name == "cloud") {
         return .Print(asset(exe, "help", name) ?? "")

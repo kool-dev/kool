@@ -1,4 +1,4 @@
-List configured internal Docker DNS aliases for the current project. This does not inspect running containers or contact Caddy.
+List configured internal Docker DNS aliases for the current project. This does not inspect running containers.
 
 USAGE
   kool proxy aliases [flags]

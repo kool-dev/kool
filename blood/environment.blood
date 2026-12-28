@@ -37,6 +37,12 @@ priv fn project_env(move env: std.sys.EnvMap, mut temporary: str) -> Option<std.
         }
     }
     if get(env, "KOOL_NAME").is_empty() && !put(mut env, "KOOL_NAME", name.after) { return .None }
+    // Never fall through to the source Compose project if a copy loses
+    // its workspace configuration or registration.
+    if (std.path.parent(cwd) ?? "").ends_with(".kool-workspaces") &&
+        (get(env, "KOOL_WORKSPACE_PROVIDER") != "kool" || get(env, "KOOL_WORKSPACE_PATH") != cwd) {
+        if !put(mut env, "KOOL_WORKSPACE_ERROR", "Configure workspaces in kool.yml and check workspace registration") { return .None }
+    }
     if get(env, "KOOL_GLOBAL_NETWORK").is_empty() && !put(mut env, "KOOL_GLOBAL_NETWORK", "kool_global") { return .None }
     if get(env, "KOOL_ASUSER").is_empty() && !put(mut env, "KOOL_ASUSER", uid) { return .None }
     .Some(move env)

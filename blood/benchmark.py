@@ -17,6 +17,8 @@ CASES = [
 
 def compare(args, env):
     output = [subprocess.check_output([program, *args], env=env) for program in PROGRAMS]
+    if args == ["--help"]:
+        output[0] = b"".join(line for line in output[0].splitlines(True) if not line.startswith(b"  workspace "))
     if output[0] != output[1]:
         raise RuntimeError(f"Output mismatch: {args}")
     samples = [[], []]

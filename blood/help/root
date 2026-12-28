@@ -22,6 +22,7 @@ DEVELOP LOCALLY
   docker IMAGE [COMMAND]   Run a new container (a powered-up 'docker run')
   share                    Share your local environment on the Internet
   proxy                    Manage Kool's local proxy
+  workspace                Create and manage copy-on-write workspaces
 
 DEPLOY
   cloud COMMAND            Deploy and manage apps on Kool.dev Cloud
