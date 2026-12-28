@@ -60,6 +60,13 @@ type WatchSiteSettings struct {
 	ChannelIDs        []int64  `json:"channel_ids"`
 }
 
+// WatchChecksPaused is why an active site is not checked now, such as its
+// environment being stopped; Message is a sentence to show, whatever the code
+type WatchChecksPaused struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
 // WatchSite is a site Kool Watch checks: an environment of the team
 // (kind kool) or any URL (kind external)
 type WatchSite struct {
@@ -77,6 +84,10 @@ type WatchSite struct {
 	DNSState      string            `json:"dns_state"`
 	Source        string            `json:"source"`
 	Settings      WatchSiteSettings `json:"settings"`
+
+	// ChecksPaused is nil for a site being checked, or paused itself, and
+	// with a Kool.dev Cloud that does not tell
+	ChecksPaused *WatchChecksPaused `json:"checks_paused"`
 }
 
 // EnvironmentDomain is the domain of the environment the site watches, or
