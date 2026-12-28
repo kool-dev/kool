@@ -1,13 +1,21 @@
 # Kool in Blood
 
-This directory contains the Linux port of Kool. All 18 command groups have
+This directory contains the Blood port of Kool for Linux, macOS and Windows. All 18 command groups have
 Blood implementations. Building and running it requires no Go executable.
 The Go application at the repository root remains the reference implementation
 and the default release. The two implementations have known behavioral differences.
 
 ## Build
 
-Install Blood 0.0.23, Clang, GNU tar and `ldd` on glibc Linux. From the repository root:
+Install Blood 0.0.23 and the compiler tools for your platform:
+
+| Host | Build requirements | Workspace strategy |
+| --- | --- | --- |
+| glibc Linux amd64/arm64 | Clang, GNU tar, `ldd` | Btrfs snapshot or `FICLONE` |
+| macOS 15+ Apple Silicon | Xcode Command Line Tools, Docker Buildx | APFS `fclonefileat` |
+| Windows x64 (experimental) | LLVM, Windows SDK, Git Bash, Docker Buildx | ReFS block cloning; use `--copy` on NTFS |
+
+From the repository root (use Git Bash on Windows):
 
 ```sh
 sh blood/build.sh
@@ -16,16 +24,23 @@ blood/kool run --json
 sh blood/build.sh --package
 ```
 
-Keep `kool` and `.assets/` together. The package contains both. The build
+Desktop builds use Docker Desktop in Linux container mode to compile the
+listener. Set `KOOL_EDGE_ARCHIVE` to an absolute path to a trusted Linux
+`edge.tar.gz` for the matching architecture to skip that build. For CLI
+testing without the proxy, run `sh blood/build.sh --cli-only`.
+
+Keep `kool` (`kool.exe` on Windows) and `.assets/` together. The package contains both. The build
 copies the existing presets, templates, recipes and the checked-in help,
 completion scripts and agent prompts. These text files were exported from the
 Go CLI and need to be kept in sync when commands change.
 
 The executable uses installed tools: Docker Compose v2, Docker Buildx, Git
 for linked worktree detection, Mike Farah's `yq` v4 for YAML merges, curl 8.3+,
-kubectl, GNU coreutils, tar and a POSIX shell. Interactive secret entry uses
-Bash. HTTPS certificate issuance uses `openssl`. `proxy trust` requires sudo and
-`update-ca-certificates`. `compose` and `kubectl` pass through to the local
+kubectl, tar and shell tools for scaffolding (use Git Bash on Windows).
+Pipe secret values on Windows; interactive secret entry uses `/bin/bash`.
+HTTPS certificate issuance uses `openssl`. `proxy trust` uses sudo and
+`update-ca-certificates` on Debian-style Linux, sudo and `security` on macOS,
+or `certutil.exe` for the current Windows user. `compose` and `kubectl` pass through to the local
 CLIs; the latter uses your current Kubernetes context.
 
 ## Copy-on-write workspaces
@@ -42,15 +57,21 @@ kool workspace remove feature-auth --force
 kool workspace gc
 ```
 
-Blood walks the tree and requests a Linux `FICLONE` for each regular file
-through a direct `ioctl` binding. Copies live in the sibling directory
+Kool tries a writable snapshot when the project is a Btrfs subvolume root
+without nested subvolumes. Nested subvolumes would become empty stubs, so
+Kool walks those projects instead. It also walks ordinary directories, using
+the host's file cloning operation. Copies live in the sibling directory
 `.PROJECT.kool-workspaces/NAME`. On filesystems without reflinks, pass `--copy`
-to allow streaming file copies. Cost scales with file count. The walker
+to allow streaming file copies. This can consume the full project size.
+The walk scales with file count. On POSIX filesystems the walker
 preserves ordinary permission bits, modification times, symlinks and hard
 links between files in the copy. It does not preserve ownership, extended
 attributes, ACLs or special permission bits, and rejects special files such
-as sockets and FIFOs. `stat` still checks registry ownership and `rm
---one-file-system` handles recursive deletion.
+as sockets and FIFOs. On Windows use a private project parent and user
+profile: permissions inherit from the parent and Kool does not verify ACLs.
+Windows symlinks may require Developer Mode. ReFS block cloning has not
+been verified on real ReFS storage. WSL can use the Linux build.
+
 Pause writers if a consistent point-in-time copy matters. The copy includes
 ignored files, secrets, uncommitted changes and `.git`. It has independent Git
 history; push or export commits before removal. Symlinks and external paths
@@ -106,18 +127,21 @@ of inactivity. No HTTP/2, automatic HTTP redirects or public ACME certificates.
   Updates use a file lock and atomic file replacements. Rollback is best effort:
   a proxy failure after Compose starts can leave services running. Stop the
   project before deleting the proxy section or changing the project name.
-- Cloud credentials use `~/.kool/credentials.json`. Only the calling environment
+- Saved Cloud credentials use `~/.kool/credentials.json` on Linux and macOS.
+  On native Windows use `KOOL_API_TOKEN`. Only the calling environment
   may select `KOOL_API_URL`. The CLI uses curl for HTTP and TLS. Kubernetes
-  credentials are piped to the client for logs, interactive exec and tunnels.
-  Noninteractive exec uses a private temporary file in `/dev/shm` to preserve
-  stdin. A forced termination can leave that file behind.
+  credentials are piped to the client for Unix logs, interactive exec and tunnels.
+  Noninteractive exec uses `/dev/shm` on Linux or the temporary directory on
+  macOS. Windows uses the user's temporary directory for all three commands.
+  A forced termination can leave a kubeconfig behind.
 - Cloud builds require Buildx and use inline caching. Deployment progress,
   long-build keepalives, platform selection, Watch synchronization and retry
   behavior differ from Go. Tunnels reconnect on the same loopback port but a
   failed API refresh can end the session. No production Cloud deployment,
   public registry push or system trust installation was tested.
 - `self-update` requires a GitHub release containing a `kool-blood-linux-ARCH.tar.gz`
-  asset with a SHA-256 digest. It refuses a missing or mismatched package.
+  or `kool-blood-darwin-arm64.tar.gz` asset with a SHA-256 digest. It refuses
+  a missing or mismatched package. Replace the Windows package manually.
   No such release was published as part of this work. This build reports
   `0.0.0-dev`.
 
@@ -133,6 +157,7 @@ sh blood/smoke.sh
 python3 blood/test_cloud.py
 python3 blood/test_kubernetes.py
 python3 blood/test_services.py
+python3 blood/test_workspaces.py
 python3 blood/test_edge.py
 ```
 
@@ -169,28 +194,31 @@ own startup and memory. No daemon operations or network requests are timed.
 
 | Command | Blood | Go |
 | --- | ---: | ---: |
-| `--version` | 1.100 ms / 3.16 MiB | 4.966 ms / 14.34 MiB |
-| `--help` | 1.188 ms / 3.09 MiB | 5.518 ms / 14.46 MiB |
-| `run --json` | 1.271 ms / 3.47 MiB | 5.604 ms / 14.34 MiB |
-| `run bench` | 1.514 ms / 3.46 MiB | 6.771 ms / 14.59 MiB |
-| `run compose` | 59.651 ms / 27.53 MiB | 66.178 ms / 27.62 MiB |
+| `--version` | 0.835 ms / 3.19 MiB | 3.973 ms / 14.21 MiB |
+| `--help` | 0.876 ms / 3.05 MiB | 4.272 ms / 14.34 MiB |
+| `run --json` | 1.112 ms / 3.45 MiB | 4.838 ms / 14.34 MiB |
+| `run bench` | 1.361 ms / 3.45 MiB | 6.671 ms / 14.59 MiB |
+| `run compose` | 57.982 ms / 27.54 MiB | 64.730 ms / 27.59 MiB |
 
-The Blood executable was 1,780,112 bytes. Assets including the compressed
-listener image added 2,147,170 bytes for a total of 3,927,282 bytes (3.75 MiB),
+The Blood executable was 1,812,880 bytes. Assets including the compressed
+listener image added 2,147,232 bytes for a total of 3,960,112 bytes (3.78 MiB),
 versus 18,530,464 bytes (17.67 MiB)
 for Go with embedded assets. Sizes exclude external tools and filesystem
 allocation overhead and Docker's imported image. The compressed Blood
-distribution was 2,817,636 bytes.
+distribution was 2,835,747 bytes. The Blood implementation spans 29 files
+and 3,806 lines excluding tests, comments, blank lines and the benchmark
+launcher, compared with 21,875 lines for Go.
 
 `python3 blood/benchmark_local.py` additionally needs Btrfs, `btrfs-progs`,
 Rift and Docker with `kooldev/node:24` and `caddy:2.10-alpine`. On this machine:
 
 | Local test | Kool | Reference |
 | --- | ---: | ---: |
-| Workspace creation | 27.39 ms | Rift 51.93 ms |
+| Workspace creation, ordinary directory | 34.58 ms | Rift 59.24 ms |
+| Workspace creation, Btrfs subvolume | 9.66 ms | Rift 59.24 ms |
 | Exclusive file data before edits | 0 B | Rift 0 B |
-| Loopback HTTP requests/s | 3,217 | Caddy 2,734 |
-| Container memory after load | 1.38 MiB | Caddy 17.23 MiB |
+| Loopback HTTP requests/s | 3,041 | Caddy 2,809 |
+| Container memory after load | 1.38 MiB | Caddy 17.22 MiB |
 
 Medians of five runs after one warmup. The 67.92 MiB Git fixture contains
 1,000 small files and a 64 MiB file. Rift initialization is excluded.
