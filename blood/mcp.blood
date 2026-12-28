@@ -26,8 +26,9 @@ priv fn tool_specs(flags: Vec<str>) -> Vec<ToolSpec> {
         spec("proxy_status", "Inspect local Kool listener containers for configured ports.", [], []),
     ]
     if flags.contains("--allow-workspaces") {
-        specs.push(spec("worktree_create", "Copy this checkout, including secrets and Git history. allow_copy permits full disk copies.", ["name", "confirm"], ["allow_copy"]))
-        specs.push(spec("worktree_remove", "Stop and permanently delete a named Kool copy including its commits. Obtain explicit user confirmation.", ["name", "confirm"], []))
+        let notice = if flags.contains("--allow-run") { " Runs host hooks; review workspaces.hooks before approval." } else { "" }
+        specs.push(spec("worktree_create", "Copy this checkout, including secrets and Git history. allow_copy permits full disk copies.$notice", ["name", "confirm"], ["allow_copy"]))
+        specs.push(spec("worktree_remove", "Stop and permanently delete a named Kool copy including its commits. Obtain explicit user confirmation.$notice", ["name", "confirm"], []))
     }
     if flags.contains("--allow-run") {
         specs.push(spec("script_run", "Run a reviewed, named project or shared script with host privileges.", ["name", "confirm"], []))
@@ -88,7 +89,7 @@ priv fn valid_arguments(spec: ToolSpec, args: std.json.Value) -> bool {
     true
 }
 
-priv fn tool_reply(specs: Vec<ToolSpec>, call: mcp.Tool.Call, exe: str, env: std.sys.EnvMap) -> mcp.Tool.Result
+priv fn tool_reply(specs: Vec<ToolSpec>, call: mcp.Tool.Call, exe: str, env: std.sys.EnvMap, allow_run: bool) -> mcp.Tool.Result
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock, FileClone, std.os.Libc } {
     for spec in specs {
         if spec.name != call.name { continue }
@@ -96,7 +97,7 @@ priv fn tool_reply(specs: Vec<ToolSpec>, call: mcp.Tool.Call, exe: str, env: std
         if !valid_arguments(spec, args) {
             return mcp.Tool.Result.error("Invalid arguments for ${call.name}. Check tools/list and required confirmation.")
         }
-        let action = tool_action(call.name, args, exe, env.clone())
+        let action = tool_action(call.name, args, exe, env.clone(), allow_run)
         if action is .Error(message) { return mcp.Tool.Result.error(message.clone()) }
         if action is .Print(text) {
             let data = std.json.decode<std.json.Value>(text) ?? .Null
@@ -135,7 +136,7 @@ priv fn serve_mcp(flags: Vec<str>, exe: str, env: std.sys.EnvMap) -> u8
         while runner.next(mut session)? is .Some(event) {
             match move event {
                 .CallTool(call) => {
-                    let reply = tool_reply(specs, call, exe, env)
+                    let reply = tool_reply(specs, call, exe, env, flags.contains("--allow-run"))
                     let _ = session.reply_tool(call.id, move reply)
                 }
                 _ => ()

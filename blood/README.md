@@ -162,6 +162,44 @@ host `feature-auth.workspace.app.test`. Configure local DNS separately.
 Removal stops configured workspace services and discards the whole registered
 directory. `gc` forgets missing copies and leaves existing directories alone.
 
+### Workspace hooks
+
+Keep `workspaces: [app]` for services alone. For lifecycle hooks, use the
+expanded form in `kool.yml` or `kool.yaml`:
+
+```yaml
+workspaces:
+  services: [app]
+  hooks:
+    precreate: git status --short
+    postcreate:
+      - run: kool start app
+      - kool status
+    preremove: git status --short
+    postremove: echo "Workspace removed"
+```
+
+Omit `services` or use `services: []` for hooks without Compose isolation.
+Only `workspaces.hooks` runs commands. It accepts a phase mapping or a list
+of mappings such as `[{postcreate: kool start}, {postcreate: kool status}]`.
+Steps within a phase run in order, each in its own `/bin/sh -ec` on Unix or
+`cmd.exe /c` on Windows. Both output streams go to stderr.
+
+Kool reads both phases from the initiating checkout. `precreate` runs there
+before copying and `postcreate` in the registered copy. `preremove` runs in
+the copy before automatic service shutdown and `postremove` in the original
+project after deletion. Hooks receive `KOOL_HOOK_EVENT`, `KOOL_HOOK_NAME`,
+`KOOL_HOOK_SOURCE` (initiating checkout), `KOOL_HOOK_WORKSPACE` (absolute
+copy path), and `KOOL_EXE`. They can list copies but cannot mutate the same
+registry recursively.
+
+A nonzero exit stops the sequence. A failed pre-hook cancels the operation.
+After a failed `postcreate`, the copy remains registered. A failed `postremove`
+reports the error after deletion. Review host commands before running them
+or pass `--no-hooks` to `create` or `remove`. Automatic shutdown still runs.
+MCP requires both `--allow-workspaces` and `--allow-run` for hooks. The
+OpenCode plugin requires `allowHooks: true`.
+
 ## Local proxy
 
 `kool start` imports the packaged listener image into local Docker on first use.

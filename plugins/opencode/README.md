@@ -19,7 +19,8 @@ project or global `opencode.json`:
       "package": "github:kool-dev/kool#poc/blood::path:plugins/opencode",
       "options": {
         "executable": "/absolute/path/to/kool/blood/kool",
-        "allowCopy": false
+        "allowCopy": false,
+        "allowHooks": false
       }
     }
   ]
@@ -58,7 +59,9 @@ CLI. Move your session back to the source before asking for removal. Save
 changes and push local commits first. `kool.worktree_remove` requires the absolute
 directory and `force: true`, checks `kool.remove` permissions, and refuses
 the current session's workspace. Check for other sessions using it yourself.
-Kool runs its normal stop and cleanup logic. Rift hooks do not run.
+Kool runs its normal stop and cleanup logic. To run [Kool workspace hooks](../../blood/README.md#workspace-hooks)
+set `allowHooks: true` only for trusted projects. By default the plugin passes
+`--no-hooks` for creation and removal. Rift hooks do not run.
 
 ## Test
 

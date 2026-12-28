@@ -9,18 +9,20 @@ const run = promisify(execFile)
 
 export function strategy(options: Record<string, unknown> = {}): WorktreeDefinition {
   for (const key of Object.keys(options)) {
-    if (!["executable", "allowCopy"].includes(key)) throw new Error(`Unknown Kool option: ${key}`)
+    if (!["executable", "allowCopy", "allowHooks"].includes(key)) throw new Error(`Unknown Kool option: ${key}`)
   }
-  const { executable = "kool", allowCopy = false } = options
+  const { executable = "kool", allowCopy = false, allowHooks = false } = options
   if (typeof executable !== "string" || !executable.trim() || executable.includes("\0") ||
       (path.basename(executable) !== executable && !path.isAbsolute(executable))) {
     throw new Error("Use a command name or an absolute path for the Kool executable")
   }
   if (typeof allowCopy !== "boolean") throw new Error("allowCopy must be a boolean")
+  if (typeof allowHooks !== "boolean") throw new Error("allowHooks must be a boolean")
   const command = executable
 
   async function workspace(cwd: string, signal: AbortSignal, ...args: string[]) {
     signal.throwIfAborted()
+    if (!allowHooks && args[0] !== "list") args.push("--no-hooks")
     try {
       const { stdout } = await run(command, ["--output=json", "workspace", ...args], {
         cwd, signal, windowsHide: true, encoding: "utf8",

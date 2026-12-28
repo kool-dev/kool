@@ -61,7 +61,7 @@ priv fn tool_steps(steps: Vec<Vec<str>>, env: std.sys.EnvMap) -> Plan needs { st
     .Print("{\"steps\":[${std.text.join(messages, ",")}],\"exit_code\":0}")
 }
 
-priv fn tool_action(name: str, args: std.json.Value, exe: str, move env: std.sys.EnvMap) -> Plan
+priv fn tool_action(name: str, args: std.json.Value, exe: str, move env: std.sys.EnvMap, allow_run: bool) -> Plan
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock, FileClone, std.os.Libc } {
     if !put(mut env, "KOOL_OUTPUT", "json") { return .Invalid }
     let target = string_field(args, "name")
@@ -82,6 +82,7 @@ priv fn tool_action(name: str, args: std.json.Value, exe: str, move env: std.sys
             cmd = ["workspace", "create", target.clone()]
             if (args.get("allow_copy") ?? .Null) == (.Bool { value: true }) { cmd.push("--copy") }
         } else if name == "worktree_remove" { cmd = ["workspace", "remove", target.clone(), "--force"] }
+        if !allow_run && name != "worktree_list" { cmd.push("--no-hooks") }
         let action = manage_workspace(cmd, exe, env)
         let .Print(text) = action else { return action }
         if name == "worktree_list" { return .Print("{\"workspaces\":$text}") }

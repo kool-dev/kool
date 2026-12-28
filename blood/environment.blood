@@ -23,8 +23,9 @@ priv fn project_env(move env: std.sys.EnvMap, mut temporary: str) -> Option<std.
     if config_file(".") is .Some(path) {
         let .Some(doc) = read_doc(path) else { return .None }
         if doc.root_id() is .Some(root) {
-            if doc.get(root, "workspaces") is .Some(list) {
-                if !workspace(mut env, doc, list, mut temporary) { return .None }
+            if doc.get(root, "workspaces") is .Some(node) {
+                let .Some(config) = workspace_config(doc, node) else { return .None }
+                if config.services is .Some(list) && !workspace(mut env, doc, list, mut temporary) { return .None }
             }
             if doc.get(root, "proxy") is .Some(proxy) {
                 let domain = expand(field(doc, proxy, "domain"), env) ?? ""
