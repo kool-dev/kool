@@ -9,6 +9,7 @@ const context = { signal: new AbortController().signal }
 
 test("rejects invalid options, starting refs and cancelled requests", async () => {
   expect(() => strategy({ allowCopy: "true" })).toThrow()
+  expect(() => strategy({ allowHooks: "true" })).toThrow()
   expect(() => strategy({ executable: "./kool" })).toThrow()
   expect(() => strategy({ copyAll: true })).toThrow()
   const backend = strategy({ executable })
@@ -50,6 +51,9 @@ test("tools use session checkout, protect active and foreign workspaces, and req
     expect([...tools.keys()].sort()).toEqual(["worktree_create", "worktree_list", "worktree_remove"])
     const run = (action: string, args = {}) => tools.get(`worktree_${action}`)!(args, { sessionID: "session" })
     expect((await run("list")).output.workspaces).toEqual([])
+    await writeFile(path.join(root, "kool.yml"), "hooks: {precreate: 'exit 1', preremove: 'exit 1'}")
+    const trusted = strategy({ executable, allowCopy: true, allowHooks: true })
+    await expect(trusted.create({ sourceDirectory: root, directory: "blocked" }, context)).rejects.toThrow("precreate")
     const first = (await run("create", { name: "first" })).output.directory
     await mkdir(path.join(first, "sub"))
     location.directory = path.join(first, "sub")

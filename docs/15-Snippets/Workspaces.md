@@ -19,6 +19,47 @@ Configure `workspaces` below before starting services. Export any commits and
 leave the copy before running `kool workspace remove task-a --force` from the
 source. This stops configured workspace services and permanently discards the copy.
 
+## Kool workspace hooks
+
+Add `hooks` to `kool.yml` or `kool.yaml`. Each phase accepts a shell command
+or an ordered list. Steps can be strings or `run` entries.
+
+```yaml
+workspaces: [app]
+hooks:
+  precreate: git status --short
+  postcreate:
+    - run: kool start app
+    - kool status
+  preremove: git status --short
+  postremove: echo "Workspace removed"
+```
+
+| Phase | Working directory | Timing |
+| --- | --- | --- |
+| `precreate` | Checkout being copied | Before copying. Changes here are included. |
+| `postcreate` | New copy | After registration, so `kool start` targets the copy. |
+| `preremove` | Copy being removed | After `--force` and identity checks, before the automatic stop. |
+| `postremove` | Original project | After deletion and deregistration. |
+
+Kool reads both phases from the checkout where you initiate the operation.
+For removal this is always the original project. Each step runs separately
+with `/bin/sh -ec` on Unix or `cmd.exe /c` on Windows. Output goes to stderr
+so stdout remains usable for paths and JSON. Hooks receive `KOOL_HOOK_EVENT`,
+`KOOL_HOOK_NAME`, `KOOL_HOOK_SOURCE` (initiating checkout),
+`KOOL_HOOK_WORKSPACE` (absolute copy path), and `KOOL_EXE` (CLI path).
+`kool workspace list` is safe inside hooks. Nested mutations of the same
+registry are rejected. Listing and `gc` never trigger hooks.
+
+A nonzero exit stops the sequence. A failed pre-hook cancels the operation.
+A failed `postcreate` leaves the copy registered for inspection. A failed
+`postremove` reports the error after deletion. Earlier shell effects remain.
+
+Hooks execute with your host permissions. Review them first or pass
+`--no-hooks` to `create` or `remove`. The flag keeps the automatic stop and
+registration checks. MCP requires both `--allow-workspaces` and `--allow-run`
+to execute hooks. OpenCode needs `allowHooks: true` in the plugin options.
+
 For example, each workspace can run its own app and Vite server using shared PostgreSQL and Redis. Independent data requires a workspace-local database with separate connections and storage.
 
 ## Runnable Node + Vite example

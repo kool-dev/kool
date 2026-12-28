@@ -23,6 +23,7 @@ type KoolYaml struct {
 	ScriptDetails map[string]ScriptDetail `yaml:"-"`
 	Proxy         *ProxyConfig            `yaml:"proxy,omitempty"`
 	Workspaces    []string                `yaml:"workspaces,omitempty"`
+	Hooks         map[string]yaml.Node    `yaml:"hooks,omitempty"`
 }
 
 // ProxyConfig describes routes managed by Kool's local proxy.

@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+var noHooks Hooks
+
 func project(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "project")
@@ -23,14 +25,14 @@ func project(t *testing.T) string {
 
 func TestReplacedWorkspace(t *testing.T) {
 	src := project(t)
-	dir, err := Create(src, "task", true)
+	dir, err := noHooks.Create(src, "task", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = Remove(src, "task", true, func(string) error { return errors.New("stop failed") }); err == nil {
+	if err = noHooks.Remove(src, "task", true, func(string) error { return errors.New("stop failed") }); err == nil {
 		t.Fatal("ignored stop failure")
 	}
-	err = Remove(src, "task", true, func(path string) error {
+	err = noHooks.Remove(src, "task", true, func(path string) error {
 		if e := os.Rename(path, path+".old"); e != nil {
 			t.Fatal(e)
 		}
@@ -48,7 +50,7 @@ func TestReplacedWorkspace(t *testing.T) {
 	if _, err = List(src, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = Create(src, "task", true); err != nil {
+	if _, err = noHooks.Create(src, "task", true); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -66,7 +68,7 @@ func TestSiblingCopies(t *testing.T) {
 	if err := os.Link(file, filepath.Join(src, "b")); err != nil {
 		t.Fatal(err)
 	}
-	first, err := Create(src, "one", true)
+	first, err := noHooks.Create(src, "one", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,11 +86,11 @@ func TestSiblingCopies(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(first, "b"), []byte("updated"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	second, err := Create(first, "two", true)
+	second, err := noHooks.Create(first, "two", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = Remove(src, "one", true, nil); err != nil {
+	if err = noHooks.Remove(src, "one", true, nil); err != nil {
 		t.Fatal(err)
 	}
 	for path, want := range map[string]string{file: "original", filepath.Join(second, "a"): "updated"} {
@@ -103,7 +105,7 @@ func TestConcurrentCreates(t *testing.T) {
 	src := project(t)
 	done := make(chan error, 2)
 	for _, name := range []string{"a", "b"} {
-		go func() { _, err := Create(src, name, true); done <- err }()
+		go func() { _, err := noHooks.Create(src, name, true); done <- err }()
 	}
 	for range 2 {
 		if e := <-done; e != nil {

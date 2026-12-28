@@ -74,7 +74,7 @@ func cloneFile(src, dst string, info os.FileInfo, allowCopy bool) error {
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 	actual, err := in.Stat()
 	if err != nil {
 		return err

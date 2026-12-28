@@ -18,7 +18,7 @@ func fileID(path string, linksOnly bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	var info windows.ByHandleFileInformation
 	if err = windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info); err != nil {
 		return "", err

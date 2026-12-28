@@ -60,7 +60,7 @@ func installSkill(text string) error {
 	if err != nil {
 		return err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	dir := filepath.Dir(".agents/" + skillPath)
 	if err = root.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -105,14 +105,16 @@ func addGuides(root *cobra.Command) {
 			}
 			if rows, ok := data["topics"].([]map[string]string); ok {
 				for _, row := range rows {
-					fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", row["id"], row["summary"])
+					if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", row["id"], row["summary"]); err != nil {
+						return err
+					}
 				}
 			} else if data["path"] != nil {
-				fmt.Fprintln(cmd.OutOrStdout(), data["path"])
+				_, err = fmt.Fprintln(cmd.OutOrStdout(), data["path"])
 			} else {
-				fmt.Fprintln(cmd.OutOrStdout(), data["text"])
+				_, err = fmt.Fprintln(cmd.OutOrStdout(), data["text"])
 			}
-			return nil
+			return err
 		}}
 		cmd.Flags().BoolVar(&machine, "json", false, "Return structured JSON")
 		root.AddCommand(cmd)

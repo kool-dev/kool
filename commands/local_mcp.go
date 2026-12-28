@@ -89,7 +89,14 @@ func addMCP(root *cobra.Command) {
 			{"proxy_status", "Inspect listener containers", "", ""},
 		}
 		if copies {
-			specs = append(specs, toolSpec{"worktree_create", "Clone files, secrets and Git history; allow_copy permits full copies", "name confirm", "allow_copy"}, toolSpec{"worktree_remove", "Stop and permanently delete a copy including local commits", "name confirm", ""})
+			hookNotice := ""
+			if run {
+				hookNotice = ". Runs configured host hooks; review kool.yml before approval."
+			}
+			specs = append(specs,
+				toolSpec{"worktree_create", "Clone files, secrets and Git history; allow_copy permits full copies" + hookNotice, "name confirm", "allow_copy"},
+				toolSpec{"worktree_remove", "Stop and permanently delete a copy including local commits" + hookNotice, "name confirm", ""},
+			)
 		}
 		if run {
 			specs = append(specs, toolSpec{"script_run", "Execute a reviewed script with host privileges", "name confirm", ""})
@@ -107,14 +114,14 @@ func addMCP(root *cobra.Command) {
 		for _, spec := range specs {
 			tool := &mcp.Tool{Name: spec.name, Description: spec.description, InputSchema: spec.schema(), Annotations: &mcp.ToolAnnotations{ReadOnlyHint: !strings.Contains(spec.required, "confirm")}}
 			mcp.AddTool(s, tool, func(ctx context.Context, _ *mcp.CallToolRequest, args object) (*mcp.CallToolResult, any, error) {
-				result, err := localTool(ctx, spec.name, args)
+				result, err := localTool(ctx, spec.name, args, run)
 				return nil, result, err
 			})
 		}
 		return s.Run(c.Context(), &mcp.StdioTransport{})
 	}}
 	cmd.Flags().BoolVar(&copies, "allow-workspaces", false, "Allow creating and deleting copies")
-	cmd.Flags().BoolVar(&run, "allow-run", false, "Allow scripts and service changes")
+	cmd.Flags().BoolVar(&run, "allow-run", false, "Allow scripts, service changes and hooks on permitted workspace operations")
 	cmd.Flags().BoolVar(&cloud, "cloud", false, "Allow Cloud status and logs")
 	cmd.Flags().BoolVar(&deploy, "allow-deploy", false, "Allow deployment with --cloud")
 	root.AddCommand(cmd)
@@ -196,7 +203,7 @@ func (b *limitedOutput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func localTool(ctx context.Context, tool string, a object) (object, error) {
+func localTool(ctx context.Context, tool string, a object, allowRun bool) (object, error) {
 	cwd, e := os.Getwd()
 	if e != nil {
 		return nil, e
@@ -232,10 +239,18 @@ func localTool(ctx context.Context, tool string, a object) (object, error) {
 		paths, err := workspace.List(cwd, false)
 		return object{"workspaces": paths}, err
 	case "worktree_create":
-		path, err := workspace.Create(cwd, name, a["allow_copy"] == true)
-		return object{"directory": path}, err
+		args = []string{"workspace", "create", name, "--output=json"}
+		if a["allow_copy"] == true {
+			args = append(args, "--copy")
+		}
+		if !allowRun {
+			args = append(args, "--no-hooks")
+		}
 	case "worktree_remove":
 		args = []string{"workspace", "remove", name, "--force"}
+		if !allowRun {
+			args = append(args, "--no-hooks")
+		}
 	case "script_run":
 		args = []string{"local-inspect", "script_run", "--", name}
 		structured = true
@@ -300,6 +315,13 @@ func localTool(ctx context.Context, tool string, a object) (object, error) {
 	}
 	if tool == "worktree_remove" {
 		return object{"removed": name}, nil
+	}
+	if tool == "worktree_create" {
+		var path string
+		if err := json.Unmarshal(stdout.data.Bytes(), &path); err != nil {
+			return nil, err
+		}
+		return object{"directory": path}, nil
 	}
 	result := object{"exit_code": 0, "stdout": stdout.String(), "stderr": stderr.String()}
 	return object{"exit_code": 0, "steps": []object{result}}, nil

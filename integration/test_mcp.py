@@ -96,6 +96,13 @@ def test_mcp():
         assert failed(replies[5]) and data(replies[6])["workspaces"] == [directory]
         assert data(replies[7]) == {"removed": "demo"} and not data(replies[8])["workspaces"]
         assert not Path(directory).exists()
+        (root / "kool.yml").write_text("hooks: {precreate: 'exit 1', preremove: 'exit 1'}")
+        create = call("worktree_create", name="demo", confirm=True, allow_copy=True)
+        remove = call("worktree_remove", name="demo", confirm=True)
+        _, replies = exchange(root, env, ["--allow-workspaces"], create, remove)
+        assert data(replies[0])["directory"] == directory and data(replies[1])["removed"] == "demo"
+        _, replies = exchange(root, env, ["--allow-workspaces", "--allow-run"], create)
+        assert failed(replies[0]) and not Path(directory).exists()
         skill = subprocess.check_output([KOOL, "skill"], cwd=root)
         subprocess.run([KOOL, "skill", "install"], cwd=root, check=True)
         installed = root / ".agents/skills/kool-mcp/SKILL.md"

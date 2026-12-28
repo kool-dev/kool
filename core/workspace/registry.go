@@ -61,7 +61,7 @@ type Registry struct {
 	lock             *flock.Flock
 }
 
-func open(cwd string, create bool) (*Registry, error) {
+func open(cwd string, create, readOnly bool) (*Registry, error) {
 	cwd, err := filepath.EvalSymlinks(cwd)
 	if err != nil {
 		return nil, err
@@ -88,7 +88,7 @@ func open(cwd string, create bool) (*Registry, error) {
 			if e != nil {
 				return nil, e
 			}
-			defer os.RemoveAll(tmp)
+			defer func() { _ = os.RemoveAll(tmp) }()
 			if e = os.Mkdir(filepath.Join(tmp, ".ids"), 0700); e != nil {
 				return nil, e
 			}
@@ -113,6 +113,14 @@ func open(cwd string, create bool) (*Registry, error) {
 		return nil, errors.New("unrelated workspace directory")
 	}
 	r.lock = flock.New(filepath.Join(r.dir, ".lock"))
+	if os.Getenv("KOOL_HOOK_REGISTRY") == r.dir {
+		// A hook already holds this lock. Inventory is safe to read during
+		// a hook; nested mutations would deadlock or invalidate its target.
+		if readOnly {
+			return r, nil
+		}
+		return nil, errors.New("cannot lock the workspace registry recursively from a hook")
+	}
 	if err = r.lock.Lock(); err != nil {
 		return nil, err
 	}
@@ -132,7 +140,7 @@ func (r *Registry) close() {
 }
 
 func List(cwd string, gc bool) ([]string, error) {
-	r, err := open(cwd, false)
+	r, err := open(cwd, false, !gc)
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +173,17 @@ func List(cwd string, gc bool) ([]string, error) {
 	return paths, nil
 }
 
-func Create(cwd, name string, allowCopy bool) (string, error) {
+// Hooks runs project commands while the registration is locked.
+type Hooks func(event, path string) error
+
+func (h Hooks) run(event, path string) error {
+	if h == nil {
+		return nil
+	}
+	return h(event, path)
+}
+
+func (h Hooks) Create(cwd, name string, allowCopy bool) (string, error) {
 	if !validName(name) {
 		return "", errors.New("invalid workspace name")
 	}
@@ -174,7 +192,7 @@ func Create(cwd, name string, allowCopy bool) (string, error) {
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	r, err := open(cwd, true)
+	r, err := open(cwd, true, false)
 	if err != nil {
 		return "", err
 	}
@@ -182,6 +200,12 @@ func Create(cwd, name string, allowCopy bool) (string, error) {
 	path, record := filepath.Join(r.dir, name), filepath.Join(r.dir, ".ids", name)
 	if _, err := os.Lstat(record); !errors.Is(err, os.ErrNotExist) {
 		return "", errors.New("workspace already registered")
+	}
+	if _, e := os.Lstat(path); !errors.Is(e, os.ErrNotExist) {
+		return "", fmt.Errorf("workspace destination unavailable: %s", path)
+	}
+	if err = h.run("precreate", path); err != nil {
+		return "", err
 	}
 	if !snapshot(r.cwd, path) {
 		if err = os.Mkdir(path, 0700); err != nil {
@@ -196,6 +220,9 @@ func Create(cwd, name string, allowCopy bool) (string, error) {
 			if id, err = identity(path, st); err == nil {
 				err = os.WriteFile(record, []byte(id), 0600)
 				if err == nil {
+					if e := h.run("postcreate", path); e != nil {
+						return path, fmt.Errorf("workspace created at %s; %w", path, e)
+					}
 					return path, nil
 				}
 				_ = os.Remove(record)
@@ -205,14 +232,14 @@ func Create(cwd, name string, allowCopy bool) (string, error) {
 	return "", errors.Join(err, removeTree(path))
 }
 
-func Remove(cwd, name string, force bool, stop func(string) error) error {
+func (h Hooks) Remove(cwd, name string, force bool, stop func(string) error) error {
 	if !force {
 		return errors.New("removal discards changes and local history; specify --force")
 	}
 	if !validName(name) {
 		return errors.New("invalid workspace name")
 	}
-	r, err := open(cwd, false)
+	r, err := open(cwd, false, false)
 	if err != nil {
 		return err
 	}
@@ -221,18 +248,37 @@ func Remove(cwd, name string, force bool, stop func(string) error) error {
 		return errors.New("remove registered copies from the source project")
 	}
 	path := filepath.Join(r.dir, name)
-	for _, before := range []bool{true, false} {
+	verify := func() error {
 		if src, e := Source(path); e != nil || src != r.source {
 			return errors.New("not a registered workspace")
 		}
-		if before && stop != nil {
-			if err = stop(path); err != nil {
-				return err
-			}
+		return nil
+	}
+	if err = verify(); err != nil {
+		return err
+	}
+	if err = h.run("preremove", path); err != nil {
+		return err
+	}
+	if err = verify(); err != nil {
+		return err
+	}
+	if stop != nil {
+		if err = stop(path); err != nil {
+			return err
+		}
+		if err = verify(); err != nil {
+			return err
 		}
 	}
 	if err = removeTree(path); err != nil {
 		return err
 	}
-	return os.Remove(filepath.Join(r.dir, ".ids", name))
+	if err = os.Remove(filepath.Join(r.dir, ".ids", name)); err != nil {
+		return err
+	}
+	if err = h.run("postremove", path); err != nil {
+		return fmt.Errorf("workspace %s was removed; %w", name, err)
+	}
+	return nil
 }

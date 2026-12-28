@@ -68,6 +68,8 @@ services:
                     s.bind(("127.0.0.1", 0))
                     port = s.getsockname()[1]
                 (project / "kool.yml").write_text(f"""workspaces: [app]
+hooks:
+  postcreate: '"$KOOL_EXE" start app'
 proxy:
   domain: demo.test
   https: {str(tls).lower()}
@@ -114,7 +116,6 @@ proxy:
                     try:
                         (copy / "app.js").write_text(SERVER + "// changed")
                         assert (project / "app.js").read_text() == SERVER
-                        run("start", cwd=copy)
                         for attempt in range(30):
                             if request("feature.workspace.demo.test")[0] == 200:
                                 break

@@ -31,7 +31,7 @@ func subvolumeID(path string) string {
 	if err != nil {
 		return ""
 	}
-	defer unix.Close(fd)
+	defer func() { _ = unix.Close(fd) }()
 	var info [4096]byte
 	if !volume(fd, 0x81f8943c, &info) {
 		return ""
@@ -48,7 +48,7 @@ func snapshot(src, dst string) bool {
 	if err != nil {
 		return false
 	}
-	defer unix.Close(fd)
+	defer func() { _ = unix.Close(fd) }()
 	// GET_SUBVOL_ROOTREF: any nested root would become an empty stub.
 	var refs [4096]byte
 	if !volume(fd, 0xd000943d, &refs) || refs[4088] != 0 {
@@ -64,7 +64,7 @@ func changeSnapshot(dst string, op uintptr, source int) bool {
 	if err != nil {
 		return false
 	}
-	defer unix.Close(parent)
+	defer func() { _ = unix.Close(parent) }()
 	var args [4096]byte
 	binary.NativeEndian.PutUint64(args[:8], uint64(source))
 	copy(args[8:], filepath.Base(dst))

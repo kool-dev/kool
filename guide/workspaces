@@ -9,3 +9,8 @@ Set `workspaces: [app]` in kool.yml before starting services in a copy.
 Verify the workspace and Compose project first. Run `kool -w PATH start app`.
 Export commits and move sessions out before removing a workspace. Only after
 confirmation run `kool workspace remove NAME --force` in the original project.
+
+Review hooks in kool.yml before creating or removing copies. precreate and
+postremove run in the initiating checkout; postcreate and preremove run in
+the copy. Use --no-hooks to skip project commands. A failed postcreate leaves
+the copy registered. Check `kool workspace list` before retrying.

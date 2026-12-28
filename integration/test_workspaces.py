@@ -1,4 +1,5 @@
 """Native workspace checks, including optional Btrfs and APFS coverage."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -64,9 +65,67 @@ def verify(project, strict=False):
     return snapshot
 
 
+def hooks(project):
+    project.mkdir()
+    config = project / "kool.yml"
+    trace = project / "trace"
+    (project / "hook.py").write_text("""
+import json, os, subprocess, sys
+from pathlib import Path
+event = os.environ["KOOL_HOOK_EVENT"]
+source = Path(os.environ["KOOL_HOOK_SOURCE"])
+target = Path(os.environ["KOOL_HOOK_WORKSPACE"])
+assert target.name == os.environ["KOOL_HOOK_NAME"] == 'topic'
+inside = event in ('postcreate', 'preremove')
+assert Path.cwd().samefile(target if inside else source)
+assert target.exists() == inside
+exe = os.environ["KOOL_EXE"]
+paths = json.loads(subprocess.check_output([exe, "workspace", "list", "--output=json"], timeout=5))
+assert bool(paths) == inside
+if event == 'postcreate':
+    assert Path('trace').read_text() == 'precreate '
+    result = subprocess.run([exe, 'workspace', 'create', 'nested'], capture_output=True, timeout=5)
+    assert result.returncode != 0
+with (source / 'trace').open('a') as f:
+    f.write(event + ' ')
+print('hook diagnostic')
+""")
+    config.write_text("""hooks:
+  precreate: python hook.py
+  postcreate:
+    - run: python hook.py
+    - python hook.py
+  preremove: python hook.py
+  postremove: python hook.py
+""")
+    create = ["workspace", "create", "topic", "--copy", "--output=json"]
+    remove = ["workspace", "remove", "topic", "--force"]
+    copy = Path(json.loads(run(project, *create)))
+    (copy / "kool.yml").write_text("hooks: {preremove: 'exit 1'}")
+    run(project, "workspace", "remove", "topic", ok=False)
+    run(project, *remove)
+    assert trace.read_text() == 'precreate postcreate postcreate preremove postremove '
+    config.write_text("hooks: {precreate: 'exit 1'}")
+    run(project, *create, ok=False)
+    assert not copy.exists()
+    config.write_text("hooks: {postcreate: 'exit 1'}")
+    run(project, *create, ok=False)
+    assert Path(run(project, "workspace", "list")).samefile(copy)
+    config.write_text("hooks: {preremove: 'exit 1'}")
+    run(project, *remove, ok=False)
+    assert copy.exists()
+    config.write_text("hooks: {postremove: 'exit 1'}")
+    run(project, *remove, ok=False)
+    assert not copy.exists() and not run(project, "workspace", "list")
+    config.write_text("hooks: {precreate: 'exit 1', preremove: 'exit 1'}")
+    run(project, *create, "--no-hooks")
+    run(project, *remove, "--no-hooks")
+
+
 def main():
     with tempfile.TemporaryDirectory(dir=HERE) as tmp:
         root = Path(tmp).resolve()
+        hooks(root / "hook project")
         project = root / "ordinary project"
         project.mkdir()
         subprocess.run(["git", "init", "-q"], cwd=project, check=True)

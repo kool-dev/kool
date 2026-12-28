@@ -41,19 +41,27 @@ func addWorkspace(root *cobra.Command) {
 		{"remove NAME", "Stop and discard a registered workspace", 1},
 		{"gc", "Forget missing workspaces without deleting files", 0},
 	} {
+		var noHooks bool
 		cmd := &cobra.Command{Use: op.use, Short: op.desc, Args: cobra.ExactArgs(op.n), RunE: func(cmd *cobra.Command, args []string) error {
 			cwd, err := os.Getwd()
 			if err != nil {
 				return err
 			}
 			var result any
+			var hooks workspace.Hooks
+			if !noHooks && (cmd.Name() == "create" || cmd.Name() == "remove") {
+				hooks, err = workspaceHooks(cmd, cwd)
+				if err != nil {
+					return err
+				}
+			}
 			switch cmd.Name() {
 			case "create":
-				result, err = workspace.Create(cwd, args[0], allowCopy)
+				result, err = hooks.Create(cwd, args[0], allowCopy)
 			case "list", "gc":
 				result, err = workspace.List(cwd, cmd.Name() == "gc")
 			case "remove":
-				err = workspace.Remove(cwd, args[0], force, stopCopy)
+				err = hooks.Remove(cwd, args[0], force, stopCopy)
 				result = "Removed " + args[0]
 			}
 			if err != nil {
@@ -64,13 +72,18 @@ func addWorkspace(root *cobra.Command) {
 			}
 			if paths, ok := result.([]string); ok {
 				for _, p := range paths {
-					fmt.Fprintln(cmd.OutOrStdout(), p)
+					if _, err = fmt.Fprintln(cmd.OutOrStdout(), p); err != nil {
+						return err
+					}
 				}
 				return nil
 			}
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), result)
 			return err
 		}}
+		if cmd.Name() == "create" || cmd.Name() == "remove" {
+			cmd.Flags().BoolVar(&noHooks, "no-hooks", false, "Skip lifecycle commands from kool.yml")
+		}
 		switch cmd.Name() {
 		case "create":
 			cmd.Flags().BoolVar(&allowCopy, "copy", false, "Allow a full copy when cloning is unavailable")
