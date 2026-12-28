@@ -6,6 +6,7 @@ USAGE
   kool workspace remove NAME --force
   kool workspace gc
 
-By default creation requires filesystem reflinks. Use --copy to allow a
-full copy. Removal discards everything in the workspace, including Git history.
+Creation tries Btrfs snapshots, Linux reflinks, APFS clones or ReFS block
+cloning. Use --copy to allow a full copy on NTFS or other filesystems.
+Removal discards everything in the workspace, including Git history.
 gc forgets missing directories without deleting any workspace contents.

@@ -32,6 +32,11 @@ def verify(project, strict=False):
     assert (clone / "ignored file").read_bytes() == data.read_bytes()
     assert (clone / "nested/file").read_text() == "retained"
     assert (clone / "empty").stat().st_size == 0
+    if (project / ".git").exists():
+        assert (clone / "tracked").read_text() == "uncommitted"
+        subprocess.run(["git", "add", "tracked"], cwd=clone, check=True)
+        assert subprocess.check_output(["git", "show", ":tracked"], cwd=project) == b"original"
+        assert subprocess.check_output(["git", "show", ":tracked"], cwd=clone) == b"uncommitted"
     (clone / "ignored file").write_bytes(b"changed")
     assert data.stat().st_size > 1024
     # Exercise the native child-process and Compose paths without Docker.
@@ -64,6 +69,10 @@ def main():
         root = Path(tmp).resolve()
         project = root / "ordinary project"
         project.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=project, check=True)
+        (project / "tracked").write_text("original")
+        subprocess.run(["git", "add", "tracked"], cwd=project, check=True)
+        (project / "tracked").write_text("uncommitted")
         assert "workspace create" in run(project, "workspace", "--help")
         assert not verify(project, strict=sys.platform == "darwin")
         if sys.platform == "linux" and shutil.which("btrfs"):

@@ -3,12 +3,12 @@ namespace kool
 // Releases include the catalog alongside the executable. Never substitute
 // the legacy single-file asset when a release has no Blood package.
 priv fn update(exe: str) -> Plan needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if std.os.windows() { return .Error("Replace kool.exe and .assets together from the verified Windows archive.") }
     let dir = std.path.parent(exe) catch { NotFound { .. } => { return .Invalid } }
     let arch = match capture(["uname", "-m"]) ?? "" {
         "x86_64" => "amd64", "aarch64" | "arm64" => "arm64",
         _ => { return .Error("Unsupported platform") },
     }
-    if std.os.windows() { return .Error("Replace kool.exe and .assets together from the verified Windows archive.") }
     let platform = if std.os.macos() { "darwin" } else { "linux" }
     let package = "kool-blood-$platform-$arch.tar.gz"
     let .Some(raw) = capture(["curl", "-q", "--proto", "=https", "-fsS", "--max-time", "30",

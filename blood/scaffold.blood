@@ -1,5 +1,10 @@
 namespace kool
 
+priv fn scaffold_shell() -> str {
+    if std.os.windows() { return "sh.exe" }
+    "/bin/sh"
+}
+
 // Compile the entire workflow before doing any work. An unsupported action
 // must never cause a partially applied preset to be run a second time.
 priv struct Scaffold {
@@ -94,7 +99,7 @@ priv fn assets(mut s: Scaffold, doc: yaml.Doc, id: yaml.NodeId, merge: bool) -> 
         let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => { return false } }
         if st.kind is .Symlink { return false }
         if !merge {
-            s.steps.push(["/bin/sh", "-ec", "backup=\"$$1.bak.$$(date +%Y%m%d)\"; test ! -e \"$$backup\"; mv -- \"$$1\" \"$$backup\"", "kool", path.clone()])
+            s.steps.push([scaffold_shell(), "-ec", "backup=\"$$1.bak.$$(date +%Y%m%d)\"; test ! -e \"$$backup\"; mv -- \"$$1\" \"$$backup\"", "kool", path.clone()])
         }
     }
     if merge {
@@ -166,7 +171,7 @@ priv fn actions(mut s: Scaffold, doc: yaml.Doc, list: yaml.NodeId, depth: u64) -
                 }
                 let .Some(cmd) = words(expanded) else { return false }
                 if cmd[0] == "echo" && cmd.len() == 4 && cmd[2] == ">" && cmd[3] == "${s.folder}/public/index.php" {
-                    s.steps.push(["/bin/sh", "-ec", "set -C; printf '%s\\n' \"$$1\" > \"$$2\"", "kool", cmd[1].clone(), cmd[3].clone()])
+                    s.steps.push([scaffold_shell(), "-ec", "set -C; printf '%s\\n' \"$$1\" > \"$$2\"", "kool", cmd[1].clone(), cmd[3].clone()])
                     continue
                 }
                 if cmd[0] == "kool" {
@@ -232,7 +237,7 @@ priv fn scaffold(args: Vec<str>, exe: str) -> Plan needs { std.sys.Fs, std.sys.P
     }
     if names.len() != (if create { 2 } else { 1 }) { return .Invalid }
     let folder = if create { names[1].clone() } else { "." }
-    if create && (std.sys.Fs.exists(folder) ?? true) { return .Invalid }
+    if create && (!workspace_name(folder) || (std.sys.Fs.exists(folder) ?? true)) { return .Invalid }
     let s = Scaffold { root, exe: exe.clone(), preset: if add { "" } else { names[0].clone() },
         folder, defaults, interactive, answers: move answers, steps: [], merge: false }
     if add {
@@ -251,7 +256,7 @@ priv fn scaffold(args: Vec<str>, exe: str) -> Plan needs { std.sys.Fs, std.sys.P
             // Scripts in the install phase must run inside the new project.
             for j in before..s.steps.len() {
                 if s.steps[j][0] == exe || s.steps[j][0] == "docker" {
-                    let cmd: Vec<str> = ["/bin/sh", "-ec", "cd \"$$1\"; shift; exec \"$$@\"", "kool", s.folder.clone()]
+                    let cmd: Vec<str> = [scaffold_shell(), "-ec", "cd \"$$1\"; shift; exec \"$$@\"", "kool", s.folder.clone()]
                     append(mut cmd, s.steps[j], 0)
                     let _ = s.steps.replace(j, move cmd) ?? []
                 }

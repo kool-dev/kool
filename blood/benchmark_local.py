@@ -17,9 +17,12 @@ def run(*cmd, cwd=None, env=None):
 
 def copies(home):
     env = dict(os.environ, HOME=str(home))
-    for tool in ("kool", "rift"):
+    for tool in ("reflink", "snapshot", "rift"):
         source = home / tool
-        source.mkdir()
+        if tool == "snapshot":
+            run("btrfs", "subvolume", "create", source)
+        else:
+            source.mkdir()
         run("git", "init", "-q", cwd=source, env=env)
         for i in range(1000):
             (source / str(i)).write_bytes(os.urandom(4096))
@@ -29,11 +32,13 @@ def copies(home):
         times = []
         for i in range(6):
             name = f"work{i}"
-            cmd = ([BIN, "workspace", "create", name] if tool == "kool" else
+            cmd = ([BIN, "workspace", "create", name] if tool != "rift" else
                    ["rift", "create", "--copy-all", "--no-hooks", "--into", home / "copies", "--name", name])
             start = time.monotonic()
             copy = Path(run(*cmd, cwd=source, env=env))
             times.append(1000 * (time.monotonic() - start))
+            if tool != "rift":
+                assert (copy.parent / ".ids" / name).read_text().startswith("btrfs:") == (tool == "snapshot")
             if i == 1:
                 print(tool, run("btrfs", "filesystem", "du", "-s", copy))
             assert (copy / "large").stat().st_size == 64 * 1024**2
