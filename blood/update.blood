@@ -1,0 +1,46 @@
+namespace kool
+
+// Releases include the catalog alongside the executable. Never substitute
+// the legacy single-file asset when a release has no Blood package.
+priv fn update(exe: str) -> Plan needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let dir = std.path.parent(exe) catch { NotFound { .. } => { return .Invalid } }
+    let arch = match capture(["uname", "-m"]) ?? "" {
+        "x86_64" => "amd64", "aarch64" => "arm64",
+        _ => { return .Error("Unsupported platform") },
+    }
+    if !std.os.linux() { return .Error("Only Linux packages are supported") }
+    let package = "kool-blood-linux-$arch.tar.gz"
+    let .Some(raw) = capture(["curl", "-q", "--proto", "=https", "-fsS", "--max-time", "30",
+        "https://api.github.com/repos/kool-dev/kool/releases/latest"]) else { return .Error("Cannot fetch release metadata") }
+    let release = std.json.decode<std.json.Value>(raw) ?? .Null
+    let tag = string_field(release, "tag_name")
+    if !slug(tag) { return .Error("Invalid release tag") }
+    let .List { items } = release.get("assets") ?? .Null else { return .Invalid }
+    let digest = ""
+    for i in 0..items.len() {
+        if string_field(items[i], "name") == package { digest = string_field(items[i], "digest") }
+    }
+    if !digest.starts_with("sha256:") || digest.len() != 71 { return .Error("Release $tag has no verified $package. Installation unchanged.") }
+    let .Some(stage) = capture(["mktemp", "-d", "$dir/.update.XXXXXXXX"]) else { return .Error("Cannot write to the installation directory") }
+    defer remove_stage(stage)
+    let path = "$stage/package.tgz"
+    let url = "https://github.com/kool-dev/kool/releases/download/$tag/$package"
+    if capture(["curl", "-q", "--proto", "=https", "--proto-redir", "=https", "-fsSL", "--max-time", "120", "-o", path.clone(), url]) is .None {
+        return .Error("Cannot download $package")
+    }
+    let .Some(hash) = capture(["sha256sum", path.clone()]) else { return .Error("Cannot calculate SHA-256") }
+    if digest != "sha256:${hash.split(" ")[0]}" { return .Error("Release checksum mismatch") }
+    if capture(["tar", "-xzf", path, "-C", stage.clone(), "--no-same-owner", "kool", ".assets"]) is .None ||
+        !(std.sys.Fs.exists("$stage/.assets/help/root") ?? false) { return .Error("Invalid package") }
+    if capture(["$stage/kool", "--version"]) is .None { return .Error("Cannot run the downloaded binary") }
+    std.sys.Fs.exchange("$stage/.assets", "$dir/.assets") catch { std.sys.IoError { .. } => { return .Error("Cannot install assets") } }
+    std.sys.Fs.rename("$stage/kool", exe) catch { std.sys.IoError { .. } => {
+        std.sys.Fs.exchange("$stage/.assets", "$dir/.assets") catch { std.sys.IoError { .. } => { return .Error("Cannot restore assets") } }
+        return .Error("Cannot replace executable")
+    } }
+    .Print("Installed $tag")
+}
+
+priv fn remove_stage(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.remove_tree(path) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Cannot remove update staging directory") } }
+}

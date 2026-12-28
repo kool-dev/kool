@@ -1,0 +1,21 @@
+Display log output from all running service containers,
+or one or more specified [SERVICE...] containers. Add a '-f' option to the
+the command to follow the log output (i.e. 'kool logs -f [SERVICE...]').
+
+USAGE
+  kool logs [OPTIONS] [SERVICE...]
+
+FLAGS
+  -f, --follow     Follow log output.
+  -t, --tail int   Number of lines to show from the end of the logs for
+                   each container. A value equal to 0 will show all
+                   lines. (default 25)
+
+INHERITED FLAGS
+      --output string        Output format: json (machine-readable). For
+                             'kool run', place before the script name.
+      --verbose              Increases output verbosity
+  -w, --working_dir string   Changes the working directory for the command
+
+LEARN MORE
+  Docs: https://kool.dev/docs/commands-reference/kool-logs

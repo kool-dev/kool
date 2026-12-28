@@ -1,0 +1,18 @@
+Manage Kool's local proxy
+
+USAGE
+  kool proxy <command> [flags]
+
+COMMANDS
+  trust     Trust the local proxy certificate authority
+  aliases   List configured internal proxy aliases for the current project
+
+INHERITED FLAGS
+      --output string        Output format: json (machine-readable). For
+                             'kool run', place before the script name.
+      --verbose              Increases output verbosity
+  -w, --working_dir string   Changes the working directory for the command
+
+LEARN MORE
+  Use 'kool proxy <command> --help' for more about a command.
+  Docs: https://kool.dev/docs/commands-reference/kool-proxy

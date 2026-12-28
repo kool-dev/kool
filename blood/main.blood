@@ -1,0 +1,203 @@
+namespace kool
+
+priv const VERSION: str = "0.0.0-dev"
+
+priv enum Plan {
+    Commands(Vec<Vec<str>>),
+    ScriptCommands(Vec<Vec<str>>, std.sys.EnvMap),
+    LogStream(Vec<str>),
+    Kubernetes(Vec<str>, str),
+    Tunnel(Vec<str>, std.sys.EnvMap),
+    Proxy(Vec<Vec<str>>, Vec<str>),
+    CreateConfig(str, str, bool, str),
+    Print(str),
+    Error(str),
+    Invalid,
+}
+
+priv fn append(mut target: Vec<str>, source: Vec<str>, start: u64) {
+    for i in start..source.len() { target.push(source[i].clone()) }
+}
+
+priv fn get(env: std.sys.EnvMap, key: str) -> str {
+    if env.get(key) is .Some(value) { return value }
+    ""
+}
+
+priv fn raw_command(argv: Vec<str>, env: std.sys.EnvMap) -> std.sys.RawCommand {
+    let words: Vec<std.bytes.Bytes> = []
+    for arg in argv {
+        let b = std.bytes.Bytes.new()
+        b.push_str(arg)
+        words.push(move b)
+    }
+    std.sys.RawCommand { argv: move words, cwd: "", env: .Some(env.clone()) }
+}
+
+priv fn inherited() -> std.sys.SpawnOptions {
+    std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+    }
+}
+
+priv fn child(argv: Vec<str>, env: std.sys.EnvMap) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    let status = std.sys.run_raw_inherit(raw_command(argv, env), inherited()) catch { _ => {
+        std.sys.Stdio.eprintln("Cannot execute ${argv[0]}")
+        return 127
+    } }
+    exit_code(status)
+}
+
+priv fn exit_code(status: std.sys.Exit) -> u8 {
+    match status {
+        .Code { code } => code,
+        .Signal { number } => 128 + number,
+        .Unknown => 1,
+    }
+}
+
+priv fn replace(argv: Vec<str>, env: std.sys.EnvMap) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys } {
+    let path = argv[0].clone()
+    if !path.contains("/") {
+        let .Some(found) = std.sys.which(path, .BinaryOnly) else {
+            std.sys.Stdio.eprintln("$path not found on PATH")
+            return 127
+        }
+        path = found
+    }
+    std.sys.exec_replace(path, argv, env) catch { _ => {
+        std.sys.Stdio.eprintln("Cannot execute $path")
+        return 126
+    } }
+    0
+}
+
+priv fn plan(args: Vec<str>, exe: str, env: std.sys.EnvMap) -> Plan
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } {
+    if args.is_empty() { return .Invalid }
+    let name = args[0]
+    if name == "__complete" || name == "__completeNoDesc" { return complete(args, exe, env) }
+    if args.len() == 1 && (name == "agents" || name == "proxy" || name == "cloud") {
+        return .Print(asset(exe, "help", name) ?? "")
+    }
+    if args.len() == 2 && name == "cloud" && (args[1] == "watch" || args[1] == "secret" || args[1] == "db") {
+        return .Print(asset(exe, "help", "cloud-${args[1]}") ?? "")
+    }
+    if args == ["self-update"] { return update(exe) }
+    if name == "agents" && args.len() >= 2 && args[1] == "prompt" { return agent_prompt(args, exe, env) }
+    if name == "agents" && args.len() >= 2 && args[1] == "install" { return install_agents(args, env) }
+    if name == "cloud" {
+        if args.len() > 1 && args[1] == "setup" { return setup(args, env) }
+        let .Some(loaded) = dotenv(env.clone(), true) else { return .Error("Invalid Cloud environment") }
+        return cloud(args, loaded)
+    }
+    if args == ["proxy", "aliases"] { return aliases(env) }
+    if args == ["proxy", "trust"] { return trust_proxy(env) }
+    if name == "version" || name == "--version" || name == "-v" { return .Print("kool version $VERSION") }
+    if name == "compose" || name == "kubectl" {
+        let cmd: Vec<str> = if name == "compose" { ["docker", "compose"] } else { ["kubectl"] }
+        append(mut cmd, args, 1)
+        return .Commands([cmd])
+    }
+    if name == "info" && args.len() <= 2 && (args.len() == 1 || !args[1].starts_with("-")) {
+        return info(args, exe, env)
+    }
+    if name == "run" { return run_script(args, exe, env) }
+    if name == "create" || name == "preset" || name == "recipe" { return scaffold(args, exe) }
+    local_command(args, env)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.sys.Signals }
+    fails { std.sys.IoError } {
+    let args = std.os.args()
+    let exe = std.sys.Process.self_path()?
+    if reference(args, exe) is .Some(text) {
+        std.sys.Stdio.write_out("$text\n")?
+        return 0
+    }
+    let env = std.sys.Env.snapshot()
+    let argv: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "--verbose" { let _ = put(mut env, "KOOL_VERBOSE", "true"); continue }
+        if arg == "--output" || arg.starts_with("--output=") {
+            let format = if arg == "--output" && i < args.len() { i += 1; args[i-1].clone() }
+                else { arg.replace("--output=", "") }
+            if format != "json" && format != "text" { std.sys.Stdio.eprintln("Invalid output format"); return 1 }
+            let _ = put(mut env, "KOOL_OUTPUT", format)
+            continue
+        }
+        if arg == "-w" || arg == "--working_dir" {
+            if i == args.len() { return 1 }
+            let dir = std.sys.Fs.resolve(args[i]) ?? ""
+            if dir.is_empty() { return 1 }
+            let cmd: Vec<str> = ["/bin/sh", "-ec", "cd \"$$1\"; shift; exec \"$$@\"", "kool", dir, exe.clone()]
+            append(mut cmd, argv, 0)
+            append(mut cmd, args, i+1)
+            return replace(cmd, env)
+        }
+        argv.push(arg.clone())
+        if arg == "--" || arg == "__complete" || arg == "__completeNoDesc" || arg == "compose" || arg == "kubectl" ||
+            argv == ["cloud", "exec"] || argv == ["docker"] || argv == ["exec"] || (argv[0] == "run" && argv.len() > 1 && !arg.starts_with("-")) {
+            append(mut argv, args, i)
+            break
+        }
+    }
+    if argv != args && reference(argv, exe) is .Some(usage) { std.sys.Stdio.write_out("$usage\n")?; return 0 }
+    let local: Vec<str> = ["run", "info", "docker", "start", "stop", "restart", "status", "logs", "exec", "share", "proxy", "agents"]
+    let temporary = ""
+    if !argv.is_empty() && local.contains(argv[0]) {
+        let .Some(project) = project_env(move env, mut temporary) else {
+            cleanup(temporary)
+            std.sys.Stdio.eprintln("Cannot load project environment or workspace")
+            return 1
+        }
+        env = project
+    }
+    defer cleanup(temporary)
+    match plan(argv, exe, env) {
+        .Invalid => { std.sys.Stdio.eprintln("Invalid command, options or configuration. See kool help."); 1 },
+        .LogStream(cmd) => stream_logs(cmd, env)?,
+        .Kubernetes(cmd, config) => kubectl(cmd, config, move env)?,
+        .Tunnel(options, session) => tunnel(options, session)?,
+        .Proxy(steps, services) => proxy_lifecycle(steps, services, move env),
+        .Print(text) => { std.sys.Stdio.write_out("$text\n")?; 0 },
+        .CreateConfig(config, text, rules, dockerfile) => {
+            if !dockerfile.is_empty() {
+                let docker = std.sys.Fs.open("Dockerfile", .ReadWriteCreateNew)?
+                std.sys.Fs.write_all(docker, dockerfile) catch { err => { std.sys.Fs.close(move docker)?; fail err } }
+                std.sys.Fs.close(move docker)?
+            }
+            let fd = std.sys.Fs.open("kool.cloud.yml", .ReadWriteCreateNew)?
+            std.sys.Fs.write_all(fd, config) catch { err => {
+                std.sys.Fs.close(move fd)?
+                fail err
+            } }
+            std.sys.Fs.close(move fd)?
+            if rules && !(std.sys.Fs.exists("AGENTS.md") ?? true) {
+                let .Some(block) = asset(exe, "templates/agents", "AGENTS.kool.md") else { return 1 }
+                let file = std.sys.Fs.open("AGENTS.md", .ReadWriteCreateNew)?
+                std.sys.Fs.write_all(file, "$block\n") catch { err => { std.sys.Fs.close(move file)?; fail err } }
+                std.sys.Fs.close(move file)?
+            }
+            std.sys.Stdio.write_out("$text\n")?
+            0
+        },
+        .Error(message) => { std.sys.Stdio.eprintln(message); 1 },
+        .Commands(commands) => execute_steps(commands, env, temporary.is_empty()),
+        .ScriptCommands(commands, vars) => execute_steps(commands, vars, temporary.is_empty()),
+    }
+}
+
+priv fn execute_steps(commands: Vec<Vec<str>>, env: std.sys.EnvMap, replace_last: bool) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.ProcSys } {
+    for i in 0..commands.len() {
+        if replace_last && i + 1 == commands.len() { return replace(commands[i], env) }
+        let code = child(commands[i], env)
+        if code != 0 { return code }
+    }
+    0
+}

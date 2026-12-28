@@ -1,0 +1,161 @@
+namespace kool
+
+priv struct TunnelOptions {
+    payload: str,
+    local: u64,
+    reveal: bool,
+    json: bool,
+}
+
+priv fn tunnel_options(args: Vec<str>, env: std.sys.EnvMap) -> Option<TunnelOptions> {
+    let local: u64 = 0
+    let port: u64 = 0
+    let service = ""
+    let database = ""
+    let reveal = false
+    let i: u64 = 2
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "--show-password" { reveal = true }
+        else if !arg.starts_with("-") && service.is_empty() { service = arg }
+        else if i < args.len() {
+            if arg == "--database" { database = args[i].clone() }
+            else if arg == "--port" || arg == "--local-port" {
+                let n = port_number(args[i])
+                if n == 0 { return .None }
+                if arg == "--port" { port = n } else { local = n }
+            } else { return .None }
+            i += 1
+        } else { return .None }
+    }
+    let payload = ""
+    if !database.is_empty() {
+        if !service.is_empty() || port != 0 { return .None }
+        let id = std.num.parse_u64(database) ?? 0
+        payload = if id > 0 { "{\"database_id\":$id}" } else { "{\"database\":${std.json.encode(database)}}" }
+    } else {
+        let domain = get(env, "KOOL_DEPLOY_DOMAIN")
+        if !slug(service) || !slug(domain) { return .None }
+        payload = "{\"service\":\"$service\",\"domain\":\"$domain\""
+        if port > 0 { payload.push(",\"port\":$port") }
+        let cluster = get(env, "KOOL_CLOUD_CLUSTER")
+        if !cluster.is_empty() { payload.push(",\"cluster\":${std.json.encode(cluster)}") }
+        payload.push("}")
+    }
+    .Some(TunnelOptions { payload, local, reveal, json: get(env, "KOOL_OUTPUT") == "json" })
+}
+
+priv fn tunnel_info(session: std.json.Value, port: u64, options: TunnelOptions) -> str {
+    let conn = session.get("connection") ?? .Null
+    let scheme = string_field(conn, "scheme")
+    let user = string_field(conn, "username")
+    let password = string_field(conn, "password")
+    let database = string_field(conn, "database")
+    let address = "127.0.0.1:$port"
+    let url = ""
+    if !scheme.is_empty() {
+        url = "${form(scheme)}://"
+        if !user.is_empty() || !password.is_empty() {
+            url.push(form(user))
+            if !password.is_empty() { url.push(if options.reveal { ":${form(password)}" } else { ":****" }) }
+            url.push("@")
+        }
+    }
+    url.push(address)
+    if !database.is_empty() { url.push("/${form(database)}") }
+    if !options.json { return url }
+    let output = "{\"host\":\"127.0.0.1\",\"port\":$port,\"local_address\":\"$address\",\"url\":${std.json.encode(url)}"
+    output.push(",\"session_id\":${std.json.encode(string_field(session, "id"))},\"expires_at\":${std.json.encode(string_field(session, "expires_at"))}")
+    let target = session.get("target") ?? .Null
+    output.push(",\"target\":{\"kind\":${std.json.encode(string_field(target, "kind"))},\"name\":${std.json.encode(string_field(target, "name"))},\"remote_port\":${number_field(target, "remote_port")}}")
+    for key in ["scheme", "username", "database", "engine", "password"] {
+        if key == "password" && !options.reveal { continue }
+        let value = if key == "engine" { string_field(target, key) } else { string_field(conn, key) }
+        output.push(",\"$key\":")
+        output.push(if value.is_empty() { "null" } else { std.json.encode(value) })
+    }
+    output.push("}")
+    output
+}
+
+priv fn tunnel(args: Vec<str>, env: std.sys.EnvMap) -> u8
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
+    let .Some(options) = tunnel_options(args, env) else { std.sys.Stdio.eprintln("Specify a service and domain, or --database"); return 1 }
+    let watcher = std.sys.Signals.open([.Int, .Term, .Hup])?
+    let code = serve_tunnel(options, env, watcher)
+    std.sys.Signals.close(move watcher)?
+    code
+}
+
+priv fn close_tunnel(id: str, env: std.sys.EnvMap) needs { std.sys.Process, std.sys.Stdio } {
+    if !(request(env, "DELETE", "tunnel/$id", "") is .Print(_)) { std.sys.Stdio.eprintln("Could not close the Cloud tunnel session") }
+}
+
+priv fn serve_tunnel(options: TunnelOptions, env: std.sys.EnvMap, watcher: std.sys.SignalWatcher) -> u8
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Signals } {
+    let .Print(raw) = request(env, "POST", "tunnel", options.payload) else { std.sys.Stdio.eprintln("Cannot open tunnel"); return 1 }
+    let session = std.json.decode<std.json.Value>(raw) ?? .Null
+    let id = string_field(session, "id")
+    if !slug(id) { return 1 }
+    defer close_tunnel(id, env)
+    let local = options.local
+    let announced = false
+    let clean = std.sys.EnvMap.unset(env.clone(), "KOOL_API_TOKEN")
+    clean = std.sys.EnvMap.unset(move clean, "KUBECONFIG")
+    let attempts: u64 = 0
+    loop {
+        if (std.sys.Signals.try_recv(watcher) ?? .Some(.Term)) is .Some(_) { return 0 }
+        if attempts >= 30 { std.sys.Stdio.eprintln("Tunnel target unavailable"); return 1 }
+        attempts += 1
+        let kube = session.get("kube") ?? .Null
+        if kube is .Null || string_field(session, "status") == "starting" {
+            if (std.sys.Signals.wait(watcher, .Some(2000000000)) ?? .Some(.Term)) is .Some(_) { return 0 }
+        } else {
+            let .Some(config) = kubeconfig(kube) else { return 1 }
+            let pod = string_field(kube, "pod")
+            let port = number_field(kube, "port")
+            if !slug(pod) || port == 0 || port > 65535 { return 1 }
+            let mapping = if local == 0 { ":$port" } else { "$local:$port" }
+            let cmd = std.sys.argv_command(["kubectl", "--kubeconfig", "/dev/stdin", "port-forward", "--address", "127.0.0.1", "pod/$pod", mapping])
+            cmd.env = .Some(environment(clean))
+            let opts = inherited()
+            opts.stdin = .Pipe
+            opts.stdout = .Capture
+            opts.stderr = .Null
+            let proc = std.sys.spawn_io(cmd, opts) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Cannot launch kubectl"); return 1 } }
+            proc.write_all(config) catch { std.sys.IoError { .. } => { proc.abort(); return 1 } }
+            proc.close_stdin()
+            let buffer = std.bytes.Bytes.new()
+            let _ = proc.read_stdout_within(mut buffer, 10000000000) ?? 0
+            let line = buffer.to_str() ?? ""
+            if line.starts_with("Forwarding from 127.0.0.1:") {
+                let bound = port_number(line.split(":")[1].split(" ")[0])
+                if bound == 0 || (local != 0 && bound != local) { proc.abort(); return 1 }
+                local = bound
+                attempts = 0
+                if !announced {
+                    std.sys.Stdio.write_out("${tunnel_info(session, local, options)}\n") catch { std.sys.IoError { .. } => { proc.abort(); return 1 } }
+                    announced = true
+                }
+                let elapsed: u64 = 0
+                loop {
+                    if (std.sys.Signals.wait(watcher, .Some(1000000000)) ?? .Some(.Term)) is .Some(_) { proc.abort(); return 0 }
+                    if (proc.try_wait() ?? .Some(.Unknown)) is .Some(_) { break }
+                    elapsed += 1
+                    let interval = number_field(session, "ping_interval")
+                    if elapsed < interval && elapsed < 30 { continue }
+                    elapsed = 0
+                    let .Print(text) = request(env, "POST", "tunnel/$id/refresh", "") else { proc.abort(); return 1 }
+                    session = std.json.decode<std.json.Value>(text) ?? .Null
+                    let fresh = session.get("kube") ?? .Null
+                    if string_field(fresh, "pod") != pod || string_field(fresh, "token") != string_field(kube, "token") { break }
+                }
+            }
+            proc.abort()
+            if (std.sys.Signals.wait(watcher, .Some(1000000000)) ?? .Some(.Term)) is .Some(_) { return 0 }
+        }
+        let .Print(text) = request(env, "POST", "tunnel/$id/refresh", "") else { std.sys.Stdio.eprintln("Tunnel session ended"); return 1 }
+        session = std.json.decode<std.json.Value>(text) ?? .Null
+    }
+}

@@ -1,0 +1,263 @@
+namespace kool
+
+// Compile the entire workflow before doing any work. An unsupported action
+// must never cause a partially applied preset to be run a second time.
+priv struct Scaffold {
+    root: str,
+    exe: str,
+    preset: str,
+    folder: str,
+    defaults: bool,
+    interactive: bool,
+    answers: Map<str, str>,
+    steps: Vec<Vec<str>>,
+    merge: bool,
+}
+
+priv fn slug(value: str) -> bool {
+    if value.is_empty() || value.starts_with("-") || value.starts_with(".") { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' && c != '+' && c != '.' { return false }
+    }
+    true
+}
+
+priv fn field(doc: yaml.Doc, id: yaml.NodeId, key: str) -> str {
+    if doc.get(id, key) is .Some(node) {
+        if doc.as_str(node) is .Some(value) { return value }
+    }
+    ""
+}
+
+priv fn read_doc(path: str) -> Option<yaml.Doc> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return .None } }
+    let doc = yaml.Doc.parse(text) catch { yaml.Error { .. } => { return .None } }
+    .Some(doc)
+}
+
+priv fn answer(question: str, fallback: str) -> str needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("$question [$fallback]")
+    let data = std.bytes.Bytes.new()
+    let n = std.sys.Stdio.read_in(mut data) ?? 0
+    if n == 0 { return "" }
+    let value = (data.to_str() ?? "").trim()
+    if value.is_empty() { fallback.clone() } else { value }
+}
+
+priv fn recipe(mut s: Scaffold, name: str, depth: u64) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    if !slug(name) { return false }
+    let .Some(doc) = read_doc("${s.root}/recipes/$name.yml") else { return false }
+    let .Some(root) = doc.root_id() else { return false }
+    let .Some(list) = doc.get(root, "actions") else { return false }
+    actions(mut s, doc, list, depth)
+}
+
+priv fn choose(mut s: Scaffold, doc: yaml.Doc, id: yaml.NodeId, depth: u64) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let .Some(options) = doc.get(id, "options") else { return false }
+    let key = field(doc, id, "ref")
+    let question = field(doc, id, "prompt")
+    if key.is_empty() { key = question.clone() }
+    let default = field(doc, id, "default")
+    let choice = if s.answers.get_cloned(key) is .Some(value) { value }
+        else if s.defaults { default.clone() } else if s.interactive {
+            let labels: Vec<str> = []
+            for i in 0..doc.child_count(options) {
+                let .Some(item) = doc.at(options, i) else { return false }
+                labels.push(field(doc, item, "name"))
+            }
+            answer("$question (${std.text.join(labels, ", ")})", default)
+        } else { "" }
+    for i in 0..doc.child_count(options) {
+        let .Some(item) = doc.at(options, i) else { return false }
+        if field(doc, item, "name") == choice {
+            s.answers.insert(key.clone(), choice.clone())
+            let .Some(list) = doc.get(item, "actions") else { return true }
+            return actions(mut s, doc, list, depth)
+        }
+    }
+    std.sys.Stdio.eprintln("Supply --answer $key=<value> for: $question")
+    false
+}
+
+priv fn assets(mut s: Scaffold, doc: yaml.Doc, id: yaml.NodeId, merge: bool) -> bool needs { std.sys.Fs } {
+    let file = field(doc, id, if merge { "merge" } else { "copy" })
+    let dest = field(doc, id, "dst")
+    if dest.is_empty() { dest = file.clone() }
+    if file.contains("..") || dest.contains("..") || dest.starts_with("/") || file.is_empty() { return false }
+    let src = "${s.root}/presets/${s.preset}/$file"
+    if s.preset.is_empty() || !(std.sys.Fs.exists(src) ?? false) { src = "${s.root}/templates/$file" }
+    if !(std.sys.Fs.exists(src) ?? false) { return false }
+    let path = "${s.folder}/$dest"
+    if s.folder == "." && !safe_destination(".", dest, false) { return false }
+    if std.sys.Fs.exists(path) ?? true {
+        let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => { return false } }
+        if st.kind is .Symlink { return false }
+        if !merge {
+            s.steps.push(["/bin/sh", "-ec", "backup=\"$$1.bak.$$(date +%Y%m%d)\"; test ! -e \"$$backup\"; mv -- \"$$1\" \"$$backup\"", "kool", path.clone()])
+        }
+    }
+    if merge {
+        s.merge = true
+        s.steps.push(["yq", "eval-all", "--inplace", ". as $$part ireduce ({}; . *+ $$part)", path, src])
+    } else {
+        if dest.contains("/") {
+            let parent = std.path.parent(path) ?? "."
+            s.steps.push(["mkdir", "-p", parent])
+        }
+        s.steps.push(["cp", "-n", src, path])
+    }
+    true
+}
+
+priv fn actions(mut s: Scaffold, doc: yaml.Doc, list: yaml.NodeId, depth: u64) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    if depth > 16 || doc.kind(list) != .Seq { return false }
+    for i in 0..doc.child_count(list) {
+        let .Some(id) = doc.at(list, i) else { return false }
+        if doc.get(id, "actions") is .Some(group) {
+            if !actions(mut s, doc, group, depth + 1) { return false }
+        } else if doc.get(id, "recipe") is .Some(_) {
+            if !recipe(mut s, field(doc, id, "recipe"), depth + 1) { return false }
+        } else if doc.get(id, "prompt") is .Some(_) {
+            if !choose(mut s, doc, id, depth + 1) { return false }
+        } else if doc.get(id, "input") is .Some(_) {
+            let key = field(doc, id, "ref")
+            let value = field(doc, id, "default")
+            if !s.answers.contains(key) {
+                if s.interactive { value = answer(field(doc, id, "input"), value) }
+                else if !s.defaults { return false }
+                s.answers.insert(key, value)
+            }
+        } else if doc.get(id, "api") is .Some(_) {
+            if field(doc, id, "api") != "https://start.spring.io/metadata/client" { return false }
+            let .Some(raw) = capture(["curl", "-q", "-fsS", "--max-time", "30", "https://start.spring.io/metadata/client"]) else { return false }
+            let metadata = std.json.decode<std.json.Value>(raw) ?? .Null
+            let .Some(prompts) = doc.get(id, "prompts") else { return false }
+            for j in 0..doc.child_count(prompts) {
+                let .Some(item) = doc.at(prompts, j) else { return false }
+                let key = field(doc, item, "ref")
+                if s.answers.contains(key) { continue }
+                let node = metadata.get(field(doc, item, "path")) ?? .Null
+                let value = string_field(node, "default")
+                if s.interactive { value = answer(field(doc, item, "prompt"), value) }
+                else if !s.defaults { return false }
+                s.answers.insert(key, value)
+            }
+        } else if field(doc, id, "replace") == "JAVA_VERSION $$JAVA_VERSION" {
+            let .Some(java) = s.answers.get_view("JAVA_VERSION") else { return false }
+            if (std.num.parse_u64(java) ?? 0) == 0 { return false }
+            s.steps.push(["sed", "-i", "s/JAVA_VERSION/$java/g", "${s.folder}/docker-compose.yml", "${s.folder}/kool.yml"])
+        } else if doc.get(id, "copy") is .Some(_) || doc.get(id, "merge") is .Some(_) {
+            let merge = doc.get(id, "merge") is .Some(_)
+            if !assets(mut s, doc, id, merge) { return false }
+        } else if doc.get(id, "scripts") is .Some(scripts) {
+            let .Some(lines) = script_lines(doc, scripts) else { return false }
+            for line in lines {
+                let expanded = line.replace("$$CREATE_DIRECTORY", s.folder)
+                if s.answers.get_view("JAVA_VERSION") is .Some(java) { expanded = expanded.replace("$$JAVA_VERSION", java) }
+                if expanded.contains("$$KOOL_ASUSER") {
+                    let .Some(uid) = std.os.current_euid() else { return false }
+                    expanded = expanded.replace("$$KOOL_ASUSER", "$uid")
+                }
+                let .Some(cmd) = words(expanded) else { return false }
+                if cmd[0] == "echo" && cmd.len() == 4 && cmd[2] == ">" && cmd[3] == "${s.folder}/public/index.php" {
+                    s.steps.push(["/bin/sh", "-ec", "set -C; printf '%s\\n' \"$$1\" > \"$$2\"", "kool", cmd[1].clone(), cmd[3].clone()])
+                    continue
+                }
+                if cmd[0] == "kool" {
+                    let _ = cmd.replace(0, s.exe.clone()) ?? ""
+                    if cmd.contains("CREATE_DIRECTORY") {
+                        let prefix: Vec<str> = ["env", "CREATE_DIRECTORY=${s.folder}"]
+                        for key in ["JAVA_VERSION", "SPRING_LANGUAGE", "SPRING_GROUP", "SPRING_ARTIFACT", "SPRING_NAME", "SPRING_DEPENDENCIES"] {
+                            if s.answers.get_view(key) is .Some(value) { prefix.push("$key=$value") }
+                        }
+                        append(mut prefix, cmd, 0)
+                        cmd = prefix
+                    }
+                }
+                else if cmd[0] != "docker" && cmd[0] != "mkdir" { return false }
+                s.steps.push(move cmd)
+            }
+        } else { return false }
+    }
+    true
+}
+
+priv fn scaffold(args: Vec<str>, exe: str) -> Plan needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let dir = std.path.parent(exe) ?? ""
+    if dir.is_empty() { return .Invalid }
+    let root = "$dir/.assets"
+    let create = args[0] == "create"
+    let add = args[0] == "recipe"
+    let names: Vec<str> = []
+    let defaults = false
+    let strict = false
+    let rules = true
+    let answers: Map<str, str> = Map.new()
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if !add && (arg == "--yes" || arg == "-y") { defaults = true }
+        else if arg == "-n" || arg == "--no-interaction" { strict = true }
+        else if create && arg == "--no-agents-md" { rules = false }
+        else if !add && (arg == "-a" || arg == "--answer") && i < args.len() {
+            let pair = std.text.split_once(args[i], "=") catch { NotFound { .. } => { return .Invalid } }
+            answers.insert(pair.before, pair.after)
+            i += 1
+        } else if slug(arg) { names.push(arg) }
+        else { return .Invalid }
+    }
+    let interactive = !strict && !defaults && std.sys.Stdio.is_tty(0)
+    if !interactive && !strict { defaults = true }
+    if names.is_empty() && interactive {
+        let group = if add { "recipes" } else { "presets" }
+        let entries = std.sys.Fs.list("$root/$group") catch { std.sys.IoError { .. } => { return .Invalid } }
+        let choices: Vec<str> = []
+        for entry in entries { if slug(entry.name) { choices.push(entry.name.replace(".yml", "")) } }
+        choices.sort()
+        let choice = answer("Select from ${std.text.join(choices, ", ")}", "")
+        if !choices.contains(choice) { return .Invalid }
+        names.push(choice)
+    }
+    if create && names.len() == 1 && interactive {
+        let folder = answer("Project directory", "")
+        if !slug(folder) { return .Invalid }
+        names.push(folder)
+    }
+    if names.len() != (if create { 2 } else { 1 }) { return .Invalid }
+    let folder = if create { names[1].clone() } else { "." }
+    if create && (std.sys.Fs.exists(folder) ?? true) { return .Invalid }
+    let s = Scaffold { root, exe: exe.clone(), preset: if add { "" } else { names[0].clone() },
+        folder, defaults, interactive, answers: move answers, steps: [], merge: false }
+    if add {
+        if !recipe(mut s, names[0], 0) { return .Invalid }
+    } else {
+        let .Some(doc) = read_doc("${s.root}/presets/${s.preset}/config.yml") else { return .Invalid }
+        let .Some(id) = doc.root_id() else { return .Invalid }
+        if create {
+            let .Some(list) = doc.get(id, "create") else { return .Invalid }
+            if !actions(mut s, doc, list, 0) { return .Invalid }
+        }
+        let .Some(list) = doc.get(id, "preset") else { return .Invalid }
+        let before = s.steps.len()
+        if !actions(mut s, doc, list, 0) { return .Invalid }
+        if create {
+            // Scripts in the install phase must run inside the new project.
+            for j in before..s.steps.len() {
+                if s.steps[j][0] == exe || s.steps[j][0] == "docker" {
+                    let cmd: Vec<str> = ["/bin/sh", "-ec", "cd \"$$1\"; shift; exec \"$$@\"", "kool", s.folder.clone()]
+                    append(mut cmd, s.steps[j], 0)
+                    let _ = s.steps.replace(j, move cmd) ?? []
+                }
+            }
+            if rules { s.steps.push(["cp", "-n", "${s.root}/templates/agents/AGENTS.kool.md", "${s.folder}/AGENTS.md"]) }
+        }
+    }
+    if s.merge {
+        let .Some(version) = capture(["yq", "--version"]) else { return .Invalid }
+        if !version.contains("mikefarah/yq") || !version.contains("version v4.") { return .Invalid }
+    }
+    if s.steps.is_empty() { return .Invalid }
+    .Commands(s.steps)
+}

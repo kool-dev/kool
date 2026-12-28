@@ -1,0 +1,93 @@
+namespace kool
+
+priv fn watch(parts: Vec<str>, domain: str, env: std.sys.EnvMap) -> Plan needs { std.sys.Process } {
+    let action = parts[1]
+    let selector = ""
+    let name = ""
+    let all = false
+    let state = "all"
+    let limit: u64 = 20
+    let settings: Map<str, std.json.Value> = Map.new()
+    let i: u64 = 2
+    while i < parts.len() {
+        let arg = parts[i].clone()
+        i += 1
+        if !arg.starts_with("-") && selector.is_empty() && action != "incidents" { selector = arg; continue }
+        if action == "incidents" && arg == "--all" { all = true; continue }
+        if action == "incidents" && arg == "--open" { state = "open"; continue }
+        if i == parts.len() || action == "disable" { return .Invalid }
+        let value = parts[i].clone()
+        i += 1
+        if action == "incidents" {
+            if arg == "--limit" { limit = std.num.parse_u64(value) ?? 0 }
+            else if arg == "--site" && !value.is_empty() { selector = value }
+            else { return .Invalid }
+            continue
+        }
+        if arg == "--name" && action == "config" { name = value; continue }
+        let key = match arg {
+            "--path" => "path", "--expect" => "expected_codes", "--dns" => "dns_record_types",
+            "--alert-delay" => "alert_delay_minutes", "--slow-ms" => "slow_ms",
+            "--contains" => "contains", "--not-contains" => "not_contains",
+            _ => { return .Invalid },
+        }
+        let encoded = std.json.encode(value)
+        if arg == "--path" && (!value.starts_with("/") || value.contains(" ") || value.contains("#")) { return .Invalid }
+        if arg == "--expect" {
+            let codes: Vec<u64> = []
+            for text in value.split(",") {
+                let code = std.num.parse_u64(text) ?? 0
+                if code < 100 || code > 599 { return .Invalid }
+                codes.push(code)
+            }
+            encoded = std.json.encode(codes)
+        } else if arg == "--dns" { encoded = std.json.encode(value.split(",")) }
+        else if arg == "--alert-delay" || arg == "--slow-ms" {
+            let n = std.num.parse_u64(value) ?? 99999
+            if (arg == "--alert-delay" && n > 60) || n > 30000 || (arg == "--slow-ms" && n < 100) { return .Invalid }
+            encoded = "$n"
+        } else if value.is_empty() { encoded = "null" }
+        settings.insert(key, std.json.decode<std.json.Value>(encoded) ?? .Null)
+    }
+    let id: u64 = 0
+    let paused = false
+    if action == "incidents" && (limit == 0 || limit > 100) { return .Invalid }
+    if (action != "enable" || (selector.is_empty() && !settings.contains("path"))) &&
+        !(action == "incidents" && selector.is_empty() && (all || domain.is_empty())) {
+        if selector.is_empty() && domain.is_empty() { return .Error("Specify a site or --domain") }
+        let path = if selector.is_empty() { "watch/sites?environment=$domain" } else { "watch/sites" }
+        let result = request(env, "GET", path, "")
+        let .Print(raw) = result else { return result }
+        let body = std.json.decode<std.json.Value>(raw) ?? .Null
+        let .List { items } = body.get("sites") ?? .Null else { return .Error("Invalid Watch response") }
+        for j in 0..items.len() {
+            let site = items[j]
+            let number = number_field(site, "id")
+            if !selector.is_empty() && selector != "$number" && selector != string_field(site, "name") && selector != string_field(site, "url") { continue }
+            if id != 0 { return .Error("Multiple matching sites. Specify a site ID.") }
+            id = number
+            paused = string_field(site, "status") == "paused"
+        }
+        if id == 0 && action != "enable" { return .Error("No matching Watch site") }
+    }
+    if action == "incidents" {
+        let site = if id > 0 { "&site=$id" } else { "" }
+        return request(env, "GET", "watch/incidents?limit=$limit$site&state=$state", "")
+    }
+    if action == "disable" { return request(env, "POST", "watch/sites/$id/pause", "") }
+    let fields: Vec<str> = []
+    if !name.is_empty() { fields.push("\"name\":${std.json.encode(name)}") }
+    if !settings.is_empty() { fields.push("\"settings\":${std.json.encode(settings)}") }
+    if action == "enable" && id == 0 {
+        if !selector.is_empty() { fields.push("\"url\":${std.json.encode(selector)}") }
+        else if !domain.is_empty() { fields.push("\"environment\":\"$domain\"") }
+        else { return .Invalid }
+        return request(env, "POST", "watch/sites", "{${std.text.join(fields, ",")}}")
+    }
+    if !fields.is_empty() {
+        let result = request(env, "PATCH", "watch/sites/$id", "{${std.text.join(fields, ",")}}")
+        if !paused || action != "enable" || !(result is .Print(_)) { return result }
+    }
+    if action == "enable" && paused { return request(env, "POST", "watch/sites/$id/resume", "") }
+    request(env, "GET", "watch/sites", "")
+}

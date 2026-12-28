@@ -1,0 +1,104 @@
+namespace kool
+
+priv fn string_field(body: std.json.Value, key: str) -> str {
+    if (body.get(key) ?? .Null) is .Str { value } { return value }
+    ""
+}
+
+// Generate only the fields we trust. In particular, the API cannot supply
+// a kubeconfig exec plugin, local file reference or insecure TLS option.
+priv fn kubeconfig(body: std.json.Value) -> Option<str> {
+    let server = string_field(body, "server")
+    let token = string_field(body, "token")
+    let ns = string_field(body, "namespace")
+    let ca = string_field(body, "ca.crt")
+    if ca.is_empty() { ca = string_field(body, "ca") }
+    if !server.starts_with("https://") || server.len() <= 8 || server.contains("@") ||
+        token.is_empty() || !slug(ns) || !ca.contains("-----BEGIN CERTIFICATE-----") { return .None }
+    let encoded = std.enc.base64_str(ca, .Standard)
+    let config = "{\"apiVersion\":\"v1\",\"kind\":\"Config\",\"current-context\":\"kool\","
+    config.push("\"clusters\":[{\"name\":\"kool\",\"cluster\":{\"server\":${std.json.encode(server)},\"certificate-authority-data\":\"$encoded\"}}],")
+    config.push("\"users\":[{\"name\":\"kool\",\"user\":{\"token\":${std.json.encode(token)}}}],")
+    config.push("\"contexts\":[{\"name\":\"kool\",\"context\":{\"cluster\":\"kool\",\"user\":\"kool\",\"namespace\":\"$ns\"}}]}")
+    .Some(config)
+}
+
+priv fn remote(args: Vec<str>, env: std.sys.EnvMap) -> Plan
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let logs = args[1] == "logs"
+    if !std.os.linux() { return .Invalid }
+    let .Some(tool) = std.sys.which("kubectl", .BinaryOnly) else { return .Invalid }
+    let domain = get(env, "KOOL_DEPLOY_DOMAIN")
+    let cluster = get(env, "KOOL_CLOUD_CLUSTER")
+    let container = "default"
+    let tail: u64 = 25
+    let follow = false
+    let service = ""
+    let i: u64 = 2
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if !arg.starts_with("-") {
+            if !service.is_empty() { return .Invalid }
+            service = arg
+            if !logs { break }
+        } else if logs && (arg == "--follow" || arg == "-f") { follow = true }
+        else if i == args.len() { return .Invalid }
+        else {
+            if arg == "--domain" { domain = args[i].clone() }
+            else if arg == "--container" || arg == "-c" { container = args[i].clone() }
+            else if logs && (arg == "--tail" || arg == "-t") {
+                tail = std.num.parse_u64(args[i]) catch { std.Malformed { .. } | std.Overflow { .. } => { return .Invalid } }
+            } else { return .Invalid }
+            i += 1
+        }
+    }
+    if !slug(domain) || !slug(service) || !slug(container) || (!cluster.is_empty() && !slug(cluster)) { return .Invalid }
+    let response = request(env, "POST", "deploy/exec", "domain=$domain&service=$service&cluster=$cluster")
+    let .Print(raw) = response else { return .Error("Failed to obtain cluster access from Kool Cloud") }
+    let body = std.json.decode<std.json.Value>(raw) ?? .Null
+    let .Some(config) = kubeconfig(body) else { return .Error("Invalid cluster credentials from Kool Cloud") }
+    let target = string_field(body, "path")
+    if target.is_empty() || target.starts_with("-") { return .Error("Invalid cluster resource") }
+    let cmd: Vec<str> = []
+    if logs {
+        cmd = [tool, "--kubeconfig", "/dev/stdin", "logs"]
+        if follow { cmd.push("-f") }
+        if tail > 0 { cmd.push("--tail"); cmd.push("$tail") }
+    } else if !std.sys.Stdio.is_tty(0) {
+        // A private temporary kubeconfig in tmpfs leaves binary stdin untouched.
+        cmd = [tool, "--kubeconfig", "", "exec", "-i"]
+    } else {
+        // Keep the pipe on descriptor 3 and restore the terminal for kubectl.
+        cmd = ["/bin/sh", "-c", "exec 3<&0; exec </dev/tty; exec \"$$@\"", "kool",
+            tool, "--kubeconfig", "/dev/fd/3", "exec", "-i", "-t"]
+    }
+    cmd.push(target)
+    cmd.push("-c")
+    cmd.push(container)
+    if !logs {
+        cmd.push("--")
+        if i < args.len() && args[i] == "--" { i += 1 }
+        if i == args.len() { cmd.push("bash") } else { append(mut cmd, args, i) }
+    }
+    .Kubernetes(cmd, config)
+}
+
+priv fn kubectl(argv: Vec<str>, config: str, move env: std.sys.EnvMap) -> u8
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    env = std.sys.EnvMap.unset(move env, "KOOL_API_TOKEN")
+    env = std.sys.EnvMap.unset(move env, "KUBECONFIG")
+    if argv.len() >= 3 && argv[2].is_empty() {
+        let .Some(path) = capture(["mktemp", "/dev/shm/kool-config.XXXXXXXX"]) else { return 1 }
+        defer cleanup(path)
+        if !save_text(path, config) { return 1 }
+        let cmd = argv.clone()
+        let _ = cmd.replace(2, path.clone()) ?? ""
+        return child(cmd, env)
+    }
+    let opts = inherited()
+    opts.stdin = .Pipe
+    let pipe = std.sys.spawn_stdin_raw(raw_command(argv, env), opts)?
+    pipe.write_all(config) catch { err => { pipe.abort(); fail err } }
+    exit_code(pipe.close_exit()?)
+}

@@ -1,0 +1,22 @@
+Live share your local environment on the Internet using an HTTP tunnel.
+
+USAGE
+  kool share [flags]
+
+FLAGS
+      --port uint          The port from the target service that should
+                           be shared. If not provided, it will default to
+                           port 80.
+      --service string     The name of the local service container you
+                           want to share. (default "app")
+      --subdomain string   The subdomain used to generate your public
+                           https://subdomain.kool.live URL.
+
+INHERITED FLAGS
+      --output string        Output format: json (machine-readable). For
+                             'kool run', place before the script name.
+      --verbose              Increases output verbosity
+  -w, --working_dir string   Changes the working directory for the command
+
+LEARN MORE
+  Docs: https://kool.dev/docs/commands-reference/kool-share

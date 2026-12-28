@@ -1,0 +1,127 @@
+namespace kool
+
+priv fn cleanup(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    if !path.is_empty() { std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Could not remove temporary file") } } }
+}
+
+priv fn basename(path: str) -> str {
+    let pair = std.text.rsplit_once(path, "/") catch { NotFound { .. } => { return path.clone() } }
+    pair.after
+}
+
+priv fn compose_files(env: std.sys.EnvMap, separator: str) -> Vec<str> needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    let configured = get(env, "COMPOSE_FILE")
+    if !configured.is_empty() {
+        for file in configured.split(separator) { files.push(std.sys.Fs.resolve(file) ?? file.clone()) }
+        return files
+    }
+    for file in ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"] {
+        if std.sys.Fs.exists(file) ?? false { files.push(std.sys.Fs.resolve(file) ?? file.clone()); break }
+    }
+    for file in ["compose.override.yml", "compose.override.yaml", "docker-compose.override.yml", "docker-compose.override.yaml"] {
+        if std.sys.Fs.exists(file) ?? false { files.push(std.sys.Fs.resolve(file) ?? file.clone()); break }
+    }
+    files
+}
+
+priv fn workspace(mut env: std.sys.EnvMap, doc: yaml.Doc, list: yaml.NodeId, mut temporary: str) -> bool
+    needs { std.sys.Fs, std.sys.Process } {
+    let selected: Vec<str> = []
+    for i in 0..doc.child_count(list) {
+        let .Some(id) = doc.at(list, i) else { return false }
+        let .Some(name) = doc.as_str(id) else { return false }
+        if !slug(name) { return false }
+        if !selected.contains(name) { selected.push(name) }
+    }
+    if selected.is_empty() { return true }
+    selected.sort()
+    if !put(mut env, "KOOL_WORKSPACES_ENABLED", "true") { return false }
+    if !get(env, "KOOL_WORKSPACE_PROVIDER").is_empty() { return true }
+    let cwd = get(env, "PWD")
+    let root = cwd.clone()
+    let source = cwd.clone()
+    let provider = ""
+    let duplicate = false
+    while root != "/" {
+        if std.sys.Fs.exists("$root/.rift") ?? false {
+            let .Some(chain) = capture(["rift", "ancestors", cwd.clone()]) else { return false }
+            source = root.clone()
+            for path in chain.lines() { if !path.is_empty() { source = path.clone() } }
+            provider = "rift"
+            break
+        }
+        root = std.path.parent(root) ?? "/"
+    }
+    if provider.is_empty() {
+        if capture(["git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"]) is .Some(result) {
+            let paths = result.lines()
+            if paths.len() != 3 { return false }
+            if paths[1] != paths[2] {
+                root = paths[0].clone()
+                provider = "worktree"
+                let .Some(output) = capture(["git", "worktree", "list", "--porcelain", "-z"]) else { return false }
+                source = ""
+                for record in output.split("\x00") {
+                    if !record.starts_with("worktree ") { continue }
+                    let path = record[9..record.len()].clone()
+                    if source.is_empty() { source = path.clone() }
+                    if path != root && basename(path) == basename(root) { duplicate = true }
+                }
+                if source.is_empty() { return false }
+            }
+        }
+    }
+    let separator = get(env, "COMPOSE_PATH_SEPARATOR")
+    if separator.is_empty() { separator = ":" }
+    let files = compose_files(env, separator)
+    let project = get(env, "COMPOSE_PROJECT_NAME")
+    if project.is_empty() {
+        project = normalize_project(basename(source))
+        for file in files {
+            let .Some(compose) = read_doc(file) else { return false }
+            let .Some(id) = compose.root_id() else { continue }
+            let name = field(compose, id, "name")
+            if !name.is_empty() {
+                let .Some(value) = expand(name, env) else { return false }
+                project = normalize_project(value)
+            }
+        }
+    }
+    if !put(mut env, "KOOL_WORKSPACE_SOURCE_PROJECT", project) { return false }
+    if provider.is_empty() { return true }
+    if !put(mut env, "KOOL_WORKSPACE_PROVIDER", provider) || !put(mut env, "KOOL_WORKSPACE_SOURCE", source) { return false }
+    if get(env, "KOOL_NAME").is_empty() && !put(mut env, "KOOL_NAME", basename(source)) { return false }
+    if source == root { return true }
+    let hash = std.crypto.sha256(root)
+    let name = basename(root)
+    let short = ""
+    let host = ""
+    for c in std.text.ascii_lower_str(name).chars() {
+        if short.len() < 54 { std.text.push_char(mut short, c) }
+        if host.len() >= 63 { continue }
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { std.text.push_char(mut host, c) }
+        else if !host.is_empty() && !host.ends_with("-") { host.push("-") }
+    }
+    while host.ends_with("-") { host = host[0..host.len()-1].clone() }
+    if host.is_empty() { host = "workspace" }
+    let suffix = std.enc.hex_str(hash[0..4])
+    let current = "$project-workspace-${normalize_project("$short-$suffix")}"
+    if duplicate { host = "$host-$suffix" }
+    if !put(mut env, "KOOL_WORKSPACE", "true") || !put(mut env, "KOOL_WORKSPACE_NAME", host) ||
+        !put(mut env, "KOOL_WORKSPACE_PATH", root) || !put(mut env, "KOOL_WORKSPACE_PROJECT", current) ||
+        !put(mut env, "COMPOSE_PROJECT_NAME", current) { return false }
+    if files.is_empty() { return true }
+    let content = "services:\n"
+    for service in selected {
+        content.push("  ${std.json.encode(service)}:\n    ports: !reset []\n    container_name: !reset null\n    labels:\n      \"dev.kool.workspace.source\": ${std.json.encode(project)}\n")
+    }
+    let .Some(path) = capture(["mktemp", "--suffix=.yml", "-t", "kool-workspace-XXXXXXXX"]) else { return false }
+    temporary = path.clone()
+    let data = std.bytes.Bytes.new()
+    data.push_str(content)
+    std.sys.Fs.write(path, data.into_vec()) catch { std.sys.IoError { .. } => { return false } }
+    files.push(path)
+    put(mut env, "COMPOSE_FILE", std.text.join(files, separator)) &&
+        put(mut env, "KOOL_WORKSPACE_SERVICES", std.text.join(selected, ","))
+}

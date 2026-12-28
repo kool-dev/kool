@@ -1,0 +1,157 @@
+namespace kool
+
+priv fn save_text(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(text)
+    std.sys.Fs.write(path, bytes.into_vec()) catch { std.sys.IoError { .. } => { return false } }
+    true
+}
+
+priv fn trust_proxy(env: std.sys.EnvMap) -> Plan needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let .Some(cert) = capture(["mktemp", "--suffix=.crt"]) else { return .Error("Cannot create temporary certificate") }
+    defer cleanup(cert)
+    let path = "/var/lib/caddy/data/caddy/pki/authorities/local/root.crt"
+    let .Some(names) = captured(["docker", "ps", "--format", "{{.Names}}"], env) else { return .Error("Cannot list containers") }
+    for name in names.lines() {
+        if name != "kool-proxy" && !name.starts_with("kool-proxy-blood-") { continue }
+        if captured(["docker", "cp", "$name:$path", cert.clone()], env) is .None { continue }
+        if child(["sudo", "cp", cert.clone(), "/usr/local/share/ca-certificates/kool-proxy.crt"], env) != 0 ||
+            child(["sudo", "update-ca-certificates"], env) != 0 { return .Error("Could not install root certificate") }
+        return .Print("Installed the Kool proxy certificate.")
+    }
+    .Error("Start an HTTPS proxy route first.")
+}
+
+priv struct Route {
+    service: str,
+    port: u64,
+    body: str,
+}
+
+priv fn parse_routes(env: std.sys.EnvMap, project: str, mut network: str) -> Option<Vec<Route>> needs { std.sys.Fs } {
+    let .Some(path) = config_file(".") else { return .None }
+    let .Some(doc) = read_doc(path) else { return .None }
+    let .Some(root) = doc.root_id() else { return .None }
+    let .Some(proxy) = doc.get(root, "proxy") else { return .None }
+    let .Some(routes) = doc.get(proxy, "routes") else { return .None }
+    network = expand(field(doc, proxy, "network"), env) ?? ""
+    if network.is_empty() { network = get(env, "KOOL_GLOBAL_NETWORK") }
+    if !slug(network) || network == "kool_proxy_admin" { return .None }
+    let base = get(env, "KOOL_PROXY_HOST")
+    if !slug(base) { return .None }
+    let tls = field(doc, proxy, "https") == "true"
+    let scheme = if tls { "https" } else { "http" }
+    let result: Vec<Route> = []
+    let cursor = doc.first_child(routes)
+    while cursor is .Some(key) {
+        let .Some(service) = doc.as_str(key) else { return .None }
+        let .Some(route) = doc.next_child(routes, key) else { return .None }
+        cursor = doc.next_child(routes, route)
+        if !slug(service) { return .None }
+        let .Some(ports) = doc.get(route, "ports") else { return .None }
+        let hosts: Vec<str> = []
+        if doc.get(route, "hosts") is .Some(list) {
+            for i in 0..doc.child_count(list) {
+                let .Some(id) = doc.at(list, i) else { return .None }
+                let .Some(value) = doc.as_str(id) else { return .None }
+                let .Some(host) = expand(value, env) else { return .None }
+                hosts.push(host)
+            }
+        }
+        if hosts.is_empty() { hosts = ["@", "*"] }
+        for i in 0..doc.child_count(ports) {
+            let .Some(id) = doc.at(ports, i) else { return .None }
+            let .Some(value) = doc.as_str(id) else { return .None }
+            let .Some(mapping) = expand(value, env) else { return .None }
+            let pair = std.text.split_once(mapping, ":") catch { NotFound { .. } => { return .None } }
+            let port = port_number(pair.before)
+            let target = port_number(pair.after)
+            if port == 0 || port == 2019 || target == 0 { return .None }
+            let urls: Vec<str> = []
+            for host in hosts {
+                if host != "@" && host != "*" && !slug(host) { return .None }
+                if host == "@" { urls.push("$scheme://$base:$port") }
+                else if host.contains(".") { urls.push("$scheme://$host:$port") }
+                else { urls.push("$scheme://$host.$base:$port") }
+            }
+            let body = "${std.text.join(urls, ", ")} {\n"
+            if tls { body.push("  tls internal\n") }
+            body.push("  reverse_proxy ${alias_name(project, service)}:$target\n}\n")
+            result.push(Route { service: "$service", port, body })
+        }
+    }
+    .Some(result)
+}
+
+// One listener per port lets unrelated projects share a port without
+// recreating a running container when another listener is added.
+priv fn apply_route(route: Route, network: str, project: str, start: bool, env: std.sys.EnvMap) -> bool
+    needs { std.sys.Process, std.sys.Fs } {
+    let port = route.port
+    let name = "kool-proxy-blood-$port"
+    let dir = "${get(env, "HOME")}/.kool/proxy-blood/$port"
+    let file = "$dir/${alias_name(project, route.service)}.caddy"
+    if capture(["mkdir", "-p", "--", dir.clone()]) is .None { return false }
+    let previous = std.sys.Fs.read_text(file) ?? ""
+    if start {
+        if !save_text("$dir/Caddyfile", "{\n  auto_https disable_redirects\n}\nimport *.caddy\n") ||
+            !save_text(file, route.body) { return false }
+    } else if !previous.is_empty() {
+        std.sys.Fs.remove(file) catch { std.sys.IoError { .. } => { return false } }
+    }
+    let running = captured(["docker", "inspect", "--format", "{{.State.Running}}", name.clone()], env) == .Some("true")
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => { return false } }
+    let remaining = false
+    for entry in entries { if entry.name.ends_with(".caddy") { remaining = true } }
+    if !remaining { return !running || captured(["docker", "rm", "-f", name.clone()], env) is .Some(_) }
+    let ok = false
+    if running {
+        let _ = captured(["docker", "network", "connect", network.clone(), name.clone()], env)
+        ok = captured(["docker", "exec", name.clone(), "caddy", "reload", "--config", "/etc/caddy/Caddyfile"], env) is .Some(_)
+    } else if start {
+        ok = captured(["docker", "run", "-d", "--name", name, "--restart", "unless-stopped", "--network", network.clone(),
+            "-p", "127.0.0.1:$port:$port", "-v", "$dir:/etc/caddy:ro", "-v", "kool_proxy:/var/lib/caddy",
+            "-e", "XDG_DATA_HOME=/var/lib/caddy/data", "-e", "XDG_CONFIG_HOME=/var/lib/caddy/config",
+            "caddy:2.10-alpine"], env) is .Some(_)
+    }
+    if !ok { let _ = save_text(file, previous) }
+    ok
+}
+
+priv fn proxy_lifecycle(steps: Vec<Vec<str>>, services: Vec<str>, move env: std.sys.EnvMap) -> u8
+    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let .Some(project) = project_name(env) else { return 1 }
+    let network = ""
+    let .Some(routes) = parse_routes(env, project, mut network) else { std.sys.Stdio.eprintln("Invalid proxy routes"); return 1 }
+    let .Some(path) = capture(["mktemp", "--suffix=.yml"]) else { return 1 }
+    defer cleanup(path)
+    let content = "services:\n"
+    let included: Vec<str> = []
+    for route in routes {
+        if included.contains(route.service) { continue }
+        included.push(route.service.clone())
+        content.push("  ${std.json.encode(route.service)}:\n    ports: !reset []\n    networks:\n      kool_global:\n        aliases: [${alias_name(project, route.service)}]\n")
+    }
+    content.push("networks:\n  kool_global:\n    name: ${std.json.encode(network)}\n    external: true\n")
+    let separator = get(env, "COMPOSE_PATH_SEPARATOR")
+    if separator.is_empty() { separator = ":" }
+    let files = compose_files(env, separator)
+    if files.is_empty() || !save_text(path, content) { return 1 }
+    files.push(path.clone())
+    if !put(mut env, "COMPOSE_FILE", std.text.join(files, separator)) { return 1 }
+    for cmd in steps {
+        let up = cmd.len() > 2 && cmd[1] == "compose" && cmd[2] == "up"
+        let down = cmd.len() > 2 && cmd[1] == "compose" && (cmd[2] == "down" || cmd[2] == "rm")
+        if !up {
+            let code = child(cmd, env)
+            if code != 0 { return code }
+        }
+        if !up && !down { continue }
+        for route in routes {
+            if !services.is_empty() && !services.contains(route.service) { continue }
+            if !apply_route(route, network, project, up, env) { std.sys.Stdio.eprintln("Cannot configure Caddy on port ${route.port}"); return 1 }
+        }
+        if up { return child(cmd, env) }
+    }
+    0
+}

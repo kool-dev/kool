@@ -1,0 +1,271 @@
+namespace kool
+
+priv const API: str = "https://kool.dev/api"
+
+priv fn cloud_command(args: Vec<str>, env: std.sys.EnvMap) -> Plan needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if args.len() > 1 && args[1] == "tunnel" { return .Tunnel(args.clone(), env.clone()) }
+    if args.len() > 1 && (args[1] == "deploy" || args[1] == "build") { return release(args, env) }
+    if args.len() > 1 && (args[1] == "logs" || args[1] == "exec") { return remote(args, env) }
+    let json = get(env, "KOOL_OUTPUT") == "json"
+    let domain = get(env, "KOOL_DEPLOY_DOMAIN")
+    let parts: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "--json" { json = true }
+        else if arg == "--domain" && i < args.len() { domain = args[i].clone(); i += 1 }
+        else { parts.push(arg) }
+    }
+    if !domain.is_empty() && !slug(domain) { return .Error("Invalid domain") }
+    if parts.len() == 5 && parts[0] == "db" && parts[1] == "secret" && slug(parts[2]) && parts[3] == "--field" {
+        let key = parts[4]
+        let allowed: Vec<str> = ["host", "port", "database", "username", "password", "url"]
+        if !allowed.contains(key) { return .Error("Invalid database field") }
+        let response = request(env, "GET", "db/${parts[2]}/secret", "")
+        let .Print(raw) = response else { return response }
+        let data = std.json.decode<std.json.Value>(raw) ?? .Null
+        let value = data.get(key) catch { NotFound { .. } => { return .Error("Missing database field $key") } }
+        if json { return .Print("{\"$key\":${std.json.encode(value)}}") }
+        if key == "port" { return .Print(std.json.encode(value)) }
+        return .Print(string_field(data, key))
+    }
+    if parts.len() > 1 && parts[0] == "watch" && (parts[1] == "enable" || parts[1] == "disable" || parts[1] == "config" || parts[1] == "incidents") {
+        return watch(parts, domain, env)
+    }
+    if !parts.is_empty() && parts[0] == "destroy" {
+        if domain.is_empty() { return .Error("Missing deploy domain") }
+        if parts == ["destroy"] {
+            if json || !std.sys.Stdio.is_tty(0) {
+                return .Error("{\"code\":\"confirmation_required\",\"error\":\"Deletion requires --yes\"}")
+            }
+            std.sys.Stdio.eprintln("This permanently deletes $domain. Type the domain to confirm:")
+            let answer = std.bytes.Bytes.new()
+            let _ = std.sys.Stdio.read_in(mut answer) ?? 0
+            if (answer.to_str() ?? "").trim() != domain { return .Error("Cancelled, nothing was deleted.") }
+        } else if parts != ["destroy", "-y"] && parts != ["destroy", "--yes"] { return .Invalid }
+        let result = request(env, "DELETE", "deploy?domain=$domain", "")
+        let .Print(raw) = result else { return result }
+        let body = std.json.decode<std.json.Value>(raw) ?? .Null
+        let id = number_field(body.get("environment") ?? .Null, "id")
+        if json { return .Print("{\"status\":\"scheduled\",\"domain\":\"$domain\",\"environment_id\":$id}") }
+        return .Print("Environment $domain (ID: $id) scheduled for deletion.")
+    }
+    if parts.len() >= 3 && parts[0] == "secret" && secret_name(parts[2]) && !domain.is_empty() {
+        let path = "environments/$domain/secrets/${parts[2]}"
+        if parts[1] == "set" && parts.len() == 3 {
+            let .Some(value) = read_secret() else {
+                return api_error("Expected a nonempty UTF-8 secret of at most 16 KiB on stdin")
+            }
+            let response = request(env, "PUT", path, "{\"value\":${std.json.encode(value)}}")
+            if json || !(response is .Print(_)) { return response }
+            return .Print("Secret ${parts[2]} set in $domain.")
+        }
+        if parts[1] == "rm" {
+            if parts.len() == 3 {
+                if json || !std.sys.Stdio.is_tty(0) { return api_error("Secret removal requires --yes") }
+                if answer("Remove ${parts[2]} from $domain? (y/n)", "n") != "y" { return .Error("Cancelled") }
+            } else if parts.len() != 4 || (parts[3] != "-y" && parts[3] != "--yes") { return .Invalid }
+            let response = request(env, "DELETE", path, "")
+            if json || !(response is .Print(_)) { return response }
+            return .Print("Secret ${parts[2]} removed from $domain.")
+        }
+    }
+    if parts.len() == 3 && parts[0] == "watch" && parts[1] == "ack" {
+        let id = std.num.parse_u64(parts[2]) ?? 0
+        if id > 0 { return request(env, "POST", "watch/incidents/$id/ack", "{}") }
+    }
+    let .Some(endpoint) = read_endpoint(parts, domain) else { return .Invalid }
+    let response = request(env, "GET", endpoint, "")
+    if json { return response }
+    let .Print(raw) = response else { return response }
+    let data = std.json.decode<std.json.Value>(raw) ?? .Null
+    if endpoint == "auth/whoami" {
+        let user = data.get("user") ?? .Null
+        let token = data.get("token") ?? .Null
+        return .Print("User: ${string_field(user, "name")} <${string_field(user, "email")}>\nKind: ${string_field(token, "kind")}\nSource: ${string_field(data, "source")}\nAPI: ${string_field(data, "api_url")}")
+    }
+    if endpoint == "db/list" {
+        let .List { items } = data else { return .Invalid }
+        if items.len() == 0 { return .Print("No databases this API token can reach.") }
+        let lines: Vec<str> = []
+        for j in 0..items.len() {
+            let row = items[j]
+            let location = string_field(row, "cluster")
+            if location.is_empty() { location = "${string_field(row, "environment")}/${string_field(row, "service")}" }
+            lines.push("${string_field(row, "name")}\t${string_field(row, "kind")}\t${string_field(row, "engine")}\t${string_field(row, "version")}\t${string_field(row, "status")}\t$location\t${number_field(row, "id")}")
+        }
+        lines.sort()
+        return .Print("Name\tKind\tEngine\tVersion\tStatus\tWhere\tID\n${std.text.join(lines, "\n")}")
+    }
+    if endpoint.starts_with("db/") {
+        let text = ""
+        for key in ["host", "port", "database", "username", "password", "url", "note"] {
+            let value = if key == "port" { "${number_field(data, key)}" } else { string_field(data, key) }
+            if !value.is_empty() { text.push("$key: $value\n") }
+        }
+        return .Print(text.trim())
+    }
+    if (data.get("secrets") ?? .Null) is .List { items } {
+        if items.len() == 0 { return .Print("No secrets in $domain.") }
+        let text = "Name\tUpdated"
+        for j in 0..items.len() { text.push("\n${string_field(items[j], "name")}\t${string_field(items[j], "updated_at")}") }
+        return .Print(text)
+    }
+    response
+}
+
+priv fn read_secret() -> Option<str> needs { std.sys.Process, std.sys.Stdio } {
+    if !std.sys.Stdio.is_tty(0) { return secret_input() }
+    if !std.sys.Stdio.is_tty(2) { return .None }
+    std.sys.Stdio.eprintln("Enter the secret value:")
+    let cmd = std.sys.argv_command(["/bin/bash", "--noprofile", "--norc", "-c", "IFS= read -rs value </dev/tty && printf %s \"$$value\""])
+    cmd.env = .Some([])
+    cmd.stdout = .Capture
+    let result = std.sys.Process.run(cmd) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => { return .None } }
+    if result.stdout.is_empty() || result.stdout.len() > 16384 { return .None }
+    .Some(result.stdout)
+}
+
+priv fn secret_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 255 || std.text.is_ascii_digit(name.byte(0)) { return false }
+    for i in 0..name.len() {
+        if name.byte(i) != '_' && !std.text.is_ascii_alnum(name.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn secret_input() -> Option<str> needs { std.sys.Stdio } {
+    let data = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Stdio.read_in(mut data) catch { std.sys.IoError { .. } => { return .None } }
+        if n == 0 { break }
+        if data.len() > 16386 { return .None }
+    }
+    let text = data.to_str() ?? ""
+    let end = text.len()
+    if end > 0 && text.byte(end - 1) == '\n' { end -= 1 }
+    if end > 0 && text.byte(end - 1) == '\r' { end -= 1 }
+    if end == 0 || end > 16384 { return .None }
+    .Some(text[0..end].clone())
+}
+
+priv fn api_error(message: str) -> Plan {
+    .Error("{\"error\":${std.json.encode(message)}}")
+}
+
+// A request may have changed server state even if the connection was lost.
+// Never replay mutations on transport errors.
+priv fn request(env: std.sys.EnvMap, method: str, endpoint: str, payload: str) -> Plan needs { std.sys.Process } {
+    send(env, method, endpoint, payload, [])
+}
+
+priv fn send(env: std.sys.EnvMap, method: str, endpoint: str, payload: str, extra: Vec<str>) -> Plan needs { std.sys.Process } {
+    let api = get(env, "KOOL_API_URL")
+    // curl 8.3+ expands the header itself. Disable curlrc, URL globbing,
+    // non-HTTPS transports and redirects, and bound the response time.
+    let argv: Vec<str> = [
+        "curl", "-q", "--silent", "--globoff", "--proto", if api.starts_with("http://") { "=http" } else { "=https" },
+        "--max-time", "30", "--max-filesize", "16777216",
+        "--request", method.clone(), "--write-out", "\n%{response_code}",
+        "--user-agent", "kool/$VERSION", "--header", "x-kool-cli-version: $VERSION",
+        "--header", "x-kool-client: ${client_name(env)}",
+    ]
+    if !endpoint.starts_with("auth/device") {
+        append(mut argv, ["--variable", "%KOOL_API_TOKEN", "--expand-header", "Authorization: Bearer {{KOOL_API_TOKEN}}"], 0)
+        for name in ["TEAM", "PROJECT"] {
+            let value = get(env, "KOOL_CLOUD_$name")
+            if value.contains("\r") || value.contains("\n") { return .Error("Invalid Cloud target") }
+            if !value.is_empty() { argv.push("--header"); argv.push("X-Kool-$name: $value") }
+        }
+    }
+    append(mut argv, extra, 0)
+    if api.starts_with("http://") { argv.push("--noproxy"); argv.push("*") }
+    argv.push("$api/$endpoint")
+    if !payload.is_empty() {
+        if endpoint.starts_with("auth/device") {
+            argv.push("--data-urlencode")
+            argv.push(if endpoint == "auth/device" { "hostname@-" } else { "device_code@-" })
+        } else {
+            argv.push(if endpoint.starts_with("deploy/") || endpoint.starts_with("build/") { "--data-binary" } else { "--json" })
+            argv.push("@-")
+        }
+    }
+    let cmd = std.sys.argv_command(argv)
+    cmd.env = .Some(environment(env))
+    cmd.stdout = .Capture
+    let pipe = std.sys.spawn_stdin(cmd) catch { std.sys.IoError { .. } => { return api_error("Cannot run curl") } }
+    if !payload.is_empty() {
+        pipe.write_all(payload) catch { std.sys.IoError { .. } => {
+            pipe.abort()
+            return api_error("Cannot send request body to curl")
+        } }
+    }
+    let output = pipe.close() catch { std.sys.IoError { .. } => { return api_error("Cannot read curl response") } }
+    if exit_code(output.status) != 0 { return api_error("Cloud request failed. Check connectivity and curl 8.3+ support.") }
+    let reply = std.text.rsplit_once(output.stdout, "\n") catch { NotFound { .. } => { return api_error("Missing HTTP status") } }
+    let status = std.num.parse_u64(reply.after) ?? 0
+    let raw = reply.before.trim()
+    if status < 200 || status >= 300 {
+        if endpoint == "auth/device/token" && (status == 400 || status == 429) {
+            let message = std.json.decode<std.json.Value>(raw) ?? .Null
+            let code = string_field(message, "error")
+            if code == "authorization_pending" || code == "slow_down" { return .Print(raw) }
+        }
+        return api_error("Cloud request failed (HTTP $status)")
+    }
+    if status == 204 { return .Print("{}") }
+    let body = std.json.decode<std.json.Value>(raw) catch { std.json.Bad { .. } => { return api_error("Invalid Cloud response") } }
+    if endpoint == "auth/whoami" {
+        let .Object { keys, values } = body else { return api_error("Invalid identity response") }
+        let result: Map<str, std.json.Value> = Map.new()
+        for j in 0..keys.len() { result.insert(keys[j].clone(), values[j].clone()) }
+        result.insert("source", .Str { value: get(env, "KOOL_AUTH_SOURCE") })
+        result.insert("api_url", .Str { value: api })
+        return .Print(std.json.encode(result))
+    }
+    if endpoint == "db/list" {
+        if body is .List { .. } { return .Print(raw) }
+    } else if body is .Object { .. } { return .Print(raw) }
+    api_error("Unexpected Cloud response")
+}
+
+priv fn read_endpoint(parts: Vec<str>, domain: str) -> Option<str> {
+    if parts == ["whoami"] { return .Some("auth/whoami") }
+    if parts == ["db", "list"] { return .Some("db/list") }
+    if parts.len() == 3 && parts[0] == "db" && parts[1] == "secret" && slug(parts[2]) {
+        return .Some("db/${parts[2]}/secret")
+    }
+    if parts == ["secret", "list"] && !domain.is_empty() { return .Some("environments/$domain/secrets") }
+    if parts == ["watch", "status", "--all"] { return .Some("watch/sites") }
+    if parts == ["watch", "status"] {
+        if domain.is_empty() { return .Some("watch/sites") }
+        return .Some("watch/sites?environment=$domain")
+    }
+    if parts == ["watch", "incidents", "--all"] || (parts == ["watch", "incidents"] && domain.is_empty()) {
+        return .Some("watch/incidents?limit=20&state=all")
+    }
+    if parts.len() == 3 && parts[0] == "watch" && parts[1] == "incident" {
+        let id = std.num.parse_u64(parts[2]) ?? 0
+        if id > 0 { return .Some("watch/incidents/$id") }
+    }
+    .None
+}
+
+priv fn client_name(env: std.sys.EnvMap) -> str {
+    if get(env, "CLAUDECODE") == "1" { return "claude-code" }
+    let agent = std.text.ascii_lower_str(get(env, "AI_AGENT"))
+    if slug(agent) && agent.len() <= 40 { return agent }
+    if get(env, "GEMINI_CLI") == "1" { return "gemini-cli" }
+    if get(env, "COPILOT_CLI") == "1" { return "copilot-cli" }
+    if !get(env, "CURSOR_AGENT").is_empty() { return "cursor" }
+    if !get(env, "CI").is_empty() || !get(env, "GITHUB_ACTIONS").is_empty() { return "ci" }
+    "human"
+}
+
+test "cloud reads are scoped and cannot trigger a mutation" {
+    assert read_endpoint(["watch", "status"], "app.test") == .Some("watch/sites?environment=app.test")
+    assert read_endpoint(["watch", "status", "--all"], "app.test") == .Some("watch/sites")
+    assert read_endpoint(["watch", "incident", "../secret"], "") == .None
+    assert read_endpoint(["destroy"], "app.test") == .None
+}

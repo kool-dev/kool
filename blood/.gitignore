@@ -1,0 +1,14 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/kool
+/kool-go
+/kool-blood-linux-*.tar.gz
+/.assets/
+/.assets.??????/
+__pycache__/

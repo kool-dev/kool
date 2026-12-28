@@ -1,0 +1,17 @@
+Execute the specified SCRIPT, as defined in the kool.yml file.
+A single-line SCRIPT can be run with optional arguments.
+
+USAGE
+  kool run SCRIPT [--] [ARG...] [flags]
+
+FLAGS
+  -e, --env stringArray   Environment variables.
+
+INHERITED FLAGS
+      --output string        Output format: json (machine-readable). For
+                             'kool run', place before the script name.
+      --verbose              Increases output verbosity
+  -w, --working_dir string   Changes the working directory for the command
+
+LEARN MORE
+  Docs: https://kool.dev/docs/commands-reference/kool-run

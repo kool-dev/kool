@@ -1,0 +1,17 @@
+Restart running service containers: the same as 'kool stop' followed by 'kool start'.
+
+USAGE
+  kool restart [flags]
+
+FLAGS
+      --purge     Remove all persistent data from volume mounts on containers
+      --rebuild   Updates and builds service's images
+
+INHERITED FLAGS
+      --output string        Output format: json (machine-readable). For
+                             'kool run', place before the script name.
+      --verbose              Increases output verbosity
+  -w, --working_dir string   Changes the working directory for the command
+
+LEARN MORE
+  Docs: https://kool.dev/docs/commands-reference/kool-restart

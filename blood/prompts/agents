@@ -1,0 +1,8 @@
+Set up this project for Kool (https://kool.dev): merge the Kool rules and skills into its agent files without losing anything already there.
+
+1. Fetch the Kool rules: https://kool.dev/agents/AGENTS.kool.md. They are one section between a `<!-- kool:begin ... -->` line and a `<!-- kool:end -->` line.
+2. Read the agent instruction files the project has (kool found: none yet).
+3. Put the Kool section, markers included, at the end of AGENTS.md at the project root (create AGENTS.md if it is missing): Claude Code, Codex, Cursor and GitHub Copilot all read it, and the markers let `kool agents install` update the section later. If AGENTS.md already has a Kool section, replace only what is between its markers. Never remove, reorder or reword anything outside the markers. Where a Kool rule contradicts an instruction already there, keep the existing one and tell me.
+4. Claude Code reads AGENTS.md only when there is no CLAUDE.md. If the project has a CLAUDE.md that does not import AGENTS.md, add a line `@AGENTS.md` to it (in .claude/CLAUDE.md, `@../AGENTS.md`). Leave a CLAUDE.md that is a link to AGENTS.md as it is. Don't create CLAUDE.md, Cursor rules, .github/copilot-instructions.md or other agent-specific files.
+5. Fetch the skills index https://kool.dev/skills.json. For each skill, download every file it lists, check its sha256, and save it under .agents/skills/ (Other agents (AGENTS.md)), as <skill name>/<path> (for example kool-cloud-deploy/SKILL.md). Don't change skills you already have under other names.
+6. Change nothing else. When you are done, show me the diff of every file you changed.

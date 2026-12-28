@@ -1,0 +1,131 @@
+namespace kool
+
+priv fn complete(args: Vec<str>, exe: str, env: std.sys.EnvMap) -> Plan needs { std.sys.Fs } {
+    if args.len() < 2 { return .Print(":4") }
+    let prefix = args[args.len()-1]
+    let parts: Vec<str> = []
+    for i in 1..args.len()-1 { parts.push(args[i].clone()) }
+    let key = if parts.is_empty() { "root" } else { std.text.join(parts, "-") }
+    let results: Vec<str> = []
+    if key == "run" && !prefix.starts_with("-") {
+        if run_script(["run", "--json"], exe, env) is .Print(raw) {
+            let body = std.json.decode<std.json.Value>(raw) ?? .Null
+            if body is .List { items } {
+                for i in 0..items.len() {
+                    let name = string_field(items[i], "name")
+                    if name.starts_with(prefix) { results.push(name) }
+                }
+            }
+        }
+        results.push(":0")
+    } else {
+        let usage = asset(exe, "help", key) ?? ""
+        let enabled = false
+        for line in usage.lines() {
+            if !line.starts_with(" ") {
+                enabled = if prefix.starts_with("-") { line == "FLAGS" || line == "INHERITED FLAGS" }
+                    else { line == "COMMANDS" || line == "START A PROJECT" || line == "DEVELOP LOCALLY" || line == "DEPLOY" || line == "KOOL CLI" }
+                continue
+            }
+            if !enabled { continue }
+            let row = line.trim()
+            if row.starts_with("-") && row.contains(", ") { row = row.split(", ")[1].clone() }
+            let name = row.split(" ")[0]
+            if !name.starts_with(prefix) || (!slug(name) && !name.starts_with("--")) { continue }
+            let columns = std.text.split_once(row, "  ") ?? std.text.Pair { before: "", after: "" }
+            if args[0] == "__complete" && !columns.after.is_empty() { results.push("$name\t${columns.after.trim()}") }
+            else { results.push(name.clone()) }
+        }
+        results.push(":4")
+    }
+    .Print(std.text.join(results, "\n"))
+}
+
+priv fn asset(exe: str, section: str, key: str) -> Option<str> needs { std.sys.Fs } {
+    if !slug(key) { return .None }
+    let dir = std.path.parent(exe) catch { NotFound { .. } => { return .None } }
+    let text = std.sys.Fs.read_text("$dir/.assets/$section/$key") catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => { return .None }
+    }
+    if text.ends_with("\n") { return .Some(text[0..text.len()-1].clone()) }
+    .Some(text)
+}
+
+priv fn reference(args: Vec<str>, exe: str) -> Option<str> needs { std.sys.Fs } {
+    if args.len() == 2 && args[0] == "completion" && slug(args[1]) { return asset(exe, "completion", args[1]) }
+    let start: u64 = 0
+    let end = args.len()
+    if end > 0 {
+        if args[0] == "help" { start = 1 }
+        else if args[end - 1] == "--help" || args[end - 1] == "-h" { end -= 1 }
+        else { return .None }
+    }
+    if start == end { return asset(exe, "help", "root") }
+    if end - start > 1 && args[start] != "cloud" && args[start] != "proxy" && args[start] != "agents" { return .None }
+    let parts: Vec<str> = []
+    for i in start..end {
+        if !slug(args[i]) { return .None }
+        parts.push(args[i].clone())
+    }
+    // The scripts section of run --help depends on the project.
+    if parts == ["run"] { return .None }
+    asset(exe, "help", std.text.join(parts, "-"))
+}
+
+priv fn project_root(home: str) -> str needs { std.sys.Fs } {
+    let cwd = std.sys.Fs.resolve(".") ?? "."
+    let dir = cwd.clone()
+    let marker = ""
+    while dir != "/" && dir != "." && dir != home && !home.starts_with("$dir/") {
+        if std.sys.Fs.exists("$dir/.git") ?? false { return dir }
+        if marker.is_empty() {
+            for file in ["kool.yml", "kool.yaml", "docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"] {
+                if std.sys.Fs.exists("$dir/$file") ?? false { marker = dir.clone(); break }
+            }
+        }
+        dir = std.path.parent(dir) ?? "/"
+    }
+    if marker.is_empty() { cwd } else { marker }
+}
+
+@derive(std.Json)
+priv struct Prompt {
+    prompt: str,
+    rules_url: str,
+    skills_index: str,
+    root: str,
+    found: Vec<std.json.Value>,
+}
+
+priv fn agent_prompt(args: Vec<str>, exe: str, env: std.sys.EnvMap) -> Plan needs { std.sys.Fs } {
+    if !get(env, "KOOL_AGENTS_URL").is_empty() || !get(env, "KOOL_API_URL").is_empty() { return .Invalid }
+    let key = if args.len() == 2 { "all" }
+        else if args.len() == 4 && args[2] == "--agent" && args[3] != "all" { args[3].clone() }
+        else { return .Invalid }
+    let root = project_root(get(env, "HOME"))
+    let found: Vec<std.json.Value> = []
+    let paths: Vec<str> = []
+    for path in ["AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md", ".claude", ".mcp.json",
+        ".cursor", ".cursorrules", ".codex", ".github/copilot-instructions.md", ".github/instructions",
+        ".github/skills", ".github/mcp.json", ".agents"] {
+        if !(std.sys.Fs.exists("$root/$path") ?? false) { continue }
+        let detail = "{\"path\":${std.json.encode(path)}"
+        let stat = std.sys.Fs.stat("$root/$path") catch { std.sys.IoError { .. } => { return .Invalid } }
+        if stat.kind == .Symlink {
+            let target = std.sys.Fs.read_link("$root/$path") ?? ""
+            detail.push(",\"link_to\":${std.json.encode(target)}")
+        }
+        detail.push("}")
+        found.push(std.json.decode<std.json.Value>(detail) ?? .Null)
+        paths.push(path.clone())
+    }
+    let .Some(prompt) = asset(exe, "prompts", key) else { return .Invalid }
+    if !paths.is_empty() { prompt = prompt.replace("none yet", std.text.join(paths, ", ")) }
+    if get(env, "KOOL_OUTPUT") == "json" {
+        return .Print(std.json.encode(Prompt {
+            prompt, root, found, rules_url: "https://kool.dev/agents/AGENTS.kool.md",
+            skills_index: "https://kool.dev/skills.json",
+        }))
+    }
+    .Print(prompt)
+}

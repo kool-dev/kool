@@ -1,0 +1,152 @@
+namespace kool
+
+priv fn config_file(dir: str) -> Option<str> needs { std.sys.Fs } {
+    for file in ["kool.yml", "kool.yaml"] {
+        let path = "$dir/$file"
+        if std.sys.Fs.exists(path) ?? false { return .Some(path) }
+    }
+    .None
+}
+
+// Process values win over .env.local and .env. Never evaluate shell syntax.
+priv fn project_env(move env: std.sys.EnvMap, mut temporary: str) -> Option<std.sys.EnvMap> needs { std.sys.Fs, std.sys.Process } {
+    let cwd = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => { return .None } }
+    let name = std.text.rsplit_once(cwd, "/") catch { NotFound { .. } => { return .None } }
+    let uid = if std.os.current_euid() is .Some(n) { "$n" } else { "" }
+    env = std.sys.EnvMap.set(move env, "PWD", cwd) catch { std.Malformed { .. } => { return .None } }
+    if get(env, "UID").is_empty() {
+        env = std.sys.EnvMap.set(move env, "UID", uid) catch { std.Malformed { .. } => { return .None } }
+    }
+    let .Some(loaded) = dotenv(move env, false) else { return .None }
+    env = loaded
+    if !get(env, "KOOL_WORKSPACE_ERROR").is_empty() { return .None }
+    if config_file(".") is .Some(path) {
+        let .Some(doc) = read_doc(path) else { return .None }
+        if doc.root_id() is .Some(root) {
+            if doc.get(root, "workspaces") is .Some(list) {
+                if !workspace(mut env, doc, list, mut temporary) { return .None }
+            }
+            if doc.get(root, "proxy") is .Some(proxy) {
+                let domain = expand(field(doc, proxy, "domain"), env) ?? ""
+                let host = if get(env, "KOOL_WORKSPACE") == "true" {
+                    "${get(env, "KOOL_WORKSPACE_NAME")}.workspace.$domain"
+                } else { domain.clone() }
+                if !slug(domain) || !put(mut env, "KOOL_PROXY_ENABLED", "true") ||
+                    !put(mut env, "KOOL_PROXY_DOMAIN", domain) || !put(mut env, "KOOL_PROXY_HOST", host) { return .None }
+            }
+        }
+    }
+    if get(env, "KOOL_NAME").is_empty() && !put(mut env, "KOOL_NAME", name.after) { return .None }
+    if get(env, "KOOL_GLOBAL_NETWORK").is_empty() && !put(mut env, "KOOL_GLOBAL_NETWORK", "kool_global") { return .None }
+    if get(env, "KOOL_ASUSER").is_empty() && !put(mut env, "KOOL_ASUSER", uid) { return .None }
+    .Some(move env)
+}
+
+priv fn dotenv(move env: std.sys.EnvMap, cloud_only: bool) -> Option<std.sys.EnvMap> needs { std.sys.Fs } {
+    let keys = get(env, "KOOL_ENV_FILE_KEYS")
+    for file in [".env.local", ".env"] {
+        if !(std.sys.Fs.exists(file) ?? false) { continue }
+        let text = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return .None } }
+        for raw in text.lines() {
+            let line = raw.trim()
+            if line.is_empty() || line.starts_with("#") { continue }
+            let pair = std.text.split_once(line, "=") catch { NotFound { .. } => { return .None } }
+            let key = pair.before.trim()
+            if key.starts_with("export ") { key = key[7..key.len()].trim() }
+            if key == "KOOL_API_URL" || key == "KOOL_AGENTS_URL" { continue }
+            if cloud_only && !key.starts_with("KOOL_DEPLOY_") && !key.starts_with("KOOL_CLOUD_") &&
+                key != "KOOL_API_TOKEN" && key != "COMPOSE_FILE" { continue }
+            let value = pair.after.trim()
+            if key.is_empty() || key.contains(" ") || key == "KOOL_ENV_FILE_KEYS" { return .None }
+            let single = value.starts_with("'")
+            if single || value.starts_with("\"") {
+                let quote = value[0..1].clone()
+                let pair = std.text.rsplit_once(value[1..value.len()], quote) catch { NotFound { .. } => { return .None } }
+                if !pair.after.trim().is_empty() && !pair.after.trim().starts_with("#") { return .None }
+                value = pair.before
+                if !single { value = value.replace("\\n", "\n").replace("\\r", "\r").replace("\\\"", "\"").replace("\\\\", "\\") }
+            } else if value.contains(" #") {
+                value = value.split(" #")[0].trim()
+            }
+            if !single && value.contains("$$") { value = expand(value, env) ?? value.clone() }
+            if env.get(key) is .Some(_) { continue }
+            env = std.sys.EnvMap.set(move env, key, value) catch { std.Malformed { .. } => { return .None } }
+            if !keys.is_empty() { keys.push(",") }
+            keys.push(key)
+        }
+    }
+    if !keys.is_empty() {
+        env = std.sys.EnvMap.set(move env, "KOOL_ENV_FILE_KEYS", keys) catch { std.Malformed { .. } => { return .None } }
+    }
+    .Some(move env)
+}
+
+priv fn put(mut env: std.sys.EnvMap, key: str, value: str) -> bool {
+    env = std.sys.EnvMap.set(env.clone(), key, value) catch { std.Malformed { .. } => { return false } }
+    true
+}
+
+priv fn environment(env: std.sys.EnvMap) -> Vec<str> {
+    let entries: Vec<str> = []
+    for entry in env.entries_bytes() {
+        let key = entry.key.to_str() ?? ""
+        if !key.is_empty() { entries.push("$key=${entry.value.to_str() ?? ""}") }
+    }
+    entries
+}
+
+priv fn captured(argv: Vec<str>, env: std.sys.EnvMap) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(argv)
+    cmd.env = .Some(environment(env))
+    cmd.stdout = .Capture
+    let output = std.sys.Process.run(cmd) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => { return .None } }
+    .Some(output.stdout.trim())
+}
+
+priv fn capture(argv: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(argv)
+    cmd.stdout = .Capture
+    let output = std.sys.Process.run(cmd) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => { return .None } }
+    .Some(output.stdout.trim())
+}
+
+@derive(std.Json)
+priv struct Info {
+    kool_version: str,
+    kool_bin_path: str,
+    docker_version: str,
+    docker_bin_path: str,
+    docker_compose_version: str,
+    env: Map<str, str>,
+}
+
+priv fn info(args: Vec<str>, exe: str, env: std.sys.EnvMap) -> Plan
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let filter = if args.len() == 2 { args[1].clone() } else { "KOOL_" }
+    let .Some(path) = std.sys.which("docker", .BinaryOnly) else { return .Error("docker not found on PATH") }
+    let .Some(docker) = capture(["docker", "-v"]) else { return .Error("Cannot run docker -v") }
+    let .Some(compose) = capture(["docker", "compose", "version"]) else { return .Error("Docker Compose v2 is required") }
+    let vars: Map<str, str> = Map.new()
+    let text = "Kool Version  $VERSION\nKool Bin Path: $exe\n\n$docker\nDocker Bin Path: $path\n\n$compose\n\nEnvironment Variables of Interest:\n"
+    for entry in env.entries_bytes() {
+        let key = entry.key.to_str() ?? ""
+        if !key.contains(filter) { continue }
+        let lower = std.text.ascii_lower_str(key)
+        let sensitive = for word in ["token", "password", "passwd", "passphrase", "secret", "credential", "authorization", "apikey",
+            "api_key", "privatekey", "private_key", "accesskey", "access_key", "device_code", "devicecode"] {
+            if lower.contains(word) { break true }
+        } else { false }
+        let value = if sensitive {
+            "***************** [redacted]"
+        } else { entry.value.to_str() ?? "" }
+        text.push("\n$key=$value")
+        vars.insert(key, value)
+    }
+    if get(env, "KOOL_OUTPUT") == "json" {
+        return .Print(std.json.encode(Info {
+            kool_version: VERSION, kool_bin_path: exe.clone(), docker_version: docker,
+            docker_bin_path: path, docker_compose_version: compose, env: move vars,
+        }))
+    }
+    .Print("$text\n\nkool installation seems to be working as expected.")
+}
