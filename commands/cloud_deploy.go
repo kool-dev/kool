@@ -420,7 +420,7 @@ func (d *KoolDeploy) waitDeploy(deployCreated *api.DeployCreateResponse, finishe
 		d.printDeploySummary(deployCreated)
 
 		// the deploy is live: whatever happens to Kool Watch, it succeeded
-		watched := d.syncWatch()
+		watched := d.syncWatch(interrupted)
 
 		if d.Shell().IsJSONOutput() {
 			err = printJSONResult(d.Shell(), deployResultJSON{
