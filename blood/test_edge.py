@@ -7,6 +7,7 @@ import ssl
 import subprocess
 import tempfile
 import time
+from test_mcp import call, data, exchange
 
 BIN = Path(__file__).resolve().parent / "kool"
 SERVER = """
@@ -74,8 +75,17 @@ proxy:
       ports: ['{port}:9000']
 """)
                 scheme = "https" if tls else "http"
-                run("start")
                 try:
+                    if tls:
+                        _, replies = exchange(project, env, ["--allow-run"],
+                                              call("start", confirm=True), call("status"),
+                                              call("proxy_status"), call("logs", service="app", tail=5))
+                        assert data(replies[0])["exit_code"] == 0
+                        assert data(replies[1])["services"][0]["running"]
+                        assert data(replies[2])["routes"][0]["listener"] == "running"
+                        assert data(replies[3])["exit_code"] == 0
+                    else:
+                        run("start")
                     for attempt in range(30):
                         try:
                             if request("demo.test")[0] == 200:
@@ -105,7 +115,12 @@ proxy:
                         run("start", cwd=copy)
                         assert request("feature.workspace.demo.test") == (200, f"feature:{scheme}:0".encode())
                     finally:
-                        run("workspace", "remove", "feature", "--force")
+                        if tls:
+                            _, replies = exchange(project, env, ["--allow-workspaces"],
+                                                  call("worktree_remove", name="feature", confirm=True))
+                            assert data(replies[0])["removed"] == "feature"
+                        else:
+                            run("workspace", "remove", "feature", "--force")
                     assert request("demo.test")[0] == 200
                     assert request("feature.workspace.demo.test", sni="demo.test")[0] == 404
                 except Exception:

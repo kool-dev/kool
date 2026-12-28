@@ -7,6 +7,7 @@ import ssl
 import subprocess
 import tempfile
 import threading
+from test_mcp import call, data, exchange
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -91,6 +92,9 @@ def test_logs():
                 )
                 assert result.returncode == 0, result.stderr
                 assert result.stdout == "hello from the fixture\n", result.stdout
+                _, replies = exchange(root, env, ["--cloud"], call("cloud_logs", domain="demo.example", service="app"))
+                assert data(replies[0])["steps"][0]["stdout"] == result.stdout
+                assert "test-session" not in str(replies)
                 assert not (root / ".kube/config").exists()
             finally:
                 server.shutdown()

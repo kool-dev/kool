@@ -78,6 +78,7 @@ priv fn plan(args: Vec<str>, exe: str, env: std.sys.EnvMap) -> Plan
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock, FileClone, std.os.Libc } {
     if args.is_empty() { return .Invalid }
     let name = args[0]
+    if name == "guide" || name == "skill" { return agent_guide(args, exe, get(env, "KOOL_OUTPUT") == "json") }
     if name == "workspace" {
         if args.len() == 1 { return .Print(asset(exe, "help", name) ?? "") }
         return manage_workspace(args, exe, env)
@@ -159,6 +160,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
         }
     }
     if argv != args && reference(argv, exe) is .Some(usage) { std.sys.Stdio.write_out("$usage\n")?; return 0 }
+    if !argv.is_empty() && argv[0] == "mcp" {
+        return provide { FileClone, std.os.Libc } { serve_mcp(argv, exe, env) }
+    }
     let local: Vec<str> = ["run", "info", "docker", "start", "stop", "restart", "status", "logs", "exec", "share", "proxy", "agents"]
     let temporary = ""
     if !argv.is_empty() && local.contains(argv[0]) {
@@ -176,7 +180,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
         .LogStream(cmd) => stream_logs(cmd, env)?,
         .Kubernetes(cmd, config) => kubectl(cmd, config, move env)?,
         .Tunnel(options, session) => tunnel(options, session)?,
-        .Proxy(steps, services) => proxy_lifecycle(steps, services, move env),
+        .Proxy(steps, services) => proxy_lifecycle(steps, services, move env, false),
         .Print(text) => { std.sys.Stdio.write_out("$text\n")?; 0 },
         .CreateConfig(config, text, rules, dockerfile) => {
             if !dockerfile.is_empty() {

@@ -4,5 +4,9 @@ Package {
     version: "0.1.0"
     entry: "kool.main"
     ffi: .Some { value: Ffi { symbols: ["execve", "ioctl", "DeviceIoControl"] } }
-    deps: [Dep { name: "yaml", source: .Blood }]
+    deps: [
+        Dep { name: "yaml", source: .Blood }
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
+    ]
 }

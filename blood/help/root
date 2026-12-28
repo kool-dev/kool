@@ -23,6 +23,9 @@ DEVELOP LOCALLY
   share                    Share your local environment on the Internet
   proxy                    Manage Kool's local proxy
   workspace                Create and manage copy-on-write workspaces
+  guide                    Read short task guides or list topics
+  skill                    Print or install the bundled Kool agent skill
+  mcp                      Serve project tools over MCP stdio
 
 DEPLOY
   cloud COMMAND            Deploy and manage apps on Kool.dev Cloud

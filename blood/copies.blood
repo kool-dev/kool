@@ -77,7 +77,9 @@ priv fn copies_locked(args: Vec<str>, exe: str, env: std.sys.EnvMap, source: str
         if config_file(path) is .Some(file) {
             let .Some(doc) = read_doc(file) else { return .Invalid }
             if doc.root_id() is .Some(root) && doc.get(root, "workspaces") is .Some(list) && doc.child_count(list) > 0 {
-                if child([exe.clone(), "-w", path.clone(), "stop"], env) != 0 { return .Error("Could not stop workspace") }
+                if lifecycle_step([exe.clone(), "-w", path.clone(), "stop"], env, get(env, "KOOL_OUTPUT") == "json") != 0 {
+                    return .Error("Could not stop workspace")
+                }
             }
         }
         if !remove_copy(dir, name) { return .Error("Could not remove workspace") }

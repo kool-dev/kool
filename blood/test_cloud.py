@@ -8,6 +8,7 @@ import subprocess
 import tarfile
 import tempfile
 import threading
+from test_mcp import call, data, exchange, failed
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -53,7 +54,7 @@ def test_cloud():
     with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), API) as api:
         api.calls = []
         root = Path(tmp)
-        env = {"HOME": tmp, "PATH": os.environ["PATH"],
+        env = {"HOME": tmp, "TMPDIR": tmp, "PATH": os.environ["PATH"],
                "KOOL_API_URL": f"http://127.0.0.1:{api.server_port}/api"}
         (root / ".env").write_text("KOOL_DEPLOY_DOMAIN=demo.example\nKOOL_API_TOKEN=fixture\n")
         (root / "docker-compose.yml").write_text('services: {app: {image: nginx, ports: ["8080:80"]}}\n')
@@ -76,6 +77,14 @@ def test_cloud():
             assert (root / "AGENTS.md").is_file()
             assert run("deploy")["deploy_id"] == 4
             assert api.calls.count("/api/deploy/create") == 1
+            catalog, replies = exchange(root, env, ["--cloud", "--allow-deploy"],
+                                        call("deploy", domain="demo.example"),
+                                        call("deploy", domain="demo.example", confirm=True),
+                                        call("deployments", id=4))
+            assert "deploy" in catalog and failed(replies[0])
+            assert data(replies[1])["deploy_id"] == 4
+            assert data(replies[2]) == {"deploy_id": 4, "status": "success"}
+            assert api.calls.count("/api/deploy/create") == 2
             assert run("logout")["logged_out"]
         finally:
             api.shutdown()

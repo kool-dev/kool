@@ -81,7 +81,7 @@ priv fn parse_routes(env: std.sys.EnvMap, project: str, mut network: str) -> Opt
     .Some(result)
 }
 
-priv fn proxy_lifecycle(steps: Vec<Vec<str>>, services: Vec<str>, move env: std.sys.EnvMap) -> u8
+priv fn proxy_lifecycle(steps: Vec<Vec<str>>, services: Vec<str>, move env: std.sys.EnvMap, quiet: bool) -> u8
     needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
     let .Some(project) = project_name(env) else { return 1 }
     let network = ""
@@ -106,14 +106,14 @@ priv fn proxy_lifecycle(steps: Vec<Vec<str>>, services: Vec<str>, move env: std.
         let up = cmd.len() > 2 && cmd[1] == "compose" && cmd[2] == "up"
         let down = cmd.len() > 2 && cmd[1] == "compose" && (cmd[2] == "down" || cmd[2] == "rm")
         if !up {
-            let code = child(cmd, env)
+            let code = lifecycle_step(cmd, env, quiet)
             if code != 0 { return code }
             if cmd.len() > 4 && cmd[2] == "--project-name" && cmd[4] == "down" &&
                 !update_routes([], [], network, cmd[3], false, env) { return 1 }
         }
         if !up && !down { continue }
         if up && cmd.contains("-d") {
-            let code = child(cmd, env)
+            let code = lifecycle_step(cmd, env, quiet)
             if code != 0 { return code }
         }
         if !update_routes(routes, services, network, project, up, env) {
@@ -121,10 +121,16 @@ priv fn proxy_lifecycle(steps: Vec<Vec<str>>, services: Vec<str>, move env: std.
             return 1
         }
         if up && !cmd.contains("-d") {
-            let code = child(cmd, env)
+            let code = lifecycle_step(cmd, env, quiet)
             let _ = update_routes(routes, services, network, project, false, env)
             return code
         }
     }
     0
+}
+
+priv fn lifecycle_step(cmd: Vec<str>, env: std.sys.EnvMap, quiet: bool) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    if !quiet { return child(cmd, env) }
+    if captured(cmd, env) is .Some(_) { return 0 }
+    1
 }

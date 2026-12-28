@@ -1,0 +1,10 @@
+Serve Kool tools for the current directory over stdin/stdout.
+
+  kool mcp [--allow-workspaces] [--allow-run] [--cloud] [--allow-deploy]
+
+  --allow-workspaces   Create copies and allow confirmed removal (can run Compose stop).
+  --allow-run          Start, stop and restart services; execute named scripts.
+  --cloud              Query deployment status and read Cloud logs.
+  --allow-deploy       With --cloud, allow confirmed deployments.
+
+Run kool guide mcp for setup, trust requirements and limits.

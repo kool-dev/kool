@@ -51,6 +51,7 @@ priv fn push_images(env: std.sys.EnvMap, target: std.json.Value, builds: Map<str
         }
         append(mut cmd, options, 0)
         let opts = inherited()
+        opts.stdin = .Null
         opts.stdout = .Null
         let status = std.sys.run_raw_inherit(raw_command(cmd, clean), opts) ?? { return false }
         if exit_code(status) != 0 { return false }

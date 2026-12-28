@@ -1,0 +1,4 @@
+Print the bundled Kool MCP skill or install it in the current project.
+
+  kool skill
+  kool skill install     Create .agents/skills/kool-mcp/SKILL.md without overwriting.

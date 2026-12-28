@@ -28,7 +28,8 @@ if test "${1-}" != --cli-only; then
     fi
     test -s "$stage/bundle/edge.tar.gz"
 fi
-cp -R help completion prompts ../presets ../templates ../recipes "$stage/bundle/"
+cp -R help completion prompts guide ../presets ../templates ../recipes "$stage/bundle/"
+cp ../skills/kool-mcp/SKILL.md "$stage/bundle/guide/skill"
 if test -e .assets; then
     test -f .assets/help/root && test -f .assets/prompts/all || {
         echo "Refusing to replace an unrelated .assets directory" >&2

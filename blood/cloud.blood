@@ -231,6 +231,10 @@ priv fn send(env: std.sys.EnvMap, method: str, endpoint: str, payload: str, extr
 }
 
 priv fn read_endpoint(parts: Vec<str>, domain: str) -> Option<str> {
+    if parts.len() == 2 && parts[0] == "deployment-status" {
+        let id = std.num.parse_u64(parts[1]) ?? 0
+        if id > 0 { return .Some("deploy/$id/status") }
+    }
     if parts == ["whoami"] { return .Some("auth/whoami") }
     if parts == ["db", "list"] { return .Some("db/list") }
     if parts.len() == 3 && parts[0] == "db" && parts[1] == "secret" && slug(parts[2]) {
