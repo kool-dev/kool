@@ -1,7 +1,7 @@
 name: Blood CLI
 on:
   pull_request:
-    paths: ['blood/**', '.github/workflows/blood.yml']
+    paths: ['blood/**', 'plugins/opencode/**', '.github/workflows/blood.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -58,3 +58,10 @@ jobs:
             sh build.sh --cli-only
           fi
           python test_workspaces.py
+      - uses: oven-sh/setup-bun@v2
+      - name: Test OpenCode plugin with native Kool
+        working-directory: plugins/opencode
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          bun run typecheck
+          bun test

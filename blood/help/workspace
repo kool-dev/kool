@@ -6,6 +6,9 @@ USAGE
   kool workspace remove NAME --force
   kool workspace gc
 
+Creating from an existing workspace copies its current files into a sibling.
+List and remove copies from the original project. Use --output=json for paths.
+
 Creation tries Btrfs snapshots, Linux reflinks, APFS clones or ReFS block
 cloning. Use --copy to allow a full copy on NTFS or other filesystems.
 Removal discards everything in the workspace, including Git history.

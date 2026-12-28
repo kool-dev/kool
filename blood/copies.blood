@@ -27,10 +27,15 @@ priv fn native_source(path: str) -> Option<str> needs { std.sys.Fs, FileClone } 
 
 priv fn manage_workspace(args: Vec<str>, exe: str, env: std.sys.EnvMap) -> Plan
     needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, FileClone, std.os.Libc } {
-    let source = host_path(std.sys.Fs.resolve(".") ?? "")
-    if !project_path(source) || native_source(source) is .Some(_) { return .Error("Run workspace commands from the source project") }
+    let cwd = host_path(std.sys.Fs.resolve(".") ?? "")
+    let source = native_source(cwd) ?? cwd.clone()
+    if !project_path(source) { return .Error("Run workspace commands from a project") }
+    if source != cwd && args.len() > 1 && args[1] == "remove" { return .Error("Remove workspaces from the source project") }
     let dir = copies_dir(source)
     if !(std.sys.Fs.exists(dir) ?? true) {
+        if args == ["workspace", "list"] || args == ["workspace", "gc"] {
+            return .Print(if get(env, "KOOL_OUTPUT") == "json" { "[]" } else { "" })
+        }
         std.sys.Fs.create_dir_mode(dir, 448) catch { std.sys.IoError { .. } => { return .Invalid } }
         std.sys.Fs.create_dir_mode("$dir/.ids", 448) catch { std.sys.IoError { .. } => { return .Invalid } }
         if !save_text("$dir/.source", source) { return .Invalid }
@@ -39,11 +44,12 @@ priv fn manage_workspace(args: Vec<str>, exe: str, env: std.sys.EnvMap) -> Plan
         !private_directory("$dir/.ids") ||
         (std.sys.Fs.read_text("$dir/.source") ?? "") != source { return .Error("Unsafe or unrelated workspace directory: $dir") }
     std.sys.Fs.with_lock("$dir/.lock", .Exclusive, || {
-        copies_locked(args, exe, env, source, dir)
+        if source != cwd && native_source(cwd) != .Some(source.clone()) { return .Error("Workspace registration changed") }
+        copies_locked(args, exe, env, source, dir, cwd)
     }) ?? .Error("Could not lock workspaces")
 }
 
-priv fn copies_locked(args: Vec<str>, exe: str, env: std.sys.EnvMap, source: str, dir: str) -> Plan
+priv fn copies_locked(args: Vec<str>, exe: str, env: std.sys.EnvMap, source: str, dir: str, cwd: str) -> Plan
     needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, FileClone, std.os.Libc } {
     if args == ["workspace", "list"] || args == ["workspace", "gc"] {
         let entries = std.sys.Fs.list("$dir/.ids") catch { std.sys.IoError { .. } => { return .Invalid } }
@@ -55,6 +61,7 @@ priv fn copies_locked(args: Vec<str>, exe: str, env: std.sys.EnvMap, source: str
             } else if native_source(path) is .Some(_) { paths.push(path) }
         }
         paths.sort()
+        if get(env, "KOOL_OUTPUT") == "json" { return .Print(std.json.encode(paths)) }
         return .Print(std.text.join(paths, "\n"))
     }
     if args.len() < 3 || !slug(args[2]) || args.len() > 4 { return .Invalid }
@@ -84,17 +91,21 @@ priv fn copies_locked(args: Vec<str>, exe: str, env: std.sys.EnvMap, source: str
     if std.sys.Fs.exists(record) ?? true { return .Error("Workspace already registered") }
     if std.sys.Fs.exists(path) ?? true { return .Error("Workspace already exists") }
     let copied = true
-    if !snapshot(dir, name, source, false) {
+    // A copy of a workspace is independent and shares the original registry.
+    if !snapshot(dir, name, cwd, false) {
         std.sys.Fs.create_dir_mode(path, 448) catch { std.sys.IoError { .. } => { return .Error("Workspace already exists or cannot be created") } }
         let links: Map<str, str> = Map.new()
-        clone_tree(source, path, args.len() == 4, mut links) catch {
+        clone_tree(cwd, path, args.len() == 4, mut links) catch {
             std.sys.IoError { path: failed, .. } => { std.sys.Stdio.eprintln("Cannot copy $failed"); copied = false },
             std.os.Errno { code } => { std.sys.Stdio.eprintln("Filesystem error: $code"); copied = false },
         }
     }
     if copied {
         let id = directory_id(path)
-        if !id.is_empty() && save_text(record, id) { return .Print(path) }
+        if !id.is_empty() && save_text(record, id) {
+            if get(env, "KOOL_OUTPUT") == "json" { return .Print(std.json.encode(path)) }
+            return .Print(path)
+        }
     }
     if !remove_copy(dir, name) { return .Error("Could not clean up incomplete copy: $path") }
     .Error("Cannot clone workspace. For filesystems without reflinks, try --copy.")

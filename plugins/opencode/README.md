@@ -1,0 +1,76 @@
+# Kool workspaces for OpenCode v2
+
+This plugin lets OpenCode's worktree commands create and manage independent
+Kool copies. It also exposes `kool.create`, `kool.list` and `kool.remove` in
+Code Mode. The TypeScript adapter calls the [Blood CLI](../../blood/README.md)
+directly. No Rift installation or per-project initialization is required.
+
+## Configure
+
+Build the Blood CLI from this branch with `sh blood/build.sh`. Keep its
+`.assets` folder beside the executable. Add this entry to `plugins` in your
+project or global `opencode.json`:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    {
+      "package": "github:kool-dev/kool#poc/blood::path:plugins/opencode",
+      "options": {
+        "executable": "/absolute/path/to/kool/blood/kool",
+        "allowCopy": false
+      }
+    }
+  ]
+}
+```
+
+Use a trusted absolute path (`C:/path/to/kool/blood/kool.exe` on Windows)
+or omit `executable` if `kool` on the server's PATH is the Blood build.
+For local development use the absolute path to this plugin directory as
+`package`. The plugin targets OpenCode 2.6.7. Use `/reload` to force a reload.
+
+**The last registered worktree strategy wins.** Put Kool after Rift to keep
+Rift available for removing its existing workspaces. OpenCode retains each
+workspace's original owner. With multiple plugins enabled, their create tools
+all use OpenCode's selected strategy. Remove the Kool entry to restore the
+previous strategy after cleaning up Kool copies.
+
+## Use
+
+Ask OpenCode to “create a Kool workspace named `feature` and move this session
+into it.” Creation and session movement are separate operations. The create
+tool uses the checkout containing the session, even from a subdirectory.
+OpenCode's generic creation command defaults to the canonical checkout.
+Use the primary checkout or a Kool copy as the source. Linked Git worktrees
+and starting refs are unsupported. Choose a unique name per project.
+
+Kool keeps copies beside the original project in `.PROJECT.kool-workspaces/`,
+even when OpenCode suggests a different location. Copies include `.git`,
+uncommitted changes, ignored files and secrets. Creating from a copy makes
+an independent sibling. Kool always includes ignored files; `allowCopy` only
+controls whether to allow full file copies if cloning fails. Enable it on
+NTFS and other filesystems without cloning, accounting for disk usage.
+
+`kool.list` refreshes OpenCode's inventory, including copies created from the
+CLI. Move your session back to the source before asking for removal. Save
+changes and push local commits first. `kool.remove` requires the absolute
+directory and `force: true`, checks `kool.remove` permissions, and refuses
+the current session's workspace. Check for other sessions using it yourself.
+Kool runs its normal stop and cleanup logic. Rift hooks do not run.
+
+## Test
+
+From this directory after building Kool:
+
+```sh
+bun install --frozen-lockfile
+bun run typecheck
+bun test
+python3 test_host.py
+```
+
+The last test needs Git and OpenCode on PATH. It uses a disposable Linux
+home and standalone OpenCode servers to verify persistent inventory, discovery,
+creation from a copy, and removal without changing your OpenCode settings.
