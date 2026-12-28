@@ -7,6 +7,7 @@ permissions:
   contents: read
 jobs:
   native:
+    name: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -36,7 +37,7 @@ jobs:
           python -c "import hashlib,pathlib; assert hashlib.sha256(pathlib.Path('$file').read_bytes()).hexdigest() == '${{ matrix.sha256 }}'"
           mkdir compiler
           case "$file" in
-            *.zip) unzip -q "$file" -d compiler ;;
+            *.zip) python -m zipfile -e "$file" compiler ;;
             *) tar xzf "$file" -C compiler ;;
           esac
           python -c "from pathlib import Path; print(next(p.parent.resolve() for p in Path('compiler').rglob('*') if p.is_file() and p.name in ['blood','blood.exe']))" >> "$GITHUB_PATH"
@@ -44,6 +45,7 @@ jobs:
         shell: bash
         run: |
           cd blood
+          blood pkg fetch
           blood check
           blood test
           if [ "$RUNNER_OS" = Linux ]; then

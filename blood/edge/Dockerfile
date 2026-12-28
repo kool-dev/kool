@@ -13,9 +13,7 @@ RUN set -eu; \
     tar xzf compiler.tar.gz -C /opt/blood; \
     ln -s "$(find /opt/blood -name blood -type f | head -1)" /usr/local/bin/blood
 WORKDIR /src
-COPY package.blood package.lock ./
-RUN blood pkg fetch
-COPY *.blood package.sh ./
+COPY *.blood package.lock package.sh ./
 RUN sh package.sh /out
 
 FROM scratch

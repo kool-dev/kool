@@ -10,6 +10,7 @@ case "$(uname -sm)" in
 esac
 exe=kool
 if test "$platform" = windows-amd64; then exe=kool.exe; fi
+blood pkg fetch
 blood build --release -o "$exe"
 here=$PWD
 stage=$(mktemp -d "$here/.assets.XXXXXX")
