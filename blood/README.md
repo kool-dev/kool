@@ -1,6 +1,6 @@
 # Kool in Blood
 
-This directory contains the Blood port of Kool for Linux, macOS and Windows. All 18 command groups have
+This directory contains the Blood port of Kool for Linux, macOS and Windows. All 18 original command groups have
 Blood implementations. Building and running it requires no Go executable.
 The Go application at the repository root remains the reference implementation
 and the default release. The two implementations have known behavioral differences.
@@ -42,6 +42,79 @@ HTTPS certificate issuance uses `openssl`. `proxy trust` uses sudo and
 `update-ca-certificates` on Debian-style Linux, sudo and `security` on macOS,
 or `certutil.exe` for the current Windows user. `compose` and `kubectl` pass through to the local
 CLIs; the latter uses your current Kubernetes context.
+
+## Local agent support
+
+Run these from the project root using the Blood build:
+
+```sh
+kool guide                       # short overview
+kool guide list --json           # offline topic index
+kool guide workspaces            # one workflow
+kool skill                       # preview the bundled instructions
+kool skill install               # create .agents/skills/kool-mcp/SKILL.md
+```
+
+The [skill](../skills/kool-mcp/SKILL.md) directs agents to the relevant guide
+on demand. Installation is offline and refuses to overwrite an existing skill.
+For agents using a different skill directory, copy the preview to their
+`kool-mcp/SKILL.md`. `kool agents install` continues to use the hosted skill
+catalog and the remote, OAuth-based Kool Cloud server.
+
+### MCP over stdio
+
+`kool mcp` serves one trusted checkout per process. It uses Blood's `mcp`
+and `mcp.stdio` packages and the same project, Compose, workspace and Cloud
+logic as the CLI. It accepts newline-delimited JSON-RPC on stdin. stdout is
+reserved for protocol messages. Successful tools return `structuredContent`
+with a JSON text fallback. No network listener is opened.
+
+For OpenCode v2, run this in the desired project, substituting the absolute
+path to your built executable:
+
+```sh
+opencode mcp add kool-local -- /absolute/path/to/kool mcp
+opencode mcp list
+```
+
+For clients using `mcpServers`, pin the working directory explicitly:
+
+```json
+{
+  "mcpServers": {
+    "kool-local": {
+      "command": "/absolute/path/to/kool",
+      "args": ["-w", "/absolute/path/to/project", "mcp"]
+    }
+  }
+}
+```
+
+Use `kool.exe` on Windows. Keep the local server name distinct from the
+hosted `kool` server. Check `project_info` after moving a session. The
+[OpenCode plugin](../plugins/opencode/README.md) handles native worktree
+selection and inventory; the MCP server stays in its launch directory.
+
+| Server flags | Available tools |
+| --- | --- |
+| Default | `project_info`, `guide`, `preset_list`, `recipe_list`, `script_list`, `worktree_list`, `status`, `logs`, `proxy_list`, `proxy_status` |
+| `--allow-workspaces` | `worktree_create`, `worktree_remove` |
+| `--allow-run` | `start`, `stop`, `restart`, `script_run` |
+| `--cloud` | `deployments` (status by numeric `id`), `cloud_logs` |
+| `--cloud --allow-deploy` | `deploy` (requires `domain`) |
+
+Append flags after `mcp`. Enable only what you need. Mutating tools require
+`confirm: true`. Enforce user approval in the client too: the model can supply
+that argument. Scripts can run arbitrary host commands with inherited
+credentials, including Cloud commands. Workspace removal can run Compose
+teardown. Only use trusted configuration and projects. Logs and script output
+may contain secrets. `script_list` returns names only.
+
+Calls run sequentially. `logs` and `cloud_logs` accept `tail` from 1 to 500
+(default 25). Captured script and log commands have a 120-second budget per
+step and a 256 KiB combined output limit per call. Deployments can take
+longer; a client timeout does not roll back changes. Check the deployment
+status before retrying. The server provides no interactive terminal.
 
 ## Copy-on-write workspaces
 
@@ -162,6 +235,7 @@ python3 blood/test_cloud.py
 python3 blood/test_kubernetes.py
 python3 blood/test_services.py
 python3 blood/test_workspaces.py
+python3 blood/test_mcp.py
 python3 blood/test_edge.py
 ```
 
@@ -190,7 +264,7 @@ also compares help and generated shell completion scripts when `kool-go` exists.
 ## Benchmark
 
 Linux x86-64, Go reference `08bb135`, Blood 0.0.23, both release builds.
-`benchmark.py` checks stdout equality (excluding the new workspace help line), compiles a Blood launcher and
+`benchmark.py` checks stdout equality (excluding the new help entries), compiles a Blood launcher and
 alternates execution order. Each cell shows median wall time and median
 peak RSS across 102 runs per program after six warmups. The scripts invoke
 `echo hello` and real `docker compose version`. The latter includes Docker's
@@ -198,19 +272,19 @@ own startup and memory. No daemon operations or network requests are timed.
 
 | Command | Blood | Go |
 | --- | ---: | ---: |
-| `--version` | 0.835 ms / 3.19 MiB | 3.973 ms / 14.21 MiB |
-| `--help` | 0.876 ms / 3.05 MiB | 4.272 ms / 14.34 MiB |
-| `run --json` | 1.112 ms / 3.45 MiB | 4.838 ms / 14.34 MiB |
-| `run bench` | 1.361 ms / 3.45 MiB | 6.671 ms / 14.59 MiB |
-| `run compose` | 57.982 ms / 27.54 MiB | 64.730 ms / 27.59 MiB |
+| `--version` | 0.868 ms / 3.33 MiB | 4.392 ms / 14.21 MiB |
+| `--help` | 0.872 ms / 3.25 MiB | 4.139 ms / 14.34 MiB |
+| `run --json` | 1.119 ms / 3.66 MiB | 5.359 ms / 14.34 MiB |
+| `run bench` | 1.539 ms / 3.56 MiB | 7.661 ms / 14.59 MiB |
+| `run compose` | 70.481 ms / 27.73 MiB | 77.721 ms / 27.77 MiB |
 
-The Blood executable was 1,812,880 bytes. Assets including the compressed
-listener image added 2,147,232 bytes for a total of 3,960,112 bytes (3.78 MiB),
+The Blood executable was 2,222,480 bytes. Assets including the compressed
+listener image added 2,154,139 bytes for a total of 4,376,619 bytes (4.17 MiB),
 versus 18,530,464 bytes (17.67 MiB)
 for Go with embedded assets. Sizes exclude external tools and filesystem
 allocation overhead and Docker's imported image. The compressed Blood
-distribution was 2,835,747 bytes. The Blood implementation spans 29 files
-and 3,806 lines excluding tests, comments, blank lines and the benchmark
+distribution was 3,031,419 bytes. The Blood implementation spans 32 files
+and 4,168 lines excluding tests, comments, blank lines and the benchmark
 launcher, compared with 21,875 lines for Go.
 
 `python3 blood/benchmark_local.py` additionally needs Btrfs, `btrfs-progs`,
