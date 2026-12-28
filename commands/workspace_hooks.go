@@ -7,10 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 	"kool-dev/kool/core/parser"
 	"kool-dev/kool/core/workspace"
 )
@@ -25,29 +23,9 @@ func workspaceHooks(cmd *cobra.Command, source string) (workspace.Hooks, error) 
 	if err != nil {
 		return nil, err
 	}
-	if len(cfg.Hooks) == 0 {
-		return nil, nil
-	}
-	commands := map[string][]string{}
-	for event, node := range cfg.Hooks {
-		switch event {
-		case "precreate", "postcreate", "preremove", "postremove":
-		default:
-			return nil, fmt.Errorf("unknown workspace hook %q", event)
-		}
-		steps := node.Content
-		if node.Kind != yaml.SequenceNode {
-			steps = []*yaml.Node{&node}
-		}
-		for i, step := range steps {
-			if step.Kind == yaml.MappingNode && len(step.Content) == 2 && step.Content[0].Value == "run" {
-				step = step.Content[1]
-			}
-			if step.Kind != yaml.ScalarNode || step.ShortTag() != "!!str" || strings.TrimSpace(step.Value) == "" {
-				return nil, fmt.Errorf("hooks.%s step %d: expected a command or run: COMMAND", event, i+1)
-			}
-			commands[event] = append(commands[event], step.Value)
-		}
+	commands, err := cfg.Workspaces.HookCommands()
+	if err != nil || len(commands) == 0 {
+		return nil, err
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -75,7 +53,7 @@ func workspaceHooks(cmd *cobra.Command, source string) (workspace.Hooks, error) 
 			// Keep workspace paths and JSON on stdout machine-readable.
 			child.Stdout, child.Stderr = cmd.ErrOrStderr(), cmd.ErrOrStderr()
 			if err := child.Run(); err != nil {
-				return fmt.Errorf("hooks.%s step %d: %w", event, i+1, err)
+				return fmt.Errorf("workspaces.hooks.%s step %d: %w", event, i+1, err)
 			}
 		}
 		return nil

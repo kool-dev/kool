@@ -82,7 +82,7 @@ func InitEnvironmentVariables(envStorage EnvStorage) {
 	if workspaceErr != nil {
 		envStorage.Set("KOOL_WORKSPACE_ERROR", workspaceErr.Error())
 	}
-	if config != nil && len(config.Workspaces) > 0 {
+	if config != nil && len(config.Workspaces.Services) > 0 {
 		envStorage.Set("KOOL_WORKSPACES_ENABLED", "true")
 		if source != "" {
 			if envStorage.Get("KOOL_WORKSPACE_PATH") != envDirectory || envStorage.Get("KOOL_WORKSPACE_PROVIDER") != "kool" {

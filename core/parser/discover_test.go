@@ -58,7 +58,7 @@ func TestLoadKoolYaml(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if len(parsed.Workspaces) != 1 || parsed.Workspaces[0] != "app" {
+	if services := parsed.Workspaces.Services; len(services) != 1 || services[0] != "app" {
 		t.Errorf("expected workspaces [app], got %v", parsed.Workspaces)
 	}
 }

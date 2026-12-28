@@ -38,7 +38,7 @@ func configuredWorkspaceServices(env environment.EnvStorage) []string {
 	if err != nil {
 		return nil
 	}
-	services := append([]string(nil), config.Workspaces...)
+	services := append([]string(nil), config.Workspaces.Services...)
 	sort.Strings(services)
 	return services
 }

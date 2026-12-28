@@ -23,7 +23,7 @@ func stopCopy(path string) error {
 	if err != nil {
 		return err
 	}
-	if len(cfg.Workspaces) == 0 {
+	if len(cfg.Workspaces.Services) == 0 {
 		return nil
 	}
 	return shell.RecursiveCall([]string{"-w", path, "stop"}, strings.NewReader(""), io.Discard, os.Stderr)

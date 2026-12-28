@@ -96,12 +96,12 @@ type workspaceComposeConfig struct {
 
 func initWorkspaceCompose(envStorage EnvStorage, workDir string) []string {
 	koolConfig := loadKoolConfig(workDir)
-	if koolConfig == nil || len(koolConfig.Workspaces) == 0 {
+	if koolConfig == nil || len(koolConfig.Workspaces.Services) == 0 {
 		return nil
 	}
-	unique := make(map[string]bool, len(koolConfig.Workspaces))
+	unique := make(map[string]bool, len(koolConfig.Workspaces.Services))
 	var selected []string
-	for _, service := range koolConfig.Workspaces {
+	for _, service := range koolConfig.Workspaces.Services {
 		if service != "" && !unique[service] {
 			selected = append(selected, service)
 			unique[service] = true

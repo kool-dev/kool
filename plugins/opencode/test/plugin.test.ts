@@ -51,7 +51,7 @@ test("tools use session checkout, protect active and foreign workspaces, and req
     expect([...tools.keys()].sort()).toEqual(["worktree_create", "worktree_list", "worktree_remove"])
     const run = (action: string, args = {}) => tools.get(`worktree_${action}`)!(args, { sessionID: "session" })
     expect((await run("list")).output.workspaces).toEqual([])
-    await writeFile(path.join(root, "kool.yml"), "hooks: {precreate: 'exit 1', preremove: 'exit 1'}")
+    await writeFile(path.join(root, "kool.yml"), "workspaces: {hooks: {precreate: 'exit 1', preremove: 'exit 1'}}")
     const trusted = strategy({ executable, allowCopy: true, allowHooks: true })
     await expect(trusted.create({ sourceDirectory: root, directory: "blocked" }, context)).rejects.toThrow("precreate")
     const first = (await run("create", { name: "first" })).output.directory

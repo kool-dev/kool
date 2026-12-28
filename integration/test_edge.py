@@ -67,9 +67,10 @@ services:
                 with socket.socket() as s:
                     s.bind(("127.0.0.1", 0))
                     port = s.getsockname()[1]
-                (project / "kool.yml").write_text(f"""workspaces: [app]
-hooks:
-  postcreate: '"$KOOL_EXE" start app'
+                (project / "kool.yml").write_text(f"""workspaces:
+  services: [app]
+  hooks:
+    postcreate: '"$KOOL_EXE" start app'
 proxy:
   domain: demo.test
   https: {str(tls).lower()}

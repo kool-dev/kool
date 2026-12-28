@@ -21,19 +21,26 @@ source. This stops configured workspace services and permanently discards the co
 
 ## Kool workspace hooks
 
-Add `hooks` to `kool.yml` or `kool.yaml`. Each phase accepts a shell command
-or an ordered list. Steps can be strings or `run` entries.
+Use `workspaces: [app, node]` for services alone. To add lifecycle commands,
+expand `workspaces` in `kool.yml` or `kool.yaml`:
 
 ```yaml
-workspaces: [app]
-hooks:
-  precreate: git status --short
-  postcreate:
-    - run: kool start app
-    - kool status
-  preremove: git status --short
-  postremove: echo "Workspace removed"
+workspaces:
+  services: [app, node]
+  hooks:
+    precreate: git status --short
+    postcreate:
+      - run: kool start app
+      - kool status
+    preremove: git status --short
+    postremove: echo "Workspace removed"
 ```
+
+Omit `services` or use `services: []` for hooks without Compose isolation.
+Each phase accepts a shell command or a list of commands. Steps can be strings
+or `run` entries. `hooks` also accepts a list of phase mappings, such as
+`[{postcreate: kool start}, {postcreate: kool status}]`. Repeated steps for
+one phase run in declaration order. Only `workspaces.hooks` triggers commands.
 
 | Phase | Working directory | Timing |
 | --- | --- | --- |
@@ -133,7 +140,7 @@ scripts:
   # Existing scripts remain here.
 ```
 
-Both features are opt-in: a non-empty `workspaces` list enables detection; `proxy` enables managed routes.
+Both features are opt-in: a non-empty service list in `workspaces` or `workspaces.services` enables Compose isolation; `proxy` enables managed routes.
 
 A port uses `listen:target`:
 

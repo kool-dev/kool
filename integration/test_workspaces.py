@@ -90,36 +90,41 @@ with (source / 'trace').open('a') as f:
     f.write(event + ' ')
 print('hook diagnostic')
 """)
-    config.write_text("""hooks:
-  precreate: python hook.py
-  postcreate:
-    - run: python hook.py
-    - python hook.py
-  preremove: python hook.py
-  postremove: python hook.py
+    config.write_text("""workspaces:
+  services: []
+  hooks:
+    - precreate: python hook.py
+    - postcreate:
+        - run: python hook.py
+        - python hook.py
+    - preremove: python hook.py
+    - postremove: python hook.py
 """)
     create = ["workspace", "create", "topic", "--copy", "--output=json"]
     remove = ["workspace", "remove", "topic", "--force"]
     copy = Path(json.loads(run(project, *create)))
-    (copy / "kool.yml").write_text("hooks: {preremove: 'exit 1'}")
+    (copy / "kool.yml").write_text("workspaces: {hooks: {preremove: 'exit 1'}}")
     run(project, "workspace", "remove", "topic", ok=False)
     run(project, *remove)
     assert trace.read_text() == 'precreate postcreate postcreate preremove postremove '
-    config.write_text("hooks: {precreate: 'exit 1'}")
+    config.write_text("workspaces: {hooks: {precreate: 'exit 1'}}")
     run(project, *create, ok=False)
     assert not copy.exists()
-    config.write_text("hooks: {postcreate: 'exit 1'}")
+    config.write_text("workspaces: {hooks: {postcreate: 'exit 1'}}")
     run(project, *create, ok=False)
     assert Path(run(project, "workspace", "list")).samefile(copy)
-    config.write_text("hooks: {preremove: 'exit 1'}")
+    config.write_text("workspaces: {hooks: {preremove: 'exit 1'}}")
     run(project, *remove, ok=False)
     assert copy.exists()
-    config.write_text("hooks: {postremove: 'exit 1'}")
+    config.write_text("workspaces: {hooks: {postremove: 'exit 1'}}")
     run(project, *remove, ok=False)
     assert not copy.exists() and not run(project, "workspace", "list")
-    config.write_text("hooks: {precreate: 'exit 1', preremove: 'exit 1'}")
+    config.write_text("workspaces: {hooks: {precreate: 'exit 1', preremove: 'exit 1'}}")
     run(project, *create, "--no-hooks")
     run(project, *remove, "--no-hooks")
+    config.write_text("hooks: {precreate: 'exit 1', preremove: 'exit 1'}")
+    run(project, *create)
+    run(project, *remove)
 
 
 def main():
