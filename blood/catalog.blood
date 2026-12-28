@@ -73,10 +73,10 @@ priv fn reference(args: Vec<str>, exe: str) -> Option<str> needs { std.sys.Fs } 
 }
 
 priv fn project_root(home: str) -> str needs { std.sys.Fs } {
-    let cwd = std.sys.Fs.resolve(".") ?? "."
+    let cwd = host_path(std.sys.Fs.resolve(".") ?? ".")
     let dir = cwd.clone()
     let marker = ""
-    while dir != "/" && dir != "." && dir != home && !home.starts_with("$dir/") {
+    while project_path(dir) && dir != home && !home.starts_with("$dir/") {
         if std.sys.Fs.exists("$dir/.git") ?? false { return dir }
         if marker.is_empty() {
             for file in ["kool.yml", "kool.yaml", "docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"] {

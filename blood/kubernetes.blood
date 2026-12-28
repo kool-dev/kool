@@ -26,7 +26,6 @@ priv fn kubeconfig(body: std.json.Value) -> Option<str> {
 priv fn remote(args: Vec<str>, env: std.sys.EnvMap) -> Plan
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let logs = args[1] == "logs"
-    if !std.os.linux() { return .Invalid }
     let .Some(tool) = std.sys.which("kubectl", .BinaryOnly) else { return .Invalid }
     let domain = get(env, "KOOL_DEPLOY_DOMAIN")
     let cluster = get(env, "KOOL_CLOUD_CLUSTER")
@@ -62,12 +61,13 @@ priv fn remote(args: Vec<str>, env: std.sys.EnvMap) -> Plan
     if target.is_empty() || target.starts_with("-") { return .Error("Invalid cluster resource") }
     let cmd: Vec<str> = []
     if logs {
-        cmd = [tool, "--kubeconfig", "/dev/stdin", "logs"]
+        cmd = [tool, "--kubeconfig", if std.os.windows() { "" } else { "/dev/stdin" }, "logs"]
         if follow { cmd.push("-f") }
         if tail > 0 { cmd.push("--tail"); cmd.push("$tail") }
-    } else if !std.sys.Stdio.is_tty(0) {
-        // A private temporary kubeconfig in tmpfs leaves binary stdin untouched.
+    } else if std.os.windows() || !std.sys.Stdio.is_tty(0) {
+        // A private temporary kubeconfig leaves binary stdin untouched.
         cmd = [tool, "--kubeconfig", "", "exec", "-i"]
+        if std.sys.Stdio.is_tty(0) { cmd.push("-t") }
     } else {
         // Keep the pipe on descriptor 3 and restore the terminal for kubectl.
         cmd = ["/bin/sh", "-c", "exec 3<&0; exec </dev/tty; exec \"$$@\"", "kool",
@@ -89,7 +89,7 @@ priv fn kubectl(argv: Vec<str>, config: str, move env: std.sys.EnvMap) -> u8
     env = std.sys.EnvMap.unset(move env, "KOOL_API_TOKEN")
     env = std.sys.EnvMap.unset(move env, "KUBECONFIG")
     if argv.len() >= 3 && argv[2].is_empty() {
-        let .Some(path) = capture(["mktemp", "/dev/shm/kool-config.XXXXXXXX"]) else { return 1 }
+        let .Some(path) = kube_temp(env) else { return 1 }
         defer cleanup(path)
         if !save_text(path, config) { return 1 }
         let cmd = argv.clone()
@@ -101,4 +101,10 @@ priv fn kubectl(argv: Vec<str>, config: str, move env: std.sys.EnvMap) -> u8
     let pipe = std.sys.spawn_stdin_raw(raw_command(argv, env), opts)?
     pipe.write_all(config) catch { err => { pipe.abort(); fail err } }
     exit_code(pipe.close_exit()?)
+}
+
+priv fn kube_temp(env: std.sys.EnvMap) -> Option<str> needs { std.sys.Fs } {
+    let tmp = env.clone()
+    if std.os.linux() && !put(mut tmp, "TMPDIR", "/dev/shm") { return .None }
+    temporary_file(tmp, "kubeconfig")
 }

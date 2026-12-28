@@ -92,7 +92,7 @@ priv fn install_agents(args: Vec<str>, env: std.sys.EnvMap) -> Plan needs { std.
     if all && !agents.is_empty() { return .Error("Choose --all or --agent") }
     let home = get(env, "HOME")
     let root = if global { home.clone() } else { project_root(home) }
-    if !root.starts_with("/") || root == "/" || (!global && (root == home || home.starts_with("$root/"))) { return .Error("Choose a project directory") }
+    if !project_path(root) || (!global && (root == home || home.starts_with("$root/"))) { return .Error("Choose a project directory") }
     if agents.is_empty() {
         for name in known {
             if all || (std.sys.Fs.exists("$root/.$name") ?? false) { agents.push(name.clone()) }

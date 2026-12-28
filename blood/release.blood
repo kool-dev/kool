@@ -39,9 +39,9 @@ priv fn push_images(env: std.sys.EnvMap, target: std.json.Value, builds: Map<str
     for name in builds.keys() {
         let .Some(options) = builds.get_view(name) else { return false }
         let ref = "$registry/$repo:$name-$tag"
-        let .Some(meta) = capture(["mktemp"]) else { return false }
+        let .Some(meta) = temporary_file(env, "build.json") else { return false }
         defer cleanup(meta)
-        let cmd: Vec<str> = ["/bin/sh", "-c", "exec \"$$@\" >&2", "kool", "docker", "buildx", "build",
+        let cmd: Vec<str> = ["docker", "buildx", "build",
             "-t", ref.clone(), "--platform", platform.clone(), "--metadata-file", meta.clone(), "--push"]
         if no_cache { cmd.push("--no-cache") }
         cmd.push("--cache-to=type=inline")
@@ -50,7 +50,10 @@ priv fn push_images(env: std.sys.EnvMap, target: std.json.Value, builds: Map<str
             if previous.starts_with("$registry/$repo:$name-") && !previous.contains(",") { cmd.push("--cache-from=type=registry,ref=$previous") }
         }
         append(mut cmd, options, 0)
-        if child(cmd, clean) != 0 { return false }
+        let opts = inherited()
+        opts.stdout = .Null
+        let status = std.sys.run_raw_inherit(raw_command(cmd, clean), opts) ?? { return false }
+        if exit_code(status) != 0 { return false }
         let digest = string_field(file_json(meta), "containerimage.digest")
         let record = "{\"ref\":${std.json.encode(ref)},\"source\":\"built\",\"platform\":${std.json.encode(platform)},\"cache\":\"inline\",\"digest\":${std.json.encode(digest)}}"
         images.insert(name.clone(), std.json.decode<std.json.Value>(record) ?? .Null)
@@ -62,7 +65,7 @@ priv fn logout_registry(env: std.sys.EnvMap, registry: str) needs { std.sys.Proc
     let _ = captured(["docker", "logout", registry.clone()], env)
 }
 
-priv fn release(args: Vec<str>, env: std.sys.EnvMap) -> Plan needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn release(args: Vec<str>, env: std.sys.EnvMap) -> Plan needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     let build = args[1] == "build"
     let domain = get(env, "KOOL_DEPLOY_DOMAIN")
     let json = get(env, "KOOL_OUTPUT") == "json"
@@ -157,12 +160,12 @@ priv fn release(args: Vec<str>, env: std.sys.EnvMap) -> Plan needs { std.sys.Fs,
         if !platform.is_empty() { payload.push("&platform=${form(platform)}") }
         request(env, "POST", "build/create", payload)
     } else {
-        let .Some(archive) = capture(["mktemp"]) else { return .Error("Cannot create temporary archive") }
+        let .Some(archive) = temporary_file(env, "deploy.tar.gz") else { return .Error("Cannot create temporary archive") }
         defer cleanup(archive)
         let tar: Vec<str> = ["tar", "-czf", archive.clone(), "--"]
-        let cwd = std.sys.Fs.resolve(".") ?? ""
+        let cwd = host_path(std.sys.Fs.resolve(".") ?? "")
         for path in files {
-            let resolved = std.sys.Fs.resolve(path) ?? ""
+            let resolved = host_path(std.sys.Fs.resolve(path) ?? "")
             let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => { return .Error("Cannot read $path") } }
             if stat.kind != .File || !resolved.starts_with("$cwd/") { return .Error("Expected a regular file in the project") }
             tar.push(resolved[cwd.len()+1..resolved.len()].clone())
@@ -223,7 +226,7 @@ priv fn release(args: Vec<str>, env: std.sys.EnvMap) -> Plan needs { std.sys.Fs,
             return .Print(output)
         }
         if state == "failed" || state == "cancelled" || state == "timedout" { return .Error("Deployment $id $state") }
-        if capture(["sleep", "2"]) is .None { break }
+        std.sys.Clock.sleep(std.time.seconds(2))
     }
     .Error("Stopped waiting for deployment $id. Check its status on Kool.dev Cloud.")
 }

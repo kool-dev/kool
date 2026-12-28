@@ -38,7 +38,7 @@ priv fn temporary_file(env: std.sys.EnvMap, suffix: str) -> Option<str> needs { 
     if dir.is_empty() { return .None }
     let (pid, nonce) = std.sys.Fs.temp_seed(suffix)
     let path = "${host_path(dir)}/kool-$pid-$nonce-$suffix"
-    let fd = std.sys.Fs.open(path, .ReadWriteCreateNew) ?? { return .None }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, 384) ?? { return .None }
     std.sys.Fs.close_quiet(move fd)
     .Some(path)
 }

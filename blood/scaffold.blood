@@ -146,7 +146,12 @@ priv fn actions(mut s: Scaffold, doc: yaml.Doc, list: yaml.NodeId, depth: u64) -
         } else if field(doc, id, "replace") == "JAVA_VERSION $$JAVA_VERSION" {
             let .Some(java) = s.answers.get_view("JAVA_VERSION") else { return false }
             if (std.num.parse_u64(java) ?? 0) == 0 { return false }
-            s.steps.push(["sed", "-i", "s/JAVA_VERSION/$java/g", "${s.folder}/docker-compose.yml", "${s.folder}/kool.yml"])
+            let edit: Vec<str> = ["sed", "-i"]
+            if std.os.macos() { edit.push("") }
+            edit.push("s/JAVA_VERSION/$java/g")
+            edit.push("${s.folder}/docker-compose.yml")
+            edit.push("${s.folder}/kool.yml")
+            s.steps.push(move edit)
         } else if doc.get(id, "copy") is .Some(_) || doc.get(id, "merge") is .Some(_) {
             let merge = doc.get(id, "merge") is .Some(_)
             if !assets(mut s, doc, id, merge) { return false }

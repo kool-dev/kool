@@ -75,7 +75,7 @@ priv fn replace(argv: Vec<str>, env: std.sys.EnvMap) -> u8
 }
 
 priv fn plan(args: Vec<str>, exe: str, env: std.sys.EnvMap) -> Plan
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, FileClone, std.os.Libc } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock, FileClone, std.os.Libc } {
     if args.is_empty() { return .Invalid }
     let name = args[0]
     if name == "workspace" {
@@ -113,7 +113,7 @@ priv fn plan(args: Vec<str>, exe: str, env: std.sys.EnvMap) -> Plan
     local_command(args, env)
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.sys.Signals }
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.sys.Signals, std.sys.Clock }
     fails { std.sys.IoError } {
     let args = std.os.args()
     let exe = host_path(std.sys.Process.self_path()?)

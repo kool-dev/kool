@@ -80,7 +80,7 @@ priv fn tunnel_info(session: std.json.Value, port: u64, options: TunnelOptions) 
 }
 
 priv fn tunnel(args: Vec<str>, env: std.sys.EnvMap) -> u8
-    needs { std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Signals, std.sys.Fs } fails { std.sys.IoError } {
     let .Some(options) = tunnel_options(args, env) else { std.sys.Stdio.eprintln("Specify a service and domain, or --database"); return 1 }
     let watcher = std.sys.Signals.open([.Int, .Term, .Hup])?
     let code = serve_tunnel(options, env, watcher)
@@ -93,7 +93,7 @@ priv fn close_tunnel(id: str, env: std.sys.EnvMap) needs { std.sys.Process, std.
 }
 
 priv fn serve_tunnel(options: TunnelOptions, env: std.sys.EnvMap, watcher: std.sys.SignalWatcher) -> u8
-    needs { std.sys.Process, std.sys.Stdio, std.sys.Signals } {
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Signals, std.sys.Fs } {
     let .Print(raw) = request(env, "POST", "tunnel", options.payload) else { std.sys.Stdio.eprintln("Cannot open tunnel"); return 1 }
     let session = std.json.decode<std.json.Value>(raw) ?? .Null
     let id = string_field(session, "id")
@@ -117,14 +117,20 @@ priv fn serve_tunnel(options: TunnelOptions, env: std.sys.EnvMap, watcher: std.s
             let port = number_field(kube, "port")
             if !slug(pod) || port == 0 || port > 65535 { return 1 }
             let mapping = if local == 0 { ":$port" } else { "$local:$port" }
-            let cmd = std.sys.argv_command(["kubectl", "--kubeconfig", "/dev/stdin", "port-forward", "--address", "127.0.0.1", "pod/$pod", mapping])
+            let file = if std.os.windows() { kube_temp(clean) ?? { return 1 } } else { "" }
+            defer cleanup(file)
+            if !file.is_empty() && !save_text(file, config) { return 1 }
+            let location = if file.is_empty() { "/dev/stdin" } else { file.clone() }
+            let cmd = std.sys.argv_command(["kubectl", "--kubeconfig", location, "port-forward", "--address", "127.0.0.1", "pod/$pod", mapping])
             cmd.env = .Some(environment(clean))
             let opts = inherited()
             opts.stdin = .Pipe
             opts.stdout = .Capture
             opts.stderr = .Null
             let proc = std.sys.spawn_io(cmd, opts) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Cannot launch kubectl"); return 1 } }
-            proc.write_all(config) catch { std.sys.IoError { .. } => { proc.abort(); return 1 } }
+            if file.is_empty() {
+                proc.write_all(config) catch { std.sys.IoError { .. } => { proc.abort(); return 1 } }
+            }
             proc.close_stdin()
             let buffer = std.bytes.Bytes.new()
             let _ = proc.read_stdout_within(mut buffer, 10000000000) ?? 0

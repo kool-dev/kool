@@ -41,7 +41,7 @@ priv fn save_credentials(dir: str, api: str, logins: std.json.Value, entry: std.
     true
 }
 
-priv fn device_login(env: std.sys.EnvMap, browser: bool) -> Plan needs { std.sys.Process, std.sys.Stdio } {
+priv fn device_login(env: std.sys.EnvMap, browser: bool) -> Plan needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     let start = request(env, "POST", "auth/device", capture(["uname", "-n"]) ?? "kool")
     let .Print(raw) = start else { return start }
     let body = std.json.decode<std.json.Value>(raw) ?? .Null
@@ -51,13 +51,14 @@ priv fn device_login(env: std.sys.EnvMap, browser: bool) -> Plan needs { std.sys
     let origin = get(env, "KOOL_API_URL").split("/")
     if origin.len() < 3 || !link.starts_with("${origin[0]}//${origin[2]}/") || !slug(code) || device.is_empty() { return .Error("Invalid device login response") }
     std.sys.Stdio.eprintln("Open $link in a browser and enter $code to approve this login.")
-    if browser && !get(env, "DISPLAY").is_empty() { let _ = capture(["xdg-open", link]) }
+    if browser && std.os.macos() { let _ = capture(["open", link]) }
+    else if browser && !get(env, "DISPLAY").is_empty() { let _ = capture(["xdg-open", link]) }
     let interval = number_field(body, "interval")
     let lifetime = number_field(body, "expires_in")
     if interval == 0 { interval = 5 }
     if lifetime == 0 { lifetime = 600 }
     while interval < lifetime && interval <= 600 {
-        if capture(["sleep", "$interval"]) is .None { return .Error("Login interrupted") }
+        std.sys.Clock.sleep(std.time.seconds(interval.to_i64()))
         lifetime -= interval
         let result = request(env, "POST", "auth/device/token", device)
         let .Print(text) = result else { return result }
@@ -71,7 +72,8 @@ priv fn device_login(env: std.sys.EnvMap, browser: bool) -> Plan needs { std.sys
 }
 
 priv fn login(args: Vec<str>, env: std.sys.EnvMap, dir: str, logins: std.json.Value, json: bool) -> Plan
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    if std.os.windows() { return .Error("Saved logins require POSIX permissions. Use KOOL_API_TOKEN or run Kool in WSL.") }
     let session = std.sys.EnvMap.unset(env.clone(), "KOOL_API_TOKEN")
     let api = get(env, "KOOL_API_URL")
     let previous = logins.get(api) ?? .Null
@@ -113,7 +115,7 @@ priv fn login(args: Vec<str>, env: std.sys.EnvMap, dir: str, logins: std.json.Va
     let label = string_field(info, if pasted { "name" } else { "token_name" })
     let expiry = string_field(info, "expires_at")
     let expires = if expiry.is_empty() { "null" } else { std.json.encode(expiry) }
-    let .Some(now) = capture(["date", "-u", "+%Y-%m-%dT%H:%M:%SZ"]) else { return .Error("Cannot read system time") }
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
     let fields = "\"api_url\":${std.json.encode(api)},\"kind\":${std.json.encode(kind)},\"token_name\":${std.json.encode(label)},\"expires_at\":$expires"
     let record = "{$fields,\"token\":${std.json.encode(token)},\"token_id\":$id,\"origin\":\"$origin\",\"user_name\":$name,\"user_email\":$email,\"created_at\":\"$now\"}"
     let entry = std.json.decode<std.json.Value>(record) ?? .Null
@@ -127,9 +129,9 @@ priv fn valid_token(token: str) -> bool {
     !token.is_empty() && !token.contains("\n") && !token.contains("\r")
 }
 
-priv fn cloud(args: Vec<str>, env: std.sys.EnvMap) -> Plan needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn cloud(args: Vec<str>, env: std.sys.EnvMap) -> Plan needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     let home = get(env, "HOME")
-    if !home.starts_with("/") { return .Error("Missing home directory") }
+    if !project_path(home) { return .Error("Missing home directory") }
     let url = get(env, "KOOL_API_URL")
     if url.is_empty() || get(env, "KOOL_ENV_FILE_KEYS").split(",").contains("KOOL_API_URL") { url = API.clone() }
     while url.ends_with("/") { url = url[0..url.len()-1].clone() }
@@ -140,7 +142,8 @@ priv fn cloud(args: Vec<str>, env: std.sys.EnvMap) -> Plan needs { std.sys.Env, 
     if fields[0] != "https:" && !(fields[0] == "http:" && (authority[0] == "localhost" || authority[0] == "127.0.0.1") &&
         (authority.len() == 1 || (authority.len() == 2 && port_number(authority[1]) > 0))) { return .Error("Cloud requires HTTPS except on loopback") }
     let dir = "$home/.kool"
-    let .Some(logins) = credentials(dir) else { return .Error("Check ~/.kool/credentials.json format and permissions (0600)") }
+    let .Some(logins) = if std.os.windows() { Option.Some(std.json.Value.Null) } else { credentials(dir) }
+        else { return .Error("Check ~/.kool/credentials.json format and permissions (0600)") }
     let saved = logins.get(url) ?? .Null
     let session = env.clone()
     if !put(mut session, "KOOL_API_URL", url) { return .Invalid }
@@ -149,9 +152,8 @@ priv fn cloud(args: Vec<str>, env: std.sys.EnvMap) -> Plan needs { std.sys.Env, 
     let expiry = string_field(saved, "expires_at")
     let valid = expiry.is_empty()
     if !valid {
-        let end = std.num.parse_u64(capture(["date", "--date=$expiry", "+%s"]) ?? "") ?? 0
-        let now = std.num.parse_u64(capture(["date", "+%s"]) ?? "") ?? 0
-        valid = now > 0 && end > now
+        let end = std.time.parse_rfc3339(expiry) ?? std.time.Timestamp { ns: 0 }
+        valid = end.ns > std.sys.Clock.wall().ns
     }
     if valid && !string_field(saved, "token").is_empty() { source = "login"; token = string_field(saved, "token") }
     let parts: Vec<str> = ["cloud"]

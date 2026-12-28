@@ -34,6 +34,21 @@ def verify(project, strict=False):
     assert (clone / "empty").stat().st_size == 0
     (clone / "ignored file").write_bytes(b"changed")
     assert data.stat().st_size > 1024
+    # Exercise the native child-process and Compose paths without Docker.
+    (clone / "probe.py").write_text(
+        "import os, pathlib\n"
+        "assert os.environ['KOOL_WORKSPACE_PROVIDER'] == 'kool'\n"
+        "assert os.environ['COMPOSE_PROJECT_NAME'].startswith('sample-workspace-topic-')\n"
+        "assert os.environ['KOOL_PROXY_HOST'] == 'topic.workspace.demo.test'\n"
+        "files = os.environ['COMPOSE_FILE'].split(os.pathsep)\n"
+        "assert len(files) == 2 and all(pathlib.Path(p).is_file() for p in files)\n"
+        "print(files[-1])\n")
+    (clone / "compose.yaml").write_text("name: sample\nservices: {app: {image: nginx}}\n")
+    config = clone / "kool.yml"
+    config.write_text("workspaces: [app]\nproxy: {domain: demo.test}\nscripts: {probe: 'python probe.py'}\n")
+    override = run(clone, "run", "probe")
+    assert override and not Path(override).exists()
+    config.unlink()
     run(project, "workspace", "create", "topic", ok=False)
     run(project, "workspace", "remove", "topic", ok=False)
     assert clone.exists()

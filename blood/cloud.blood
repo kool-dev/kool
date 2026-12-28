@@ -2,7 +2,7 @@ namespace kool
 
 priv const API: str = "https://kool.dev/api"
 
-priv fn cloud_command(args: Vec<str>, env: std.sys.EnvMap) -> Plan needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn cloud_command(args: Vec<str>, env: std.sys.EnvMap) -> Plan needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     if args.len() > 1 && args[1] == "tunnel" { return .Tunnel(args.clone(), env.clone()) }
     if args.len() > 1 && (args[1] == "deploy" || args[1] == "build") { return release(args, env) }
     if args.len() > 1 && (args[1] == "logs" || args[1] == "exec") { return remote(args, env) }
