@@ -92,8 +92,19 @@ esac
         run("stop")
         assert not route.read_text()
         (root / "kool.yml").write_text("workspaces: [app]\nscripts: {show: env}\n")
+        script = root / "executable"
+        tool(script, "exit 0\n")
+        (root / "hardlink").hardlink_to(script)
+        (root / "symlink").symlink_to("executable")
+        (root / "dangling").symlink_to("absent")
         source = root
         root = Path(run("workspace", "create", "feature", "--copy").strip())
+        assert (root / "hardlink").samefile(root / "executable")
+        assert not script.samefile(root / "executable")
+        assert (root / "symlink").readlink() == Path("executable")
+        assert (root / "dangling").readlink() == Path("absent")
+        assert (root / "executable").stat().st_mode == script.stat().st_mode
+        assert (root / "executable").stat().st_mtime_ns == script.stat().st_mtime_ns
         assert run("-w", str(source), "workspace", "list").strip() == str(root)
         variables = dict(line.split("=", 1) for line in run("run", "show").splitlines())
         assert variables["COMPOSE_PROJECT_NAME"].startswith("demo-workspace-feature-")

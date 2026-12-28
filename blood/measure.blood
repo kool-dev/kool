@@ -1,0 +1,37 @@
+namespace kool.measure
+
+// Keep Python out of the parent process so its RSS doesn't set a floor
+// for the Linux child peak. Alternate programs and discard six warmups.
+pub fn main() -> u8 needs { std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, std.os.Errno } {
+    let args = std.os.args()
+    if args.len() < 3 { return 1 }
+    let options = std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: .Null, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+    }
+    for i in 0..108 {
+        for j in 0..2 {
+            let index = (i + j) % 2
+            let command: Vec<str> = [args[index].clone()]
+            for k in 2..args.len() { command.push(args[k].clone()) }
+            let cmd = std.sys.argv_command(command)
+            let start = std.sys.Clock.now()
+            let child = std.sys.spawn_io(cmd, options)?
+            // Transfer reaping to wait4 so the counters belong to this child.
+            let pid = match child.detach() {
+                .Ok(value) => value,
+                .Err(error) => {
+                    let std.sys.IoDetachError { child: failed, .. } = error
+                    let _ = failed.abort()
+                    return 1
+                },
+            }
+            let (status, usage) = std.perf.wait4_rusage(pid.to_i32())?
+            let elapsed = std.sys.Clock.now() - start
+            if status != (std.sys.Exit.Code { code: 0 }) { return 2 }
+            let .Some(rss) = usage.peak_rss_bytes else { return 2 }
+            if i >= 6 { std.sys.Stdio.write_out("$index $elapsed $rss\n")? }
+        }
+    }
+    0
+}

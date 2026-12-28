@@ -74,7 +74,7 @@ priv fn replace(argv: Vec<str>, env: std.sys.EnvMap) -> u8
 }
 
 priv fn plan(args: Vec<str>, exe: str, env: std.sys.EnvMap) -> Plan
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, LinuxClone, std.os.Libc } {
     if args.is_empty() { return .Invalid }
     let name = args[0]
     if name == "workspace" {
@@ -162,7 +162,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
         env = project
     }
     defer cleanup(temporary)
-    match plan(argv, exe, env) {
+    let action = provide { LinuxClone, std.os.Libc } { plan(argv, exe, env) }
+    match action {
         .Invalid => { std.sys.Stdio.eprintln("Invalid command, options or configuration. See kool help."); 1 },
         .LogStream(cmd) => stream_logs(cmd, env)?,
         .Kubernetes(cmd, config) => kubectl(cmd, config, move env)?,

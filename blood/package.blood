@@ -3,6 +3,6 @@ Package {
     toolchain: "0.0.23"
     version: "0.1.0"
     entry: "kool.main"
-    ffi: .Some { value: Ffi { symbols: ["execve"] } }
+    ffi: .Some { value: Ffi { symbols: ["execve", "ioctl"] } }
     deps: [Dep { name: "yaml", source: .Blood }]
 }

@@ -1,13 +1,5 @@
 namespace edge
 
-extern service Transport {
-    fn run() -> i32 = "edge_run";
-}
-
-pub fn main() -> u8 {
-    provide { Transport } { if Transport.run() == 0 { 0 } else { 1 } }
-}
-
 // Each row is scheme, Docker alias, target port, owner, then hostnames.
 // Exact routes take priority over single-label wildcards.
 priv fn lookup(table: str, domain: str) -> Vec<str> {
@@ -28,19 +20,29 @@ priv fn lookup(table: str, domain: str) -> Vec<str> {
     fallback
 }
 
-// llhttp validates framing in the transport. Forward one request per connection,
-// replacing client-supplied forwarding headers at the loopback boundary.
-@export("edge_route")
-pub fn route(raw: [u8], config: [u8], tls: i32, mut out: [u8]) -> i32 {
+priv struct Target {
+    host: str = "",
+    port: u16 = 0,
+    request: str = "",
+    remaining: u64 = 0,
+    websocket: bool = false,
+    chunked: bool = false,
+}
+
+// Forward one request per connection. Normalize framing before it reaches
+// the backend and replace forwarding headers at the loopback boundary.
+priv fn route(raw: [u8], table: str, secure: bool, mut target: Target) -> u16 {
+    let parsed = http.parse_head(raw, raw.len(), http.ConnLimits { max_head: 65536, max_headers: 256 }) catch {
+        http.Rejected { status, .. } => { return status }
+    }
     let header = std.bytes.to_str(raw) catch { std.Malformed { .. } => { return 400 } }
-    let table = std.bytes.to_str(config) catch { std.Malformed { .. } => { return 503 } }
     let lines = header.split("\r\n")
     if lines.is_empty() { return 400 }
     let parts = lines[0].split(" ")
     if parts.len() != 3 || !parts[1].starts_with("/") || parts[0] == "CONNECT" { return 400 }
     let host = ""
     let upgrade = false
-    let connection = false
+    let length = false
     let request = "${lines[0]}\r\n"
     for i in 1..lines.len() {
         let line = lines[i]
@@ -52,12 +54,8 @@ pub fn route(raw: [u8], config: [u8], tls: i32, mut out: [u8]) -> i32 {
             if !host.is_empty() || value.is_empty() { return 400 }
             host = value.clone()
         }
-        if key == "connection" {
-            for token in std.text.ascii_lower_str(value).split(",") {
-                if token.trim() == "upgrade" { connection = true }
-            }
-            continue
-        }
+        if key == "connection" || key == "transfer-encoding" || key == "trailer" { continue }
+        if key == "content-length" { length = true; continue }
         if key == "upgrade" { upgrade = std.text.ascii_lower_str(value) == "websocket"; continue }
         if key.starts_with("x-forwarded-") || key == "forwarded" || key == "x-real-ip" ||
             key == "proxy-connection" || key == "keep-alive" || key == "proxy-authorization" { continue }
@@ -67,15 +65,20 @@ pub fn route(raw: [u8], config: [u8], tls: i32, mut out: [u8]) -> i32 {
     let domain = std.text.ascii_lower_str(host.split(":")[0])
     let row = lookup(table, domain)
     if row.is_empty() { return 404 }
-    let scheme = if tls == 1 { "https" } else { "http" }
+    let scheme = if secure { "https" } else { "http" }
     if row[0] != scheme { return 503 }
     request.push("X-Forwarded-Host: $host\r\nX-Forwarded-Proto: $scheme\r\nX-Forwarded-For: 127.0.0.1\r\n")
-    if upgrade && connection { request.push("Upgrade: websocket\r\nConnection: Upgrade\r\n\r\n") }
+    if parsed.chunked { request.push("Transfer-Encoding: chunked\r\n") }
+    else if length { request.push("Content-Length: ${parsed.content_length}\r\n") }
+    let websocket = upgrade && parsed.is_upgrade()
+    if websocket {
+        if parsed.chunked || parsed.content_length != 0 || parts[0] != "GET" { return 400 }
+        request.push("Upgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+    }
     else { request.push("Connection: close\r\n\r\n") }
-    let result = "${row[1]}\x00${row[2]}\x00$request\x00"
-    if result.len() > out.len() { return 431 }
-    for i in 0..result.len() { out[i] = result.byte(i) }
-    if upgrade && connection { 101 } else { 200 }
+    target = Target { host: row[1].clone(), port: std.num.parse_u16(row[2]) ?? 0, request,
+        remaining: parsed.content_length, chunked: parsed.chunked, websocket }
+    200
 }
 
 test "exact routes win and wildcards only match a single label" {
@@ -83,4 +86,24 @@ test "exact routes win and wildcards only match a single label" {
     assert lookup(table, "api.demo.test")[1] == "b"
     assert lookup(table, "x.demo.test")[1] == "a"
     assert lookup(table, "x.y.demo.test").is_empty()
+}
+
+test "reject ambiguous HTTP framing and unsupported upgrades" {
+    let table = "http app 80 owner demo.test"
+    let target = Target {}
+    let start = "POST / HTTP/1.1\r\nHost: demo.test\r\n"
+    assert route("${start}Content-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n", table, false, mut target) == 400
+    assert route("${start}Host: other.test\r\n\r\n", table, false, mut target) == 400
+    assert route("${start}Connection: Upgrade\r\nUpgrade: websocket\r\n\r\n", table, false, mut target) == 400
+}
+
+test "rewrite forwarded headers and retain the requested path and port" {
+    let target = Target {}
+    let head = "GET /p?q=1 HTTP/1.1\r\nHost: Demo.test:8443\r\nX-Forwarded-For: fake\r\n\r\n"
+    assert route(head, "https app 9000 owner demo.test", true, mut target) == 200
+    assert target.host == "app" && target.port == 9000
+    assert target.request.starts_with("GET /p?q=1 HTTP/1.1\r\n")
+    assert target.request.contains("X-Forwarded-Host: Demo.test:8443\r\n")
+    assert target.request.contains("X-Forwarded-Proto: https\r\n")
+    assert !target.request.contains("fake")
 }

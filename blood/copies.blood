@@ -4,12 +4,14 @@ priv fn copies_dir(source: str) -> str {
     "${std.path.parent(source) ?? "/"}/.${basename(source)}.kool-workspaces"
 }
 
-priv fn directory_id(path: str) -> str needs { std.sys.Process } {
-    capture(["stat", "-c", "%d:%i", "--", path.clone()]) ?? ""
+priv fn directory_id(path: str) -> str needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => { return "" } }
+    if !(st.kind is .Dir) { return "" }
+    "${st.dev}:${st.inode}"
 }
 
 // Keep registration outside the copy so a checkout cannot overwrite it.
-priv fn native_source(path: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+priv fn native_source(path: str) -> Option<str> needs { std.sys.Fs } {
     let dir = std.path.parent(path) ?? "/"
     if !dir.ends_with(".kool-workspaces") { return .None }
     let source = std.sys.Fs.read_text("$dir/.source") ?? ""
@@ -19,15 +21,16 @@ priv fn native_source(path: str) -> Option<str> needs { std.sys.Fs, std.sys.Proc
 }
 
 priv fn manage_workspace(args: Vec<str>, exe: str, env: std.sys.EnvMap) -> Plan
-    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
-    let .Some(source) = capture(["pwd", "-P"]) else { return .Invalid }
-    if source != (std.sys.Fs.resolve(".") ?? "") { return .Error("Unsupported project path") }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, LinuxClone, std.os.Libc } {
+    let source = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => { return .Invalid } }
     if source == "/" || native_source(source) is .Some(_) { return .Error("Run workspace commands from the source project") }
     let dir = copies_dir(source)
-    if capture(["mkdir", "-m", "700", "--", dir.clone()]) is .Some(_) {
-        if !save_text("$dir/.source", source) || capture(["mkdir", "-m", "700", "$dir/.ids"]) is .None { return .Invalid }
+    if !(std.sys.Fs.exists(dir) ?? true) {
+        std.sys.Fs.create_dir_mode(dir, 448) catch { std.sys.IoError { .. } => { return .Invalid } }
+        std.sys.Fs.create_dir_mode("$dir/.ids", 448) catch { std.sys.IoError { .. } => { return .Invalid } }
+        if !save_text("$dir/.source", source) { return .Invalid }
     }
-    if capture(["realpath", "-e", dir.clone()]) != .Some(dir.clone()) ||
+    if (std.sys.Fs.resolve(dir) ?? "") != dir ||
         capture(["stat", "-c", "%u:%a", dir.clone()]) != .Some("${std.os.current_euid() ?? 0}:700") ||
         (std.sys.Fs.read_text("$dir/.source") ?? "") != source { return .Error("Unsafe or unrelated workspace directory: $dir") }
     std.sys.Fs.with_lock("$dir/.lock", .Exclusive, || {
@@ -36,7 +39,7 @@ priv fn manage_workspace(args: Vec<str>, exe: str, env: std.sys.EnvMap) -> Plan
 }
 
 priv fn copies_locked(args: Vec<str>, exe: str, env: std.sys.EnvMap, source: str, dir: str) -> Plan
-    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, LinuxClone, std.os.Libc } {
     if args == ["workspace", "list"] || args == ["workspace", "gc"] {
         let entries = std.sys.Fs.list("$dir/.ids") catch { std.sys.IoError { .. } => { return .Invalid } }
         let paths: Vec<str> = []
@@ -55,7 +58,7 @@ priv fn copies_locked(args: Vec<str>, exe: str, env: std.sys.EnvMap, source: str
     let record = "$dir/.ids/$name"
     if args[1] == "remove" {
         if args.len() != 4 || args[3] != "--force" { return .Error("Removal discards all changes. Specify --force.") }
-        if native_source(path) != .Some(source.clone()) || capture(["realpath", "-e", path.clone()]) != .Some(path.clone()) {
+        if native_source(path) != .Some(source.clone()) || (std.sys.Fs.resolve(path) ?? "") != path {
             return .Error("Not a registered workspace")
         }
         if config_file(path) is .Some(file) {
@@ -69,11 +72,18 @@ priv fn copies_locked(args: Vec<str>, exe: str, env: std.sys.EnvMap, source: str
         return .Print("Removed $name")
     }
     if args[1] != "create" || (args.len() == 4 && args[3] != "--copy") { return .Invalid }
-    if ((std.sys.Fs.exists(".git") ?? false) && capture(["test", "-d", ".git"]) is .None) ||
-        capture(["test", "-L", ".git"]) is .Some(_) { return .Error("Create from the primary checkout, not a linked Git worktree") }
-    if (std.sys.Fs.exists(record) ?? true) || capture(["mkdir", "--", path.clone()]) is .None { return .Error("Workspace already exists or cannot be created") }
-    let mode = if args.len() == 4 { "--reflink=auto" } else { "--reflink=always" }
-    if capture(["cp", "-a", mode, "--", "$source/.", path.clone()]) is .Some(_) {
+    if (std.sys.Fs.exists(".git") ?? true) && directory_id(".git").is_empty() {
+        return .Error("Create from the primary checkout, not a linked Git worktree")
+    }
+    if std.sys.Fs.exists(record) ?? true { return .Error("Workspace already registered") }
+    std.sys.Fs.create_dir_mode(path, 448) catch { std.sys.IoError { .. } => { return .Error("Workspace already exists or cannot be created") } }
+    let links: Map<str, str> = Map.new()
+    let copied = true
+    clone_tree(source, path, args.len() == 4, mut links) catch {
+        std.sys.IoError { path: failed, .. } => { std.sys.Stdio.eprintln("Cannot copy $failed"); copied = false },
+        std.os.Errno { code } => { std.sys.Stdio.eprintln("Filesystem error: $code"); copied = false },
+    }
+    if copied {
         let id = directory_id(path)
         if !id.is_empty() && save_text(record, id) { return .Print(path) }
     }

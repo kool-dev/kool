@@ -7,8 +7,7 @@ and the default release. The two implementations have known behavioral differenc
 
 ## Build
 
-Install Blood 0.0.23, Clang, GNU tar and the development files for OpenSSL 3,
-libevent 2.1 (with OpenSSL) and llhttp 9 on glibc Linux. From the repository root:
+Install Blood 0.0.23, Clang, GNU tar and `ldd` on glibc Linux. From the repository root:
 
 ```sh
 sh blood/build.sh
@@ -43,10 +42,15 @@ kool workspace remove feature-auth --force
 kool workspace gc
 ```
 
-Blood manages registration, locking, project names and cleanup. GNU
-`cp -a --reflink=always` requests filesystem clones in the sibling directory
+Blood walks the tree and requests a Linux `FICLONE` for each regular file
+through a direct `ioctl` binding. Copies live in the sibling directory
 `.PROJECT.kool-workspaces/NAME`. On filesystems without reflinks, pass `--copy`
-to allow a full copy. This walks the tree, so cost scales with file count.
+to allow streaming file copies. Cost scales with file count. The walker
+preserves ordinary permission bits, modification times, symlinks and hard
+links between files in the copy. It does not preserve ownership, extended
+attributes, ACLs or special permission bits, and rejects special files such
+as sockets and FIFOs. `stat` still checks registry ownership and `rm
+--one-file-system` handles recursive deletion.
 Pause writers if a consistent point-in-time copy matters. The copy includes
 ignored files, secrets, uncommitted changes and `.git`. It has independent Git
 history; push or export commits before removal. Symlinks and external paths
@@ -64,11 +68,17 @@ directory. `gc` forgets missing copies and leaves existing directories alone.
 
 `kool start` imports the packaged listener image into local Docker on first use.
 One container per loopback port uses Docker DNS, including across projects.
-Blood manages the route table, exact and wildcard matching, forwarded headers
-and certificate issuance. `edge/transport.c` connects libevent, OpenSSL and
-llhttp to Blood for streaming, TLS, DNS and HTTP framing. Rebuild the package
-to update bundled system libraries. Review their redistribution requirements
-before publishing. No Caddy or Rift installation is required.
+Blood manages exact and wildcard routes, forwarded headers and certificate
+issuance. `edge/` uses `std.sys.Net`, `std.sys.Poll`, `std.sys.Dns` and
+Blood's first-party `http` and `tls` packages. DNS cache entries expire
+after one second or a route update. A cache miss uses the system resolver
+synchronously, so a slow lookup can delay other connections. The listener
+archive contains the Blood executable, glibc and the dynamic loader. Rebuild
+to update bundled libraries. No Caddy or Rift installation is required.
+
+**Development only:** Blood's TLS implementation is pre-alpha and unaudited.
+It serves TLS 1.3 only. The OpenSSL CLI issues the certificates on the host;
+the listener has no OpenSSL dependency. Cloud traffic still uses curl.
 
 The private CA stays in `~/.kool/edge/`; each listener mounts only its own
 directory read-only. Use `kool proxy trust` only on a development machine after
@@ -151,7 +161,7 @@ also compares help and generated shell completion scripts when `kool-go` exists.
 ## Benchmark
 
 Linux x86-64, Go reference `08bb135`, Blood 0.0.23, both release builds.
-`benchmark.py` checks stdout equality (excluding the new workspace help line), compiles a small C launcher and
+`benchmark.py` checks stdout equality (excluding the new workspace help line), compiles a Blood launcher and
 alternates execution order. Each cell shows median wall time and median
 peak RSS across 102 runs per program after six warmups. The scripts invoke
 `echo hello` and real `docker compose version`. The latter includes Docker's
@@ -159,28 +169,28 @@ own startup and memory. No daemon operations or network requests are timed.
 
 | Command | Blood | Go |
 | --- | ---: | ---: |
-| `--version` | 1.069 ms / 3.10 MiB | 4.909 ms / 14.34 MiB |
-| `--help` | 0.998 ms / 3.10 MiB | 4.742 ms / 14.34 MiB |
-| `run --json` | 1.233 ms / 3.46 MiB | 5.620 ms / 14.46 MiB |
-| `run bench` | 1.730 ms / 3.46 MiB | 7.951 ms / 14.59 MiB |
-| `run compose` | 57.595 ms / 27.49 MiB | 64.139 ms / 27.49 MiB |
+| `--version` | 1.100 ms / 3.16 MiB | 4.966 ms / 14.34 MiB |
+| `--help` | 1.188 ms / 3.09 MiB | 5.518 ms / 14.46 MiB |
+| `run --json` | 1.271 ms / 3.47 MiB | 5.604 ms / 14.34 MiB |
+| `run bench` | 1.514 ms / 3.46 MiB | 6.771 ms / 14.59 MiB |
+| `run compose` | 59.651 ms / 27.53 MiB | 66.178 ms / 27.62 MiB |
 
-The Blood executable was 1,776,016 bytes. Assets including the compressed
-listener image added 6,097,222 bytes for a total of 7,873,238 bytes (7.51 MiB),
+The Blood executable was 1,780,112 bytes. Assets including the compressed
+listener image added 2,147,170 bytes for a total of 3,927,282 bytes (3.75 MiB),
 versus 18,530,464 bytes (17.67 MiB)
 for Go with embedded assets. Sizes exclude external tools and filesystem
 allocation overhead and Docker's imported image. The compressed Blood
-distribution was 6,750,203 bytes.
+distribution was 2,817,636 bytes.
 
 `python3 blood/benchmark_local.py` additionally needs Btrfs, `btrfs-progs`,
 Rift and Docker with `kooldev/node:24` and `caddy:2.10-alpine`. On this machine:
 
 | Local test | Kool | Reference |
 | --- | ---: | ---: |
-| Workspace creation | 32.15 ms | Rift 43.16 ms |
+| Workspace creation | 27.39 ms | Rift 51.93 ms |
 | Exclusive file data before edits | 0 B | Rift 0 B |
-| Loopback HTTP requests/s | 3,104 | Caddy 2,949 |
-| Container memory after load | 1.29 MiB | Caddy 16.91 MiB |
+| Loopback HTTP requests/s | 3,217 | Caddy 2,734 |
+| Container memory after load | 1.38 MiB | Caddy 17.23 MiB |
 
 Medians of five runs after one warmup. The 67.92 MiB Git fixture contains
 1,000 small files and a 64 MiB file. Rift initialization is excluded.

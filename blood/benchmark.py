@@ -24,8 +24,8 @@ def compare(args, env):
     samples = [[], []]
     rows = subprocess.check_output(["./measure", *PROGRAMS, *args], env=env, text=True)
     for line in rows.splitlines():
-        index, ms, kb = line.split()
-        samples[int(index)].append((float(ms), int(kb) / 1024))
+        index, ns, rss = line.split()
+        samples[int(index)].append((int(ns) / 1_000_000, int(rss) / 1048576))
     results = [tuple(map(median, zip(*rows))) for rows in samples]
     print(" ".join(args), *(f"{ms:.3f} ms / {rss:.2f} MiB" for ms, rss in results),
           sep=" | ", flush=True)
@@ -37,7 +37,8 @@ if __name__ == "__main__":
     print("Command | Blood median / peak RSS | Go median / peak RSS")
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)
-        subprocess.run(["cc", "-O2", BIN / "measure.c", "-o", "measure"], check=True)
+        subprocess.run(["blood", "build", "kool.measure.main", "--release", "-o", Path(tmp) / "measure"],
+                       cwd=BIN, check=True)
         env = dict(PATH=os.environ["PATH"], HOME=tmp, NO_COLOR="1")
         Path("kool.yml").write_text("scripts:\n  bench: echo hello\n  compose: docker compose version\n")
         for case in CASES:

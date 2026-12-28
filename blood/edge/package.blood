@@ -2,8 +2,12 @@ Package {
     name: "edge"
     toolchain: "0.0.23"
     entry: "edge.main"
-    ffi: .Some { value: Ffi {
-        symbols: ["edge_run", "edge_route"]
-        linux: Link { c_sources: ["transport.c"], libs: ["event_openssl", "event", "ssl", "crypto", "llhttp"] }
-    } }
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
 }

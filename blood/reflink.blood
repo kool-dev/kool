@@ -1,0 +1,71 @@
+namespace kool
+
+// Linux _IOW(0x94, 9, int). FICLONE takes a descriptor by value, unlike
+// std.os.Libc.ioctl's pointer argument. Both supported Linux ABIs use this ID.
+priv const FICLONE: u64 = 0x40049409
+
+extern service LinuxClone {
+    fn clone_fd(destination: i32, request: u64, ...source: i32) -> i32 fails { std.os.Errno } = "ioctl";
+}
+
+priv fn clone_regular(src: str, dst: str, st: std.sys.Stat, fallback: bool)
+    needs { std.sys.Fs, std.os.Libc, LinuxClone } fails { std.sys.IoError, std.os.Errno } {
+    let input = std.sys.Fs.open(src, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move input)
+    let actual = std.sys.Fs.stat_fd(input)?
+    if actual.kind != .File || actual.dev != st.dev || actual.inode != st.inode { fail std.sys.io_of(std.os.EINVAL, src) }
+    let output = std.sys.Fs.open(dst, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move output)
+    let _ = LinuxClone.clone_fd(output.borrow().raw_fd(), FICLONE, input.borrow().raw_fd()) catch {
+        err => {
+            if !fallback { fail err }
+            let block = std.bytes.Bytes.with_capacity(65536)
+            while std.sys.Fs.read_some(input, mut block)? != 0 {
+                std.sys.Fs.write_all(output, block)?
+                block.clear()
+            }
+            0i32
+        }
+    }
+    std.os.fchmod(output.borrow().raw_fd(), st.mode.to_u32() & 511)?
+    std.sys.Fs.set_times_fd(output, .Omit, .At { value: st.modified })?
+}
+
+priv fn clone_tree(src: str, dst: str, fallback: bool, mut links: Map<str, str>)
+    needs { std.sys.Fs, std.os.Libc, LinuxClone } fails { std.sys.IoError, std.os.Errno } {
+    let directory = std.sys.Fs.lstat(src)?
+    if directory.kind != .Dir { fail std.sys.io_of(std.os.ENOTDIR, src) }
+    let entries = std.sys.Fs.list(src)?
+    for entry in entries {
+        let from_path = "$src/${entry.name}"
+        let to_path = "$dst/${entry.name}"
+        let st = std.sys.Fs.lstat(from_path)?
+        match st.kind {
+            .Dir => {
+                std.sys.Fs.create_dir_mode(to_path, 448)?
+                clone_tree(from_path, to_path, fallback, mut links)?
+            },
+            .File => {
+                if st.nlink > 1 {
+                    let key = "${st.dev}:${st.inode}"
+                    let first = links.get(key) ?? ""
+                    if !first.is_empty() {
+                        std.os.link(first, to_path)?
+                        continue
+                    }
+                    links.insert(key, to_path.clone())
+                }
+                clone_regular(from_path, to_path, st, fallback)?
+            },
+            .Symlink => {
+                std.sys.Fs.symlink(std.sys.Fs.read_link(from_path)?, to_path)?
+                std.sys.Fs.set_times_nofollow(to_path, .Omit, .At { value: st.modified })?
+            },
+            .Other => fail std.sys.io_of(std.os.EINVAL, from_path),
+        }
+    }
+    let fd = std.sys.Fs.open(dst, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.os.fchmod(fd.borrow().raw_fd(), directory.mode.to_u32() & 511)?
+    std.sys.Fs.set_times_fd(fd, .Omit, .At { value: directory.modified })?
+}
