@@ -2,6 +2,7 @@ package environment
 
 import (
 	"kool-dev/kool/core/parser"
+	"kool-dev/kool/core/workspace"
 	"log"
 	"os"
 	"path/filepath"
@@ -77,10 +78,20 @@ func InitEnvironmentVariables(envStorage EnvStorage) {
 	}
 
 	config := loadKoolConfig(workDir)
+	source, workspaceErr := workspace.Source(envDirectory)
+	if workspaceErr != nil {
+		envStorage.Set("KOOL_WORKSPACE_ERROR", workspaceErr.Error())
+	}
 	if config != nil && len(config.Workspaces) > 0 {
 		envStorage.Set("KOOL_WORKSPACES_ENABLED", "true")
-		initRift(envStorage, workDir)
-		initGitWorktree(envStorage, workDir)
+		if source != "" {
+			if envStorage.Get("KOOL_WORKSPACE_PATH") != envDirectory || envStorage.Get("KOOL_WORKSPACE_PROVIDER") != "kool" {
+				initWorkspaceContext(envStorage, workDir, source, envDirectory, "kool", true, false)
+			}
+		} else {
+			initRift(envStorage, workDir)
+			initGitWorktree(envStorage, workDir)
+		}
 		initSourceProject(envStorage, workDir)
 	}
 	if config != nil && config.Proxy != nil {

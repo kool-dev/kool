@@ -24,7 +24,7 @@ import (
 	"time"
 
 	"github.com/compose-spec/compose-go/template"
-	"golang.org/x/sys/unix"
+	"github.com/gofrs/flock"
 )
 
 const (
@@ -296,12 +296,18 @@ func (m *DefaultManager) Trust() error {
 		return fmt.Errorf("could not export proxy root certificate; start an HTTPS proxy route first: %w", err)
 	}
 
+	return m.trustFile(path)
+}
+
+func (m *DefaultManager) trustFile(path string) error {
 	switch runtime.GOOS {
+	case "windows":
+		return m.shell.Interactive(builder.NewCommand("certutil", "-user", "-addstore", "Root"), path)
 	case "darwin":
 		return m.shell.Interactive(builder.NewCommand("sudo", "security", "add-trusted-cert", "-d", "-r", "trustRoot", "-k", "/Library/Keychains/System.keychain"), path)
 	case "linux":
 		destination := "/usr/local/share/ca-certificates/kool-proxy.crt"
-		if err = m.shell.Interactive(builder.NewCommand("sudo", "cp"), path, destination); err != nil {
+		if err := m.shell.Interactive(builder.NewCommand("sudo", "cp"), path, destination); err != nil {
 			return err
 		}
 		return m.shell.Interactive(builder.NewCommand("sudo", "update-ca-certificates"))
@@ -1182,16 +1188,11 @@ func (m *DefaultManager) acquireConfigLock() (func(), error) {
 	if err = os.MkdirAll(directory, 0755); err != nil {
 		return nil, err
 	}
-	lock, err := os.OpenFile(filepath.Join(directory, "config.lock"), os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if err = unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
-		_ = lock.Close()
+	lock := flock.New(filepath.Join(directory, "config.lock"))
+	if err = lock.Lock(); err != nil {
 		return nil, err
 	}
 	return func() {
-		_ = unix.Flock(int(lock.Fd()), unix.LOCK_UN)
 		_ = lock.Close()
 	}, nil
 }

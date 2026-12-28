@@ -1,0 +1,8 @@
+Start, inspect and troubleshoot Compose services.
+
+Check `kool status --output json` before changing state. `kool start app`
+recreates the selected service. Check status and `kool logs --tail 50 app`
+afterward. A running container may still be waiting for its dependencies.
+Use `kool restart --rebuild app` after changing an image or Dockerfile.
+An untargeted stop or restart in the source can stop workspace services too.
+`--purge` can delete volumes. Obtain permission before discarding data.

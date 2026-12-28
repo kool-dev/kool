@@ -1,4 +1,5 @@
 #!/bin/bash
+set -e
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -40,6 +41,7 @@ mkdir -p dist
 # ATTENTION - binary names must match the -GOOS-GOARCH suffix
 # because self-update relies on this pattern to work.
 BUILD=(\
+  "dist/kool-windows-amd64.exe|--env GOOS=windows --env GOARCH=amd64" \
   "dist/kool-darwin-amd64|--env GOOS=darwin --env GOARCH=amd64" \
   "dist/kool-darwin-arm64|--env GOOS=darwin --env GOARCH=arm64" \
   "dist/kool-linux-amd64|--env GOOS=linux --env GOARCH=amd64" \
@@ -56,7 +58,10 @@ for i in "${!BUILD[@]}"; do
     $flags \
     --env CGO_ENABLED=0 \
     -v $(pwd):/code -w /code $GO_IMAGE \
-    go build -buildvcs=false -a -tags 'osusergo netgo static_build' \
+    sh -ec 'GOOS=linux go build -buildvcs=false -trimpath -ldflags="-s -w" -o /tmp/listener ./services/proxy/listener
+      trap "rm -f services/proxy/listener.gz" EXIT
+      gzip -nc /tmp/listener > services/proxy/listener.gz
+      go build "$@"' sh -buildvcs=false -a -tags 'osusergo netgo static_build' \
     -ldflags '-X kool-dev/kool/commands.version='$BUILD_VERSION' -extldflags "-static"' \
     -o $dist
 done

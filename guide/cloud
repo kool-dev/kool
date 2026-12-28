@@ -1,0 +1,9 @@
+Verify the deployment target and inspect Cloud logs.
+
+Check `kool cloud whoami` and the intended team, project, and domain.
+Review kool.cloud.yml, build contexts and uploaded files before a deployment.
+Confirm the exact domain with the user before `kool cloud deploy --domain DOMAIN`.
+Keep the deployment ID. Use `kool cloud deployment-status ID --json` and
+`kool cloud logs SERVICE --domain DOMAIN --tail 50` to investigate failures.
+If a request times out, check its status before retrying. Never paste tokens,
+secret values, database credentials or kubeconfigs into chat.

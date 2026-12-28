@@ -71,7 +71,7 @@ func (s *KoolStop) Execute(args []string) (err error) {
 				return
 			}
 			if proxyEnabled(s.env) {
-				if proxyErr := proxy.NewManager(s.Shell(), s.env).RemoveProject(project, nil); proxyErr != nil {
+				if proxyErr := proxy.Local(s.Shell(), s.env).RemoveProject(project, nil); proxyErr != nil {
 					s.Shell().Warning("Could not remove proxy routes:", proxyErr)
 				}
 			}
@@ -106,7 +106,7 @@ func (s *KoolStop) Execute(args []string) (err error) {
 		return
 	}
 	if proxyEnabled(s.env) {
-		if proxyErr := proxy.NewManager(s.Shell(), s.env).Remove(args); proxyErr != nil {
+		if proxyErr := proxy.Local(s.Shell(), s.env).Remove(args); proxyErr != nil {
 			s.Shell().Warning("Could not remove proxy routes:", proxyErr)
 		}
 	}

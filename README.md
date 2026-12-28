@@ -21,6 +21,38 @@
 
 [Learn more at kool.dev](https://kool.dev).
 
+## Local workspaces and agents
+
+`kool workspace create feature` makes an independent checkout, including ignored
+files and pending edits. Use `--copy` to permit a full copy on filesystems
+without cloning. Read [Workspaces](docs/15-Snippets/Workspaces.md) for Compose,
+the Go development proxy and migration from Caddy.
+
+Release builds embed a compressed Linux listener for Docker. A plain `go build`
+embeds listener source and uses Docker's `golang:1.26` image to compile it on
+first use. For a local packaged build on Linux or macOS:
+
+```sh
+CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o integration/listener ./services/proxy/listener
+gzip -nc integration/listener > services/proxy/listener.gz
+go build -o kool .
+rm integration/listener services/proxy/listener.gz
+```
+
+Run `kool guide list --json` for offline help. `kool skill install` adds
+`.agents/skills/kool-mcp/SKILL.md` without overwriting local changes.
+The [OpenCode plugin](plugins/opencode/) also supports the workspace CLI.
+
+For local MCP, configure a stdio client with the absolute path to `kool`
+and arguments `["-w", "/trusted/project", "mcp"]`. This is separate from
+the hosted OAuth server configured by `kool agents install`. The default
+tools inspect the project, scripts, workspaces, services, logs and proxy.
+Add `--allow-workspaces` for creation and deletion, `--allow-run` for service
+changes and scripts, `--cloud` for Cloud logs and deployment status, and
+both `--cloud --allow-deploy` for deployments. Require approval in the client
+as well as `confirm: true` on mutations. Scripts execute with host privileges;
+logs and command output can contain secrets.
+
 ## Installation
 
 Requirements: Kool is powered by [Docker](https://docs.docker.com/get-docker/). If you haven't done so already, you first need to [install Docker and the kool CLI](https://kool.dev/docs/getting-started/installation).
@@ -37,7 +69,12 @@ curl -fsSL https://kool.dev/install | bash
 
 ### For Windows
 
-You must run `kool` on Windows via [WSL - Windows Subsystem for Linux](https://learn.microsoft.com/en-us/windows/wsl/install) - once you have a WSL environment properly set up, make sure you have [Docker available on it](https://docs.docker.com/desktop/wsl/), then you can install the CLI as you would in any Linux or MacOS (see above).
+Build the native CLI with `go build -o kool.exe .` or use the
+`kool-windows-amd64.exe` release asset when available. Use Docker Desktop
+with Linux containers for Compose. On NTFS pass `--copy` when creating a
+workspace. [WSL](https://learn.microsoft.com/en-us/windows/wsl/install) with
+[Docker integration](https://docs.docker.com/desktop/wsl/) remains an option
+for projects with Unix shell scripts.
 
 ### In CI pipelines
 

@@ -1,0 +1,11 @@
+Connect a local agent to Kool over stdio.
+
+Launch `kool mcp` in a trusted checkout. For a fixed location use an absolute
+executable path and arguments ["-w", "/path/to/project", "mcp"]. Each server
+stays in that checkout. Reconnect in a new directory after moving a session.
+The default catalog includes local discovery, Compose status and bounded logs.
+Use `kool mcp --help` for optional capabilities. Workspace removal, service
+changes, scripts and deployment require confirm=true after user approval.
+Scripts run with host privileges. Logs and command output may include secrets.
+Clients should enforce tool approvals; confirmation fields alone are not access control.
+Use `guide` with topic `list` to discover these guides through MCP.

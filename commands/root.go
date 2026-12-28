@@ -42,6 +42,9 @@ var AddCommands AddCommandsFN = func(root *cobra.Command) {
 	AddKoolProxy(root)
 	AddKoolCloud(root)
 	AddKoolInfo(root)
+	addGuides(root)
+	addWorkspace(root)
+	addMCP(root)
 	AddKoolSelfUpdate(root)
 	AddKoolCompletion(root)
 
@@ -124,11 +127,22 @@ cloud native applications.`,
 				env.Set("PWD", workDir)
 
 			}
-			if initializeEnvironment && !environmentInitialized {
+			// Keep stdio and offline commands independent of project .env files.
+			top := cmd
+			for top.HasParent() && top.Parent().HasParent() {
+				top = top.Parent()
+			}
+			loadProject := true
+			switch top.Name() {
+			case "guide", "skill", "mcp", "workspace":
+				loadProject = false
+			}
+			if initializeEnvironment && !environmentInitialized && loadProject {
 				environment.InitEnvironmentVariables(env)
 				environmentInitialized = true
 			}
-			if workspaceError := env.Get("KOOL_WORKSPACE_ERROR"); workspaceError != "" {
+			infoOnly := cmd.Name() == "local-inspect" && len(args) == 1 && args[0] == "project_info"
+			if workspaceError := env.Get("KOOL_WORKSPACE_ERROR"); loadProject && !infoOnly && workspaceError != "" {
 				return errors.New(workspaceError)
 			}
 

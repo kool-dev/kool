@@ -23,13 +23,13 @@ func AddKoolProxy(root *cobra.Command) {
 			sh.SetInStream(cmd.InOrStdin())
 			sh.SetOutStream(cmd.OutOrStdout())
 			sh.SetErrStream(cmd.ErrOrStderr())
-			return proxy.NewManager(sh, environment.NewEnvStorage()).Trust()
+			return proxy.Local(sh, environment.NewEnvStorage()).Trust()
 		},
 	})
 	proxyCommand.AddCommand(&cobra.Command{
 		Use:   "aliases",
 		Short: "List configured internal proxy aliases for the current project",
-		Long:  "List configured internal Docker DNS aliases for the current project. This does not inspect running containers or contact Caddy.",
+		Long:  "List configured internal Docker DNS aliases for the current project without inspecting running containers.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			aliases, err := proxy.NewManager(shell.NewShell(), environment.NewEnvStorage()).Aliases()

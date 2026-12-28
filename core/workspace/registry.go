@@ -1,0 +1,238 @@
+// Package workspace manages independent copies in a private sibling directory.
+package workspace
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/gofrs/flock"
+)
+
+const suffix = ".kool-workspaces"
+
+var valid = regexp.MustCompile(`^[a-zA-Z0-9_+][a-zA-Z0-9_+.-]{0,254}$`)
+
+func validName(name string) bool {
+	return valid.MatchString(name) && filepath.IsLocal(name) && !strings.HasSuffix(name, ".")
+}
+
+func registry(source string) string {
+	return filepath.Join(filepath.Dir(source), "."+filepath.Base(source)+suffix)
+}
+
+// Source distinguishes ordinary directories from missing or replaced copies.
+func Source(dir string) (string, error) {
+	parent, name := filepath.Dir(dir), filepath.Base(dir)
+	if !strings.HasSuffix(parent, suffix) {
+		return "", nil
+	}
+	if !validName(name) {
+		return "", errors.New("invalid workspace name")
+	}
+	source, err := os.ReadFile(filepath.Join(parent, ".source"))
+	if err != nil {
+		return "", err
+	}
+	root := filepath.FromSlash(string(source))
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root || registry(root) != parent {
+		return "", errors.New("invalid workspace registry")
+	}
+	record, err := os.ReadFile(filepath.Join(parent, ".ids", name))
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return "", err
+	}
+	id, err := identity(dir, info)
+	if err != nil || !info.IsDir() || id == "" || id != string(record) {
+		return "", fmt.Errorf("workspace identity changed: %s", dir)
+	}
+	return root, nil
+}
+
+type Registry struct {
+	dir, source, cwd string
+	lock             *flock.Flock
+}
+
+func open(cwd string, create bool) (*Registry, error) {
+	cwd, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return nil, err
+	}
+	if !filepath.IsAbs(cwd) || filepath.Dir(cwd) == cwd {
+		return nil, errors.New("choose a project directory")
+	}
+	source, err := Source(cwd)
+	if err != nil {
+		return nil, err
+	}
+	if source == "" {
+		source = cwd
+	}
+	r := &Registry{dir: registry(source), source: source, cwd: cwd}
+	if _, err = os.Lstat(r.dir); errors.Is(err, os.ErrNotExist) && !create {
+		return r, nil
+	}
+	if create {
+		if _, err = os.Lstat(r.dir); errors.Is(err, os.ErrNotExist) {
+			// Publish a complete registry so concurrent first creates never
+			// observe a half-written source path or missing identity directory.
+			tmp, e := os.MkdirTemp(filepath.Dir(r.dir), ".kool-init-")
+			if e != nil {
+				return nil, e
+			}
+			defer os.RemoveAll(tmp)
+			if e = os.Mkdir(filepath.Join(tmp, ".ids"), 0700); e != nil {
+				return nil, e
+			}
+			if e = os.WriteFile(filepath.Join(tmp, ".source"), []byte(filepath.ToSlash(source)), 0600); e != nil {
+				return nil, e
+			}
+			if e = os.Rename(tmp, r.dir); e != nil {
+				if _, err = os.Lstat(r.dir); err != nil {
+					return nil, e
+				}
+			}
+		}
+	}
+	for _, dir := range []string{r.dir, filepath.Join(r.dir, ".ids")} {
+		st, e := os.Lstat(dir)
+		if e != nil || !st.IsDir() || !private(st) {
+			return nil, fmt.Errorf("unsafe workspace directory: %s", dir)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(r.dir, ".source"))
+	if err != nil || filepath.FromSlash(string(raw)) != source {
+		return nil, errors.New("unrelated workspace directory")
+	}
+	r.lock = flock.New(filepath.Join(r.dir, ".lock"))
+	if err = r.lock.Lock(); err != nil {
+		return nil, err
+	}
+	if source != cwd {
+		if current, e := Source(cwd); e != nil || current != source {
+			r.close()
+			return nil, errors.New("workspace registration changed")
+		}
+	}
+	return r, nil
+}
+
+func (r *Registry) close() {
+	if r.lock != nil {
+		_ = r.lock.Close()
+	}
+}
+
+func List(cwd string, gc bool) ([]string, error) {
+	r, err := open(cwd, false)
+	if err != nil {
+		return nil, err
+	}
+	defer r.close()
+	paths := []string{}
+	if r.lock == nil {
+		return paths, nil
+	}
+	ids := filepath.Join(r.dir, ".ids")
+	entries, err := os.ReadDir(ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !validName(name) || !entry.Type().IsRegular() {
+			continue
+		}
+		path := filepath.Join(r.dir, name)
+		if gc {
+			if _, e := os.Lstat(path); errors.Is(e, os.ErrNotExist) {
+				if err = os.Remove(filepath.Join(ids, name)); err != nil {
+					return nil, err
+				}
+			}
+		} else if source, e := Source(path); e == nil && source == r.source {
+			paths = append(paths, path)
+		}
+	}
+	return paths, nil
+}
+
+func Create(cwd, name string, allowCopy bool) (string, error) {
+	if !validName(name) {
+		return "", errors.New("invalid workspace name")
+	}
+	if git, err := os.Lstat(filepath.Join(cwd, ".git")); err == nil && !git.IsDir() {
+		return "", errors.New("create from a primary Git checkout or a Kool workspace")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	r, err := open(cwd, true)
+	if err != nil {
+		return "", err
+	}
+	defer r.close()
+	path, record := filepath.Join(r.dir, name), filepath.Join(r.dir, ".ids", name)
+	if _, err := os.Lstat(record); !errors.Is(err, os.ErrNotExist) {
+		return "", errors.New("workspace already registered")
+	}
+	if !snapshot(r.cwd, path) {
+		if err = os.Mkdir(path, 0700); err != nil {
+			return "", err
+		}
+		err = cloneTree(r.cwd, path, allowCopy, map[string]string{})
+	}
+	if err == nil {
+		var st os.FileInfo
+		if st, err = os.Lstat(path); err == nil {
+			var id string
+			if id, err = identity(path, st); err == nil {
+				err = os.WriteFile(record, []byte(id), 0600)
+				if err == nil {
+					return path, nil
+				}
+				_ = os.Remove(record)
+			}
+		}
+	}
+	return "", errors.Join(err, removeTree(path))
+}
+
+func Remove(cwd, name string, force bool, stop func(string) error) error {
+	if !force {
+		return errors.New("removal discards changes and local history; specify --force")
+	}
+	if !validName(name) {
+		return errors.New("invalid workspace name")
+	}
+	r, err := open(cwd, false)
+	if err != nil {
+		return err
+	}
+	defer r.close()
+	if r.cwd != r.source || r.lock == nil {
+		return errors.New("remove registered copies from the source project")
+	}
+	path := filepath.Join(r.dir, name)
+	for _, before := range []bool{true, false} {
+		if src, e := Source(path); e != nil || src != r.source {
+			return errors.New("not a registered workspace")
+		}
+		if before && stop != nil {
+			if err = stop(path); err != nil {
+				return err
+			}
+		}
+	}
+	if err = removeTree(path); err != nil {
+		return err
+	}
+	return os.Remove(filepath.Join(r.dir, ".ids", name))
+}
