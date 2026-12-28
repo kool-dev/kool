@@ -123,7 +123,7 @@ kool cloud setup --service app --public app --port app=80 --dry-run   # Pick ser
 - **No prompts:** without a terminal (or with `--yes`, or `--json`) `kool cloud setup` never asks. It takes the flags, then defaults: every service with an image or build, `app` (or the first service with a port) public, each service's first port. `kool preset` and `kool create` take each question's default the same way; `--answer REF=value` sets one.
 - **`--json`** works on every `kool cloud` command (same as `--output json`). Results go to stdout and progress to stderr. `logs` and `exec` stream raw output; only their failures are JSON.
 
-**When a deploy fails**, the CLI prints `Error code: <code> (how to fix it: <url>)` (with `--output json`, the `code` and `docs_url` fields). Read the page as Markdown (`https://kool.dev/errors/<code>.md`), fix, deploy again:
+**When a deploy fails**, the CLI prints its code: from 3.13 as `Docs:  <url>   (<code>)`, or `Code:  <code>` when there is no page, on stderr; up to 3.12 as `Error code: <code> (how to fix it: <url>)`, on stdout. With `--output json`, any version has it in the `code` and `docs_url` fields. Read the page as Markdown (`https://kool.dev/errors/<code>.md`), fix, deploy again:
 
 | Code | Do |
 |---|---|

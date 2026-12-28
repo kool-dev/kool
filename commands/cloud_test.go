@@ -99,7 +99,7 @@ func TestCloudCommandJSONFlag(t *testing.T) {
 	root.PersistentFlags().String("output", "", "")
 	cloud.env.Set("KOOL_API_TOKEN", "env-token")
 	root.SetArgs([]string{"cloud", "deploy", "--domain", "app.example.com", "--json", "--output", "text"})
-	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "--json conflicts with --output text") {
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "--json conflicts with the --output given") {
 		t.Errorf("expected the conflict error, got %v", err)
 	}
 

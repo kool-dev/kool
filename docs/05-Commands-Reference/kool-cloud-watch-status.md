@@ -6,7 +6,9 @@ Show the Watch plan and how the watched sites do
 
 Shows the team's Kool Watch plan (the sites it covers, and how many are
 watched), then each watched site: its status, its uptime over 30 days, its
-median response time, its DNS and the days left on its certificate.
+median response time, its DNS and the days left on its certificate. A site
+whose checks are paused, as when its environment is stopped, shows as
+paused, with the reason below the table.
 
 Only the environment of --domain (or KOOL_DEPLOY_DOMAIN) when one is set;
 --all lists every site of the team. With --json, the answer of Kool.dev

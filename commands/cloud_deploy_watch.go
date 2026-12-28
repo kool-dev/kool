@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"kool-dev/kool/services/cloud/api"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -16,9 +17,15 @@ type WatchConfigSyncer interface {
 	SyncEnvironmentConfig(ctx context.Context, domain string, config map[string]any) (*api.WatchConfigSync, error)
 }
 
-// watchSyncTimeout is the longest a deploy waits on Kool Watch, once it is
-// live
-const watchSyncTimeout = 20 * time.Second
+// The longest a deploy waits on Kool Watch, once it is live: with a watch
+// block to apply, and with none, when it only tells there is none
+const (
+	watchSyncTimeout        = 20 * time.Second
+	watchSyncNoBlockTimeout = 5 * time.Second
+)
+
+// errWatchSyncInterrupted is a signal ending the wait on Kool Watch
+var errWatchSyncInterrupted = errors.New("interrupted")
 
 // Outcomes of the watch block of a deploy, in its --json result
 const (
@@ -38,6 +45,8 @@ type watchSyncResult struct {
 	URL        string `json:"url,omitempty"`
 	Message    string `json:"message,omitempty"`
 	UpgradeURL string `json:"upgrade_url,omitempty"`
+	// ChecksPaused is why the site, though watched, is not checked now
+	ChecksPaused *api.WatchChecksPaused `json:"checks_paused,omitempty"`
 }
 
 // syncWatch applies the watch block of kool.cloud.yml to the environment
@@ -45,8 +54,11 @@ type watchSyncResult struct {
 // site the file had enabled, and only that one). It never fails the
 // deploy, which is live already: a problem is one line, and only when the
 // file has a block, so a deploy with none says nothing about Kool Watch.
-// The result is nil when the file has no block.
-func (d *KoolDeploy) syncWatch() (result *watchSyncResult) {
+// The result is nil when the file has no block. A signal on interrupted ends
+// the wait at once, as one more problem: the deploy succeeded, so it still
+// prints its result and exits with 0 (128+signal is for a deploy whose
+// outcome is not known yet).
+func (d *KoolDeploy) syncWatch(interrupted <-chan os.Signal) (result *watchSyncResult) {
 	if d.watchSync == nil || d.cloudConfig == nil {
 		return nil
 	}
@@ -57,15 +69,29 @@ func (d *KoolDeploy) syncWatch() (result *watchSyncResult) {
 	}
 
 	var config map[string]any
-	declared := d.cloudConfig.Watch != nil
+	declared, timeout := d.cloudConfig.Watch != nil, watchSyncNoBlockTimeout
 	if declared {
+		timeout = watchSyncTimeout
 		config = d.cloudConfig.Watch.Payload()
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), watchSyncTimeout)
+	waiting, interrupt := context.WithCancelCause(context.Background())
+	defer interrupt(nil)
+	ctx, cancel := context.WithTimeout(waiting, timeout)
 	defer cancel()
 
+	go func() {
+		select {
+		case <-interrupted:
+			interrupt(errWatchSyncInterrupted)
+		case <-ctx.Done():
+		}
+	}()
+
 	answer, err := d.watchSync.SyncEnvironmentConfig(ctx, domain, config)
+	if err != nil && errors.Is(context.Cause(ctx), errWatchSyncInterrupted) {
+		err = errWatchSyncInterrupted
+	}
 
 	var apiErr *api.ErrAPI
 	switch {
@@ -85,6 +111,7 @@ func (d *KoolDeploy) syncWatch() (result *watchSyncResult) {
 		result = &watchSyncResult{Status: watchSyncWatching, Message: note}
 		if answer != nil && answer.Site != nil {
 			result.SiteID, result.URL = answer.Site.ID, answer.Site.URL
+			result.ChecksPaused = answer.Site.ChecksPaused
 			if answer.Site.Status == "paused" {
 				result.Status = watchSyncPaused
 			}
@@ -101,6 +128,12 @@ func (d *KoolDeploy) syncWatch() (result *watchSyncResult) {
 		if result.Status == watchSyncPaused {
 			progress(d.Shell(), "  Kool Watch:", what+" is paused (see", d.Shell().Copyable("kool cloud watch status")+")")
 			return result
+		}
+		if answer != nil {
+			if reason := checksPaused(answer.Site); reason != "" {
+				progress(d.Shell(), "  Kool Watch:", what+":", reason, "(see", d.Shell().Copyable("kool cloud watch status")+")")
+				return result
+			}
 		}
 		progress(d.Shell(), "  Kool Watch:", "watching "+what+" (see", d.Shell().Copyable("kool cloud watch status")+")")
 		return result

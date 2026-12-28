@@ -159,6 +159,7 @@ func TestCloudSecretSetRefuses(t *testing.T) {
 		"empty":    {"STRIPE_KEY", "\n", "empty"},
 		"large":    {"STRIPE_KEY", strings.Repeat("x", 16385), "16 KB"},
 		"bad name": {"STRIPE-KEY", testSecretValue, "letters, numbers"},
+		"latin-1":  {"STRIPE_KEY", "pass\xe9", "UTF-8"},
 	} {
 		fake := &fakeSecretsAPI{}
 		set, _, _ := fakeSecretSet(fake, one.stdin)
@@ -193,6 +194,18 @@ func TestCloudSecretSetNeverRepeatsAValueParsedAsAFlag(t *testing.T) {
 		// a shorthand's error repeats the value without its dash
 		if out := cobraOut + errorTextOf(t, err); strings.Contains(out, "Pa55word") || !strings.Contains(out, "only the name") {
 			t.Errorf("%s: expected a refusal without the value, got %s", value, out)
+		}
+	}
+}
+
+func TestCloudSecretSetNeverRepeatsAValueGivenAsOutput(t *testing.T) {
+	for _, args := range [][]string{{"--output=" + testSecretValue}, {"--output=" + testSecretValue, "--json"}} {
+		cobraOut, _, err := runUsageCase(t, "", append([]string{"cloud", "secret", "set", "STRIPE_KEY"}, args...)...)
+		if err == nil {
+			t.Fatalf("%v: expected an error", args)
+		}
+		if out := cobraOut + errorTextOf(t, err); strings.Contains(out, "Pa55word") || !strings.Contains(out, "--output") {
+			t.Errorf("expected a refusal without the value, got %s", out)
 		}
 	}
 }

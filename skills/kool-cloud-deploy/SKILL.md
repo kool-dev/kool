@@ -45,7 +45,7 @@ services:
 - **Verify.** `Deploy finished` means the rollout finished, not that the app works. Run `curl -sS -o /dev/null -w '%{http_code}\n' https://<domain>/`, then a real page or API call, checking its content.
 
 ## When it fails
-A failed deploy prints the reason, a `Hint:` and `Error code: <code> (how to fix it: <url>)` (kool 3.10 and later); with `--output json` it is one object with `code`, `hint`, `docs_url` and `logs_url` (each when known). What to do for each code is the table in the kool-cli skill, and every fix page is Markdown at `https://kool.dev/errors/<code>.md`. The messages below come without a code, mostly before anything is built:
+A failed deploy prints the reason, a `Hint:` and a code: from kool 3.13 as `Docs:  <url>   (<code>)`, or `Code:  <code>` when there is no page, on stderr; from 3.10 to 3.12 as `Error code: <code> (how to fix it: <url>)`, on stdout. With `--output json` it is one object with `code`, `hint`, `docs_url` and `logs_url` (each when known). What to do for each code is the table in the kool-cli skill, and every fix page is Markdown at `https://kool.dev/errors/<code>.md`. The messages below come without a code, mostly before anything is built:
 
 | CLI prints | Do |
 |---|---|
@@ -57,7 +57,7 @@ A failed deploy prints the reason, a `Hint:` and `Error code: <code> (how to fix
 | `missing deploy domain` | Pass `--domain <domain>`. |
 | `missing Kool.dev Cloud API token` | Ask the human to export `KOOL_API_TOKEN`. |
 | `setup command is not available in non-interactive mode` (kool 3.10 and older) | Write the files yourself, or upgrade and use `kool cloud setup --yes`. |
-| `426 - ...`, `Error code: cli-too-old` | Kool Cloud needs a newer kool CLI: ask the human to upgrade it. |
+| `426 - ...`, code `cli-too-old` | Kool Cloud needs a newer kool CLI: ask the human to upgrade it. |
 | `file not found, not including on tarball: X` | Create X (the env file) first, or the deploy fails on the server. |
 | `401 - Unauthenticated.` | The token is wrong or revoked: ask the human. |
 | `402 - Your trial has expired...` | The human must add a payment method. |
@@ -67,7 +67,7 @@ A failed deploy prints the reason, a `Hint:` and `Error code: <code> (how to fix
 | `token > This token is scoped to environment 'X'` | Deploy to domain X. |
 | `environment > Token does not have permission for this environment.` | Another team owns the domain: pick another name. |
 | `deploy > Kool Cloud no longer builds images...` | Upgrade the kool CLI. |
-| `building images failed: ...` with no `Error code:` line | Fix the Dockerfile; reproduce with `docker build .`. |
+| `building images failed: ...` with no code in any of the forms above | Read the reason after it and the build output. If a Dockerfile step failed, fix it and reproduce with `docker build .`. |
 | `qemu: uncaught target signal 11`, `exec format error` during the build | Move that step into a `$BUILDPLATFORM` stage. |
 | `Cannot connect to the Docker daemon` | Ask the human to start Docker. |
 | `deploy failed` and nothing after it (kool 3.9 and older) | Read the reason from the API; see below. |

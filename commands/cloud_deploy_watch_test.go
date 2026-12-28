@@ -9,6 +9,7 @@ import (
 	"kool-dev/kool/services/cloud/api"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -22,10 +23,22 @@ type fakeWatchSyncer struct {
 	domain  string
 	config  map[string]any
 	gotNull bool
+	// timeout is how long the call may take
+	timeout time.Duration
+	// hang, when set, runs during a call that never answers
+	hang func()
 }
 
-func (f *fakeWatchSyncer) SyncEnvironmentConfig(_ context.Context, domain string, config map[string]any) (*api.WatchConfigSync, error) {
+func (f *fakeWatchSyncer) SyncEnvironmentConfig(ctx context.Context, domain string, config map[string]any) (*api.WatchConfigSync, error) {
 	f.called++
+	if deadline, ok := ctx.Deadline(); ok {
+		f.timeout = time.Until(deadline)
+	}
+	if f.hang != nil {
+		f.hang()
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	f.domain, f.config, f.gotNull = domain, config, config == nil
 	return f.answer, f.err
 }
@@ -54,7 +67,7 @@ func TestDeploySyncsTheWatchBlock(t *testing.T) {
 	syncer := &fakeWatchSyncer{answer: &api.WatchConfigSync{Site: &api.WatchSite{ID: 12, URL: "https://app.acme.com/"}}}
 	deploy, sh := deployWithWatch(t, "watch:\n  path: /health\n  expect: 200\n  dns: [A]\n", syncer)
 
-	result := deploy.syncWatch()
+	result := deploy.syncWatch(nil)
 
 	payload, _ := json.Marshal(syncer.config)
 	if syncer.called != 1 || syncer.domain != "app.acme.com" || string(payload) != `{"dns":["A"],"expected":[200],"path":"/health"}` {
@@ -72,7 +85,7 @@ func TestDeploySyncsWatchTrueAsDefaults(t *testing.T) {
 	syncer := &fakeWatchSyncer{answer: &api.WatchConfigSync{}}
 	deploy, _ := deployWithWatch(t, "watch: true\n", syncer)
 
-	deploy.syncWatch()
+	deploy.syncWatch(nil)
 
 	if syncer.gotNull || len(syncer.config) != 0 {
 		t.Errorf("watch: true is an empty block, not null; got %v (null %v)", syncer.config, syncer.gotNull)
@@ -89,7 +102,7 @@ func TestDeployWithoutAWatchBlockSendsNullQuietly(t *testing.T) {
 	} {
 		deploy, sh := deployWithWatch(t, "", syncer)
 
-		result := deploy.syncWatch()
+		result := deploy.syncWatch(nil)
 
 		if syncer.called != 1 || !syncer.gotNull {
 			t.Errorf("%s: expected null sent once, got %d calls (null %v)", name, syncer.called, syncer.gotNull)
@@ -109,7 +122,7 @@ func TestDeployWatchPlanLimitIsAWarning(t *testing.T) {
 	} {
 		deploy, sh := deployWithWatch(t, "watch: true\n", syncer)
 
-		result := deploy.syncWatch()
+		result := deploy.syncWatch(nil)
 
 		if result == nil || result.Status != "plan_limit" || result.UpgradeURL != limit.UpgradeURL {
 			t.Errorf("%s: unexpected result %+v", name, result)
@@ -136,7 +149,7 @@ func TestDeployWatchProblemsAreOneLine(t *testing.T) {
 	} {
 		deploy, sh := deployWithWatch(t, "watch:\n  slow_ms: 900\n", &fakeWatchSyncer{err: tc.err})
 
-		result := deploy.syncWatch()
+		result := deploy.syncWatch(nil)
 
 		if result == nil || result.Status != tc.status {
 			t.Errorf("%s: unexpected result %+v", name, result)
@@ -159,13 +172,13 @@ func TestDeployWatchSkippedWithoutAConfigOrDomain(t *testing.T) {
 	deploy, _ := deployWithWatch(t, "watch: true\n", syncer)
 	deploy.env.Set("KOOL_DEPLOY_DOMAIN", "")
 
-	if deploy.syncWatch() != nil || syncer.called != 0 {
+	if deploy.syncWatch(nil) != nil || syncer.called != 0 {
 		t.Error("no domain, no sync")
 	}
 
 	deploy, _ = deployWithWatch(t, "watch: true\n", syncer)
 	deploy.cloudConfig = nil
-	if deploy.syncWatch() != nil || syncer.called != 0 {
+	if deploy.syncWatch(nil) != nil || syncer.called != 0 {
 		t.Error("no config, no sync")
 	}
 }
@@ -234,7 +247,7 @@ func TestDeployPrintsTheWatchNote(t *testing.T) {
 		syncer := &fakeWatchSyncer{answer: &api.WatchConfigSync{Site: paused, Note: "Paused by a person:\nkool.cloud.yml does not resume it."}}
 		deploy, sh := deployWithWatch(t, tc.yml, syncer)
 
-		result := deploy.syncWatch()
+		result := deploy.syncWatch(nil)
 
 		if len(sh.InfoLines) != 1 || sh.InfoLines[0] != "Kool Watch: Paused by a person: kool.cloud.yml does not resume it." {
 			t.Errorf("%s: expected the note on one line, got %q", name, sh.InfoLines)
@@ -261,5 +274,69 @@ func TestDeployPrintsTheWatchNote(t *testing.T) {
 	assertOneJSONObject(t, sh.OutLines, &out)
 	if out.Watch == nil || out.Watch.Status != "paused" || out.Watch.Message != "Paused by a person." {
 		t.Errorf("expected the note in the JSON result, got %+v", out.Watch)
+	}
+}
+
+func TestDeployTellsTheChecksArePaused(t *testing.T) {
+	paused := &api.WatchChecksPaused{Code: "something_new", Message: "Not checked now."}
+	deploy, sh := deployWithWatch(t, "watch: true\n", &fakeWatchSyncer{answer: &api.WatchConfigSync{Site: &api.WatchSite{ID: 12, URL: "https://app.acme.com/", Status: "active", ChecksPaused: paused}}})
+
+	result := deploy.syncWatch(nil)
+
+	if result == nil || result.Status != "watching" || result.ChecksPaused != paused {
+		t.Errorf("unexpected result %+v", result)
+	}
+	if out := strings.Join(sh.OutLines, "\n"); !strings.Contains(out, "Kool Watch: https://app.acme.com/: Not checked now.") || strings.Contains(out, "watching") {
+		t.Errorf("expected the reason, got %q", out)
+	}
+}
+
+func TestDeployWaitsLessOnWatchWithoutABlock(t *testing.T) {
+	for yml, limit := range map[string]time.Duration{"": 5 * time.Second, "watch: true\n": 20 * time.Second} {
+		syncer := &fakeWatchSyncer{answer: &api.WatchConfigSync{}}
+		deploy, _ := deployWithWatch(t, yml, syncer)
+
+		deploy.syncWatch(nil)
+
+		if syncer.timeout > limit || syncer.timeout < limit-2*time.Second {
+			t.Errorf("block %q: expected a wait of up to %s, got %s", yml, limit, syncer.timeout)
+		}
+	}
+}
+
+func TestInterruptEndsTheWatchWaitOfALiveDeploy(t *testing.T) {
+	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
+		for yml, warnings := range map[string]int{"": 0, "watch: true\n": 1} {
+			interrupted := make(chan os.Signal, 1)
+			syncer := &fakeWatchSyncer{hang: func() { interrupted <- sig }}
+			deploy, sh := deployWithWatch(t, yml, syncer)
+			sh.MockIsJSONOutput = true
+
+			finishes := make(chan deployWaitResult, 1)
+			finishes <- deployWaitResult{status: &api.DeployStatusResponse{Status: "success"}}
+
+			started := time.Now()
+			if err := deploy.waitDeploy(fakeStartedDeploy(), finishes, make(chan time.Time), interrupted, func(bool) {}); err != nil {
+				t.Errorf("%s, block %q: the deploy is live, expected no error, got %v", sig, yml, err)
+			}
+			if waited := time.Since(started); waited > 3*time.Second {
+				t.Errorf("%s, block %q: expected the wait ended at once, took %s", sig, yml, waited)
+			}
+
+			var result struct {
+				Status string           `json:"status"`
+				Watch  *watchSyncResult `json:"watch"`
+			}
+			assertOneJSONObject(t, sh.OutLines, &result)
+			if result.Status != "success" || (result.Watch != nil) != (yml != "") {
+				t.Errorf("%s, block %q: unexpected result %+v", sig, yml, result)
+			}
+			if result.Watch != nil && (result.Watch.Status != "error" || result.Watch.Message != "interrupted") {
+				t.Errorf("%s: expected the block told as not applied, got %+v", sig, result.Watch)
+			}
+			if len(sh.WarningLines) != warnings {
+				t.Errorf("%s, block %q: expected %d warnings, got %v", sig, yml, warnings, sh.WarningLines)
+			}
+		}
 	}
 }
