@@ -883,8 +883,14 @@ func TestCloudWatchChecksPaused(t *testing.T) {
 			if err := cmd.Execute([]string{"https://app.acme.com"}); err != nil {
 				t.Fatalf("%s: %s: %v", name, action, err)
 			}
-			if said := tc.reason != "" && strings.Contains(strings.Join(sh.OutLines, "\n"), tc.reason); said != (tc.reason != "") {
-				t.Errorf("%s: %s: expected %q, got %v", name, action, tc.reason, sh.OutLines)
+			said := ""
+			for _, line := range sh.OutLines {
+				if !strings.Contains(line, "See how it does:") {
+					said += strings.TrimSpace(line)
+				}
+			}
+			if said != tc.reason {
+				t.Errorf("%s: %s: expected only %q, got %v", name, action, tc.reason, sh.OutLines)
 			}
 		}
 	}
