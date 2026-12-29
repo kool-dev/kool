@@ -2,19 +2,20 @@ package proxy
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 
 	"kool-dev/kool/core/environment"
 	"kool-dev/kool/core/network"
+	"kool-dev/kool/core/privatedir"
 	"kool-dev/kool/core/shell"
 )
 
@@ -30,6 +31,7 @@ func Local(sh shell.Shell, env environment.EnvStorage) Manager {
 }
 
 type binding struct {
+	Generation                         string `json:",omitempty"`
 	Project, Service, Address, Network string
 	Hosts                              []string
 	Certificate, Key                   []byte `json:",omitempty"`
@@ -62,6 +64,9 @@ func (m *nativeManager) Trust() error {
 		return err
 	}
 	path := filepath.Join(root, "ca.crt")
+	if err = privatedir.Check(root); err != nil {
+		return err
+	}
 	if _, err = os.Stat(path); err != nil {
 		return errors.New("start an HTTPS proxy route first")
 	}
@@ -92,24 +97,39 @@ func (m *nativeManager) Prepare(services []string) (func(bool) error, error) {
 		}
 	}
 	var changes []change
-	err = m.withConfigLock(func() error {
+	project := m.project()
+	generation := rand.Text()
+	prepare := func() error {
 		var e error
-		changes, e = m.update(m.project(), services, routes, cfg.Network)
+		changes, e = m.update(project, services, routes, cfg.Network, generation)
 		if e != nil {
 			return errors.Join(e, rollback(changes))
 		}
 		return nil
-	})
+	}
+	err = m.withConfigLock(prepare)
 	if err != nil {
 		cleanup()
 		return nil, err
 	}
 	return func(success bool) error {
 		cleanup()
-		if success {
+		return m.withConfigLock(func() error {
+			if !success {
+				return rollback(changes)
+			}
+			// A concurrent stop may have removed our routes during compose up.
+			for _, c := range changes {
+				data, err := os.ReadFile(c.path)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+				if !bytes.Equal(data, c.after) {
+					return prepare()
+				}
+			}
 			return nil
-		}
-		return m.withConfigLock(func() error { return rollback(changes) })
+		})
 	}, nil
 }
 
@@ -117,13 +137,39 @@ func (m *nativeManager) Remove(services []string) error {
 	return m.RemoveProject(m.project(), services)
 }
 func (m *nativeManager) RemoveProject(project string, services []string) error {
-	return m.withConfigLock(func() error { _, err := m.update(project, services, nil, ""); return err })
+	return m.withConfigLock(func() error { _, err := m.update(project, services, nil, "", ""); return err })
 }
 
 type change struct {
+	generation    string
+	removed       []binding
 	port          int
 	path          string
 	before, after []byte
+}
+
+func (c change) restore(current []byte) ([]byte, bool, error) {
+	if bytes.Equal(current, c.after) {
+		return c.before, true, nil
+	}
+	var rows []binding
+	if len(current) > 0 {
+		if err := json.Unmarshal(current, &rows); err != nil {
+			return nil, false, err
+		}
+	}
+	n := len(rows)
+	rows = slices.DeleteFunc(rows, func(b binding) bool { return b.Generation == c.generation })
+	if len(rows) == n {
+		return nil, false, nil
+	}
+	for _, old := range c.removed {
+		if !slices.ContainsFunc(rows, func(b binding) bool { return b.Project == old.Project && b.Service == old.Service }) {
+			rows = append(rows, old)
+		}
+	}
+	data, err := encodeTable(rows, c.port)
+	return data, true, err
 }
 
 func rollback(changes []change) error {
@@ -134,28 +180,24 @@ func rollback(changes []change) error {
 			err = errors.Join(err, e)
 			continue
 		}
-		if bytes.Equal(current, c.after) {
-			err = errors.Join(err, c.apply(c.before))
+		data, changed, e := c.restore(current)
+		if e != nil {
+			err = errors.Join(err, e)
+		} else if changed {
+			err = errors.Join(err, c.apply(data))
 		}
 	}
 	return err
 }
 
 func privateDir(path string) error {
-	if err := os.MkdirAll(path, 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	st, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !st.IsDir() || runtime.GOOS != "windows" && st.Mode().Perm()&0077 != 0 {
-		return fmt.Errorf("unsafe proxy directory %s", path)
-	}
-	return nil
+	return privatedir.Ensure(path)
 }
 
-func (m *nativeManager) update(project string, services []string, routes []route, networkName string) ([]change, error) {
+func (m *nativeManager) update(project string, services []string, routes []route, networkName, generation string) ([]change, error) {
 	root, err := edgeRoot()
 	if err != nil {
 		return nil, err
@@ -174,7 +216,7 @@ func (m *nativeManager) update(project string, services []string, routes []route
 		}
 	}
 	for _, r := range routes {
-		b := binding{Project: project, Service: r.Service, Network: networkName, Address: fmt.Sprintf("%s:%d", m.alias(r.Service), r.Target), Hosts: m.routeHosts(r)}
+		b := binding{Generation: generation, Project: project, Service: r.Service, Network: networkName, Address: fmt.Sprintf("%s:%d", m.alias(r.Service), r.Target), Hosts: m.routeHosts(r)}
 		if r.HTTPS {
 			b.Certificate, b.Key, err = leaf(root, b.Hosts)
 			if err != nil {
@@ -189,7 +231,7 @@ func (m *nativeManager) update(project string, services []string, routes []route
 		if err = privateDir(dir); err != nil {
 			return changes, err
 		}
-		c := change{port: port, path: filepath.Join(dir, "table")}
+		c := change{generation: generation, port: port, path: filepath.Join(dir, "table")}
 		c.before, err = os.ReadFile(c.path)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return changes, err
@@ -202,30 +244,19 @@ func (m *nativeManager) update(project string, services []string, routes []route
 		}
 		n := len(rows)
 		rows = slices.DeleteFunc(rows, func(b binding) bool {
-			return b.Project == project && (len(services) == 0 || slices.Contains(services, b.Service))
+			remove := b.Project == project && (len(services) == 0 || slices.Contains(services, b.Service))
+			if remove {
+				c.removed = append(c.removed, b)
+			}
+			return remove
 		})
 		if len(rows) == n && len(add) == 0 {
 			continue
 		}
 		rows = append(rows, add...)
-		if len(rows) > 0 {
-			seen := map[string]bool{}
-			for _, b := range rows {
-				if (len(b.Key) > 0) != (len(rows[0].Key) > 0) {
-					return changes, fmt.Errorf("cannot mix HTTP and HTTPS on port %d", port)
-				}
-				for _, host := range b.Hosts {
-					host = strings.TrimSuffix(strings.ToLower(host), ".")
-					if seen[host] {
-						return changes, fmt.Errorf("%s:%d already registered", host, port)
-					}
-					seen[host] = true
-				}
-			}
-			c.after, err = json.Marshal(rows)
-			if err != nil {
-				return changes, err
-			}
+		c.after, err = encodeTable(rows, port)
+		if err != nil {
+			return changes, err
 		}
 		changes = append(changes, c)
 		if err = c.apply(c.after); err != nil {
@@ -233,6 +264,26 @@ func (m *nativeManager) update(project string, services []string, routes []route
 		}
 	}
 	return changes, nil
+}
+
+func encodeTable(rows []binding, port int) ([]byte, error) {
+	if len(rows) > 0 {
+		seen := map[string]bool{}
+		for _, b := range rows {
+			if (len(b.Key) > 0) != (len(rows[0].Key) > 0) {
+				return nil, fmt.Errorf("cannot mix HTTP and HTTPS on port %d", port)
+			}
+			for _, host := range b.Hosts {
+				host = strings.TrimSuffix(strings.ToLower(host), ".")
+				if seen[host] {
+					return nil, fmt.Errorf("%s:%d already registered", host, port)
+				}
+				seen[host] = true
+			}
+		}
+		return json.Marshal(rows)
+	}
+	return nil, nil
 }
 
 func docker(args ...string) error {
@@ -260,19 +311,27 @@ func (c change) apply(data []byte) error {
 	}
 	raw, err := exec.Command("docker", "container", "inspect", name).Output()
 	exists := err == nil
+	if !exists {
+		ids, listErr := exec.Command("docker", "ps", "--all", "--quiet", "--filter", "name=^/"+name+"$").Output()
+		if listErr != nil || len(bytes.TrimSpace(ids)) != 0 {
+			return fmt.Errorf("cannot inspect listener %s: %w", name, errors.Join(err, listErr))
+		}
+	}
 	if exists {
 		if json.Unmarshal(raw, &state) != nil || len(state) != 1 || state[0].Config.Labels["dev.kool.routes"] != dir {
 			return fmt.Errorf("foreign container %s", name)
 		}
 	}
-	if err = publish(c.path, data); err != nil {
-		return err
-	}
 	if len(rows) == 0 {
 		if exists {
-			return docker("rm", "-f", name)
+			if err = docker("rm", "-f", name); err != nil {
+				return err
+			}
 		}
-		return nil
+		return publish(c.path, data)
+	}
+	if err = publish(c.path, data); err != nil {
+		return err
 	}
 	tag, err := listenerImage()
 	if err != nil {
