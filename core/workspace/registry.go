@@ -2,6 +2,8 @@
 package workspace
 
 import (
+	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/gofrs/flock"
+	"kool-dev/kool/core/privatedir"
 )
 
 const suffix = ".kool-workspaces"
@@ -32,6 +35,11 @@ func Source(dir string) (string, error) {
 	}
 	if !validName(name) {
 		return "", errors.New("invalid workspace name")
+	}
+	for _, d := range []string{parent, filepath.Join(parent, ".ids")} {
+		if err := privatedir.Check(d); err != nil {
+			return "", err
+		}
 	}
 	source, err := os.ReadFile(filepath.Join(parent, ".source"))
 	if err != nil {
@@ -84,18 +92,21 @@ func open(cwd string, create, readOnly bool) (*Registry, error) {
 		if _, err = os.Lstat(r.dir); errors.Is(err, os.ErrNotExist) {
 			// Publish a complete registry so concurrent first creates never
 			// observe a half-written source path or missing identity directory.
-			tmp, e := os.MkdirTemp(filepath.Dir(r.dir), ".kool-init-")
-			if e != nil {
+			tmp := filepath.Join(filepath.Dir(r.dir), ".kool-init-"+rand.Text())
+			if e := privatedir.Create(tmp); e != nil {
 				return nil, e
 			}
 			defer func() { _ = os.RemoveAll(tmp) }()
-			if e = os.Mkdir(filepath.Join(tmp, ".ids"), 0700); e != nil {
+			if e := privatedir.Check(tmp); e != nil {
 				return nil, e
 			}
-			if e = os.WriteFile(filepath.Join(tmp, ".source"), []byte(filepath.ToSlash(source)), 0600); e != nil {
+			if e := privatedir.Create(filepath.Join(tmp, ".ids")); e != nil {
 				return nil, e
 			}
-			if e = os.Rename(tmp, r.dir); e != nil {
+			if e := os.WriteFile(filepath.Join(tmp, ".source"), []byte(filepath.ToSlash(source)), 0600); e != nil {
+				return nil, e
+			}
+			if e := os.Rename(tmp, r.dir); e != nil {
 				if _, err = os.Lstat(r.dir); err != nil {
 					return nil, e
 				}
@@ -103,9 +114,8 @@ func open(cwd string, create, readOnly bool) (*Registry, error) {
 		}
 	}
 	for _, dir := range []string{r.dir, filepath.Join(r.dir, ".ids")} {
-		st, e := os.Lstat(dir)
-		if e != nil || !st.IsDir() || !private(st) {
-			return nil, fmt.Errorf("unsafe workspace directory: %s", dir)
+		if e := privatedir.Check(dir); e != nil {
+			return nil, e
 		}
 	}
 	raw, err := os.ReadFile(filepath.Join(r.dir, ".source"))
@@ -184,6 +194,10 @@ func (h Hooks) run(event, path string) error {
 }
 
 func (h Hooks) Create(cwd, name string, allowCopy bool) (string, error) {
+	return h.CreateContext(context.Background(), cwd, name, allowCopy)
+}
+
+func (h Hooks) CreateContext(ctx context.Context, cwd, name string, allowCopy bool) (string, error) {
 	if !validName(name) {
 		return "", errors.New("invalid workspace name")
 	}
@@ -207,17 +221,23 @@ func (h Hooks) Create(cwd, name string, allowCopy bool) (string, error) {
 	if err = h.run("precreate", path); err != nil {
 		return "", err
 	}
+	if err = ctx.Err(); err != nil {
+		return "", err
+	}
 	if !snapshot(r.cwd, path) {
 		if err = os.Mkdir(path, 0700); err != nil {
 			return "", err
 		}
-		err = cloneTree(r.cwd, path, allowCopy, map[string]string{})
+		err = cloneTree(ctx, r.cwd, path, allowCopy, map[string]string{})
+	}
+	if err == nil {
+		err = ctx.Err()
 	}
 	if err == nil {
 		var st os.FileInfo
 		if st, err = os.Lstat(path); err == nil {
 			var id string
-			if id, err = identity(path, st); err == nil {
+			if id, err = registerIdentity(path, st); err == nil {
 				err = os.WriteFile(record, []byte(id), 0600)
 				if err == nil {
 					if e := h.run("postcreate", path); e != nil {

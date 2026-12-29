@@ -8,7 +8,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func private(os.FileInfo) bool           { return true } // Windows inherits the parent's ACL.
 func removeTree(path string) error       { return os.RemoveAll(path) }
 func linkTime(string, os.FileInfo) error { return nil }
 func clonePath(string, string) bool      { return false }
@@ -26,10 +25,11 @@ func fileID(path string, linksOnly bool) (string, error) {
 	if linksOnly && info.NumberOfLinks < 2 {
 		return "", nil
 	}
-	return fmt.Sprintf("%d:%d", info.VolumeSerialNumber, uint64(info.FileIndexHigh)<<32|uint64(info.FileIndexLow)), nil
+	return fmt.Sprintf("%d:%d:%d", info.VolumeSerialNumber, uint64(info.FileIndexHigh)<<32|uint64(info.FileIndexLow), info.CreationTime.Nanoseconds()), nil
 }
-func identity(path string, _ os.FileInfo) (string, error) { return fileID(path, false) }
-func linkID(path string, _ os.FileInfo) (string, error)   { return fileID(path, true) }
+func identity(path string, _ os.FileInfo) (string, error)            { return fileID(path, false) }
+func registerIdentity(path string, info os.FileInfo) (string, error) { return identity(path, info) }
+func linkID(path string, _ os.FileInfo) (string, error)              { return fileID(path, true) }
 
 // ReFS FSCTL_DUPLICATE_EXTENTS_TO_FILE. Clone whole clusters then trim padding.
 func cloneData(in, out *os.File, size int64) error {

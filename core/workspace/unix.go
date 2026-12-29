@@ -3,6 +3,7 @@
 package workspace
 
 import (
+	"crypto/rand"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,8 +12,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func private(info os.FileInfo) bool {
-	return info.Mode().Perm() == 0700 && int(info.Sys().(*syscall.Stat_t).Uid) == os.Geteuid()
+const creationKey = "user.kool.workspace"
+
+func registerIdentity(path string, info os.FileInfo) (string, error) {
+	if info.Sys().(*syscall.Stat_t).Ino == 256 && subvolumeID(path) != "" {
+		return identity(path, info)
+	}
+	if err := unix.Lsetxattr(path, creationKey, []byte(rand.Text()), 0); err != nil {
+		return "", fmt.Errorf("cannot mark workspace directory: %w", err)
+	}
+	return identity(path, info)
 }
 
 func identity(path string, info os.FileInfo) (string, error) {
@@ -22,14 +31,20 @@ func identity(path string, info os.FileInfo) (string, error) {
 			return id, nil
 		}
 	}
-	return fmt.Sprintf("%d:%d", st.Dev, st.Ino), nil
+	var token [64]byte
+	n, err := unix.Lgetxattr(path, creationKey, token[:])
+	if err != nil || n < 16 {
+		return "", fmt.Errorf("missing workspace creation marker on %s", path)
+	}
+	return fmt.Sprintf("%d:%s", st.Ino, token[:n]), nil
 }
 
 func linkID(path string, info os.FileInfo) (string, error) {
 	if info.Sys().(*syscall.Stat_t).Nlink <= 1 {
 		return "", nil
 	}
-	return identity(path, info)
+	st := info.Sys().(*syscall.Stat_t)
+	return fmt.Sprintf("%d:%d", st.Dev, st.Ino), nil
 }
 
 func linkTime(path string, info os.FileInfo) error {
@@ -40,6 +55,9 @@ func linkTime(path string, info os.FileInfo) error {
 func removeTree(path string) error {
 	root, err := os.Lstat(path)
 	if err != nil {
+		return err
+	}
+	if err = checkMounts(path); err != nil {
 		return err
 	}
 	if root.Sys().(*syscall.Stat_t).Ino == 256 && destroySnapshot(path) {

@@ -3,13 +3,40 @@ package workspace
 import (
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
+
+// st_dev cannot distinguish bind mounts on the same filesystem. Check the
+// whole mount namespace before chmod, snapshot destruction or traversal.
+func checkMounts(path string) error {
+	raw, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return err
+	}
+	return checkMountInfo(path, string(raw))
+}
+
+func checkMountInfo(path, raw string) error {
+	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+	for line := range strings.Lines(raw) {
+		fields := strings.SplitN(line, " ", 6)
+		if len(fields) < 6 {
+			return fmt.Errorf("invalid mountinfo")
+		}
+		mount := unescape.Replace(fields[4])
+		if mount == path || strings.HasPrefix(mount, path+"/") {
+			return fmt.Errorf("refusing to cross mount %s", mount)
+		}
+	}
+	return nil
+}
 
 func clonePath(_, _ string) bool { return false }
 func cloneData(in, out *os.File, _ int64) error {

@@ -1,13 +1,14 @@
 package workspace
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 )
 
-func cloneTree(src, dst string, allowCopy bool, links map[string]string) error {
+func cloneTree(ctx context.Context, src, dst string, allowCopy bool, links map[string]string) error {
 	parent, err := os.Lstat(src)
 	if err != nil {
 		return err
@@ -20,6 +21,9 @@ func cloneTree(src, dst string, allowCopy bool, links map[string]string) error {
 		return err
 	}
 	for _, entry := range entries {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
 		from, to := filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name())
 		info, e := entry.Info()
 		if e != nil {
@@ -28,7 +32,7 @@ func cloneTree(src, dst string, allowCopy bool, links map[string]string) error {
 		switch {
 		case info.IsDir():
 			if err = os.Mkdir(to, 0700); err == nil {
-				err = cloneTree(from, to, allowCopy, links)
+				err = cloneTree(ctx, from, to, allowCopy, links)
 			}
 		case info.Mode().IsRegular():
 			key, e := linkID(from, info)
@@ -52,6 +56,9 @@ func cloneTree(src, dst string, allowCopy bool, links map[string]string) error {
 			if err == nil {
 				err = linkTime(to, info)
 			}
+		case info.Mode()&os.ModeSocket != 0:
+			// Runtime endpoints (e.g. Git fsmonitor) belong to the source process.
+			continue
 		default:
 			return fmt.Errorf("unsupported special file %s", from)
 		}
