@@ -122,8 +122,36 @@ print('hook diagnostic')
     config.write_text("workspaces: {hooks: {precreate: 'exit 1', preremove: 'exit 1'}}")
     run(project, *create, "--no-hooks")
     run(project, *remove, "--no-hooks")
+    command = '"%KOOL_EXE%" workspace list' if os.name == "nt" else '"$KOOL_EXE" workspace list'
+    config.write_text(f"workspaces:\n  hooks:\n    postcreate: '{command}'\n")
+    run(project, *create)
+    run(project, *remove)
     config.write_text("hooks: {precreate: 'exit 1', preremove: 'exit 1'}")
     run(project, *create)
+    run(project, *remove)
+    (project / "compose.yaml").write_text("services: {app: {image: nginx}}\n")
+    (project / "env.py").write_text("""import os
+from pathlib import Path
+assert os.environ["COMPOSE_PROJECT_NAME"].startswith("custom-workspace-feature_a-")
+assert os.environ["KOOL_PROXY_HOST"].startswith("feature-a-")
+files = os.environ["COMPOSE_FILE"].split(os.pathsep)
+assert len(files) == 2 and Path(files[0]).parent.samefile(Path.cwd())
+Path("passed").touch()
+""")
+    config.write_text(f"""workspaces:
+  services: [app]
+  hooks:
+    postcreate: '{command.replace("workspace list", "run probe")}'
+proxy: {{domain: demo.test}}
+scripts:
+  probe: python env.py
+  fork: kool workspace create feature_a --copy
+""")
+    run(project, *create, "--no-hooks")
+    subprocess.run([BIN, "run", "fork"], cwd=copy, env=dict(os.environ, COMPOSE_PROJECT_NAME="custom"),
+                   check=True, timeout=20)
+    assert (copy.parent / "feature_a/passed").is_file()
+    run(project, "workspace", "remove", "feature_a", "--force")
     run(project, *remove)
 
 

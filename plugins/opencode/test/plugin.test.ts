@@ -1,11 +1,38 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, mkdir, readFile, rm, writeFile, watch } from "node:fs/promises"
 import path from "node:path"
 import plugin from "../src/index.ts"
 import { strategy } from "../src/strategy.ts"
 
 const executable = path.resolve(import.meta.dir, "../../../integration", process.platform === "win32" ? "kool.exe" : "kool")
 const context = { signal: new AbortController().signal }
+
+test("abort cancels the hook and its child before reporting failure", async () => {
+  const home = await mkdtemp(path.join(import.meta.dir, "test-"))
+  const root = path.join(home, "project")
+  const controller = new AbortController()
+  try {
+    await mkdir(root)
+    await writeFile(path.join(root, "kool.yml"), "workspaces: {hooks: {precreate: python child.py}}")
+    await writeFile(path.join(root, "child.py"), `import os,time
+from pathlib import Path
+Path("ready").write_text(str(os.getpid()))
+time.sleep(30)
+`)
+    const backend = strategy({ executable, allowHooks: true, allowCopy: true })
+    const events = watch(root, { signal: AbortSignal.timeout(4000) })
+    const result = backend.create({ sourceDirectory: root, directory: "cancel" }, { signal: controller.signal })
+    for await (const event of events) {
+      if (event.filename === "ready" && (await readFile(path.join(root, "ready"), "utf8"))) break
+    }
+    controller.abort()
+    await expect(result).rejects.toThrow()
+    expect(await backend.list(root, context)).toHaveLength(1)
+  } finally {
+    controller.abort()
+    await rm(home, { recursive: true, force: true })
+  }
+})
 
 test("rejects invalid options, starting refs and cancelled requests", async () => {
   expect(() => strategy({ allowCopy: "true" })).toThrow()

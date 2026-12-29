@@ -89,7 +89,7 @@ func TestInitSourceProjectUsesComposeName(t *testing.T) {
 	}
 	env := NewFakeEnvStorage()
 
-	initSourceProject(env, workDir)
+	InitSourceProject(env, workDir)
 
 	if got := env.Get("KOOL_WORKSPACE_SOURCE_PROJECT"); got != "custom-project" {
 		t.Errorf("expected Compose name custom-project, got %q", got)

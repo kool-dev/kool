@@ -24,9 +24,14 @@ export function strategy(options: Record<string, unknown> = {}): WorktreeDefinit
     signal.throwIfAborted()
     if (!allowHooks && args[0] !== "list") args.push("--no-hooks")
     try {
-      const { stdout } = await run(command, ["--output=json", "workspace", ...args], {
-        cwd, signal, windowsHide: true, encoding: "utf8",
+      const pending = run(command, ["--output=json", "workspace", ...args], {
+        cwd, windowsHide: true, encoding: "utf8",
+        env: { ...process.env, KOOL_CANCEL_ON_EOF: "1", KOOL_TOOL_JOB: "1" },
       })
+      const abort = () => pending.child.stdin?.end()
+      signal.addEventListener("abort", abort, { once: true })
+      const { stdout } = await pending.finally(() => signal.removeEventListener("abort", abort))
+      signal.throwIfAborted()
       if (args[0] !== "remove") return JSON.parse(stdout) as unknown
     } catch (error) {
       signal.throwIfAborted()

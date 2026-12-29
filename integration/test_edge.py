@@ -113,7 +113,9 @@ proxy:
                             assert b"s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" in sock.recv(1024)
                             sock.sendall(b"\x81\x82\x01\x02\x03\x04Ik")
                             assert sock.recv(4) == b"\x81\x02Hi"
+                    env["COMPOSE_PROJECT_NAME"] = project.name + "-custom"
                     copy = Path(run("workspace", "create", "feature", "--copy"))
+                    del env["COMPOSE_PROJECT_NAME"]
                     try:
                         (copy / "app.js").write_text(SERVER + "// changed")
                         assert (project / "app.js").read_text() == SERVER
@@ -123,6 +125,10 @@ proxy:
                             time.sleep(.1)
                         assert request("feature.workspace.demo.test") == (200, f"feature:{scheme}:0".encode())
                     finally:
+                        if tls:
+                            (copy / "kool.yml").unlink()
+                        else:
+                            (copy / "kool.yml").write_text("workspaces: {services: []}")
                         if tls:
                             _, replies = exchange(project, env, ["--allow-workspaces"],
                                                   call("worktree_remove", name="feature", confirm=True))

@@ -206,6 +206,12 @@ cloud native applications.`,
 
 // Execute proxies the call to cobra root command
 func Execute() error {
+	if os.Getenv("KOOL_TOOL_JOB") == "1" {
+		_ = os.Unsetenv("KOOL_TOOL_JOB")
+		if err := joinToolJob(); err != nil {
+			return err
+		}
+	}
 	setRecursiveCall(rootCmd)
 	return executeRoot(rootCmd, os.Args[1:])
 }
@@ -261,14 +267,7 @@ func clearDirectoryEnvironment(directory string) func() {
 		parts := strings.SplitN(entry, "=", 2)
 		previous[parts[0]] = parts[1]
 	}
-	keys := []string{
-		"PWD", "KOOL_NAME", "KOOL_WORKSPACES_ENABLED", "KOOL_PROXY_ENABLED",
-		"KOOL_WORKSPACE", "KOOL_WORKSPACE_PROVIDER", "KOOL_WORKSPACE_ERROR",
-		"KOOL_WORKSPACE_SOURCE", "KOOL_WORKSPACE_SOURCE_PROJECT", "KOOL_WORKSPACE_NAME",
-		"KOOL_WORKSPACE_PATH", "KOOL_WORKSPACE_PROJECT", "KOOL_WORKSPACE_SERVICES",
-		"KOOL_PROXY_DOMAIN", "KOOL_PROXY_HOST", "COMPOSE_PROJECT_NAME", "COMPOSE_FILE",
-		"KOOL_GLOBAL_NETWORK",
-	}
+	keys := directoryKeys()
 	keys = append(keys, environment.LoadedEnvKeys(directory)...)
 	for _, key := range keys {
 		_ = os.Unsetenv(key)
@@ -283,6 +282,17 @@ func clearDirectoryEnvironment(directory string) func() {
 		for key, value := range previous {
 			_ = os.Setenv(key, value)
 		}
+	}
+}
+
+func directoryKeys() []string {
+	return []string{
+		"PWD", "KOOL_NAME", "KOOL_WORKSPACES_ENABLED", "KOOL_PROXY_ENABLED",
+		"KOOL_WORKSPACE", "KOOL_WORKSPACE_PROVIDER", "KOOL_WORKSPACE_ERROR",
+		"KOOL_WORKSPACE_SOURCE", "KOOL_WORKSPACE_SOURCE_PROJECT", "KOOL_WORKSPACE_NAME",
+		"KOOL_WORKSPACE_PATH", "KOOL_WORKSPACE_PROJECT", "KOOL_WORKSPACE_SERVICES",
+		"KOOL_PROXY_DOMAIN", "KOOL_PROXY_HOST", "COMPOSE_PROJECT_NAME", "COMPOSE_FILE",
+		"KOOL_GLOBAL_NETWORK",
 	}
 }
 

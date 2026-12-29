@@ -17,7 +17,14 @@ gc` to clear registrations for missing directories.
 
 Configure `workspaces` below before starting services. Export any commits and
 leave the copy before running `kool workspace remove task-a --force` from the
-source. This stops configured workspace services and permanently discards the copy.
+source. Kool records Compose projects started with `kool start` outside the
+copy so removal can stop them even after `kool.yml` changes. If cleanup fails,
+the copy stays registered. Removal permanently discards the copy.
+
+File-based Unix copies skip socket endpoints and require extended attributes
+on the destination directory for identity checks. Preserve the
+`user.kool.workspace` attribute. A workspace name that needs normalization
+for DNS gets a short hash suffix. Check the hostname with `kool status`.
 
 ## Kool workspace hooks
 
