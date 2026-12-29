@@ -78,6 +78,8 @@ def test_mcp():
         assert data(replies[6]) == {"workspaces": []}
         assert all(failed(r) for r in replies[7:])
         assert not (home / ".test project.kool-workspaces").exists()
+        (home / "kool").mkdir()
+        (home / "kool/kool.yml").write_text("scripts: {test:unit: 'exit 1'}")
         catalog, replies = exchange(root, env, ["--allow-run", "--allow-workspaces", "--cloud"],
                                     call("script_run", name="test:unit", confirm=True),
                                     call("script_run", name="broken", confirm=True),
@@ -96,6 +98,10 @@ def test_mcp():
         assert failed(replies[5]) and data(replies[6])["workspaces"] == [directory]
         assert data(replies[7]) == {"removed": "demo"} and not data(replies[8])["workspaces"]
         assert not Path(directory).exists()
+        (root / "kool.yml").unlink()
+        (root / "compose.yaml").write_text("name: explicit-name\nservices: {}\n")
+        _, info = exchange(root, env, [], call("project_info"))
+        assert data(info[0])["compose_project"] == "explicit-name"
         (root / "kool.yml").write_text("workspaces: {hooks: {precreate: 'exit 1', preremove: 'exit 1'}}")
         create = call("worktree_create", name="demo", confirm=True, allow_copy=True)
         remove = call("worktree_remove", name="demo", confirm=True)

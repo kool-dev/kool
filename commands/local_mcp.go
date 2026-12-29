@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 	"kool-dev/kool/core/environment"
 	"kool-dev/kool/core/parser"
+	"kool-dev/kool/core/redact"
 	"kool-dev/kool/core/shell"
 	"kool-dev/kool/core/workspace"
 	"kool-dev/kool/services/cloud/api"
@@ -36,10 +37,14 @@ func deploymentStatusCommand() *cobra.Command {
 		if e != nil {
 			return e
 		}
+		reason := redact.Text(result.Error)
 		if shell.NewShell().IsJSONOutput() {
-			return json.NewEncoder(c.OutOrStdout()).Encode(result)
+			return json.NewEncoder(c.OutOrStdout()).Encode(object{
+				"id": id, "status": result.Status, "url": result.Url, "error": reason,
+				"hint": redact.Text(result.Hint), "detail": redact.Text(result.Detail),
+			})
 		}
-		_, e = fmt.Fprintln(c.OutOrStdout(), result.Status, result.Url, result.Error)
+		_, e = fmt.Fprintln(c.OutOrStdout(), result.Status, result.Url, reason)
 		return e
 	}}
 }
@@ -56,13 +61,13 @@ func (t toolSpec) schema() object {
 		case "allow_copy":
 			props[key] = object{"type": "boolean"}
 		case "id":
-			props[key] = object{"type": "integer", "minimum": 1}
+			props[key] = object{"type": "integer", "minimum": 1, "maximum": 9007199254740991}
 		case "tail":
 			props[key] = object{"type": "integer", "minimum": 1, "maximum": 500}
 		default:
 			pattern := `^[A-Za-z0-9_+][A-Za-z0-9_.+-]*$`
 			if t.name == "script_run" {
-				pattern = `^[^-[:space:]][^[:space:]]*$`
+				pattern = `^[^\s-][^\s]*$`
 			}
 			props[key] = object{"type": "string", "minLength": 1, "maxLength": 255, "pattern": pattern}
 		}
@@ -132,6 +137,7 @@ func addMCP(root *cobra.Command) {
 		var value any
 		switch args[0] {
 		case "project_info":
+			environment.InitSourceProject(env, env.Get("PWD"))
 			config, _ := parser.FindKoolYaml(".")
 			value = object{"directory": env.Get("PWD"), "config": config, "workspace_error": env.Get("KOOL_WORKSPACE_ERROR"), "workspace": env.Get("KOOL_WORKSPACE_NAME"), "compose_project": currentProject(env), "proxy_host": env.Get("KOOL_PROXY_HOST")}
 		case "script_list":
@@ -166,6 +172,8 @@ const toolLimit = 256 << 10
 // project precedence, redirects and recursive Kool commands stay consistent.
 func scriptSteps(name string) (object, error) {
 	run := NewKoolRun()
+	run.Shell().SetOutStream(os.Stderr)
+	run.Shell().SetErrStream(os.Stderr)
 	names, ok := availableScripts(run)
 	if !ok || !slices.Contains(names, name) {
 		return nil, errors.New("unknown script")
@@ -266,7 +274,7 @@ func localTool(ctx context.Context, tool string, a object, allowRun bool) (objec
 			args = append(args, service)
 		}
 	case "deployments":
-		args = []string{"cloud", "deployment-status", fmt.Sprint(a["id"])}
+		args = []string{"cloud", "deployment-status", fmt.Sprintf("%.0f", a["id"])}
 		structured = true
 	case "cloud_logs":
 		args = []string{"cloud", "logs", service, "--json", "--domain", domain, "--tail", tail}
@@ -284,15 +292,44 @@ func localTool(ctx context.Context, tool string, a object, allowRun bool) (objec
 	if structured && tool != "script_run" {
 		args = append([]string{"--output=json"}, args...)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
+	// Deploy has its own server-aware deadline. Mutations can involve long
+	// builds or full copies; let the caller set their cancellation budget.
+	if a["confirm"] != true {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+	}
 	cmd := exec.CommandContext(ctx, exe, args...)
+	isolateTool(cmd)
+	if tool == "deploy" {
+		cmd.Env = append(cmd.Environ(), "KOOL_MCP_DEPLOY=1")
+	}
 	cmd.WaitDelay = time.Second
+	if tool == "worktree_create" || tool == "worktree_remove" {
+		// Closing stdin cancels the clone or hook and lets the child unwind
+		// its registry transaction before returning to the client.
+		input, err := cmd.StdinPipe()
+		if err != nil {
+			return nil, err
+		}
+		cmd.Env = append(cmd.Environ(), "KOOL_CANCEL_ON_EOF=1")
+		cmd.Cancel = input.Close
+		cmd.WaitDelay = 30 * time.Second
+	}
 	var stdout, stderr limitedOutput
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	e = cmd.Run()
 	if ctx.Err() != nil {
+		if tool == "deploy" {
+			for line := range strings.Lines(stderr.String()) {
+				if value, ok := strings.CutPrefix(strings.TrimSpace(line), "KOOL_DEPLOY_ID="); ok {
+					if id, err := strconv.Atoi(value); err == nil && id > 0 {
+						return nil, fmt.Errorf("%w; deployment %d may still be running, check deployments before retrying", ctx.Err(), id)
+					}
+				}
+			}
+		}
 		return nil, fmt.Errorf("%w; check current state before retrying", ctx.Err())
 	}
 	if stdout.data.Len()+stderr.data.Len() > toolLimit {

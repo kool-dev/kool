@@ -200,6 +200,10 @@ func (d *KoolDeploy) Execute(args []string) (err error) {
 		return
 	}
 	step.Done("Deploy created")
+	if os.Getenv("KOOL_MCP_DEPLOY") == "1" {
+		// The parent may stop waiting before we produce the final JSON.
+		_, _ = fmt.Fprintf(os.Stderr, "\nKOOL_DEPLOY_ID=%d\n", deployCreated.Deploy.ID)
+	}
 
 	d.printDeployWarnings(deployCreated)
 

@@ -38,6 +38,10 @@ class API(BaseHTTPRequestHandler):
             reply = {"status": "started"}
         elif self.path == "/api/deploy/4/status":
             reply = {"status": "success"}
+        elif self.path == "/api/deploy/1000000/status":
+            reply = {"status": "failed", "error": "password=never-print-this",
+                     "hint": "password=never-print-this", "detail": "password=never-print-this",
+                     "progress": {"step": "never-print-this"}}
         elif self.path == "/api/watch/environments/demo.example/config":
             reply = {"enabled": True}
         else:
@@ -84,6 +88,12 @@ def test_cloud():
             assert "deploy" in catalog and failed(replies[0])
             assert data(replies[1])["deploy_id"] == 4
             assert data(replies[2]) == {"deploy_id": 4, "status": "success"}
+            _, replies = exchange(root, env, ["--cloud"], call("deployments", id=1000000))
+            assert data(replies[0]) == {"deploy_id": 1000000, "status": "failed"}
+            for flags in ([], ["--output=json"]):
+                result = subprocess.check_output([Path(__file__).resolve().parent / "kool", *flags,
+                                                  "cloud", "deployment-status", "1000000"], cwd=root, env=env)
+                assert b"failed" in result and b"never-print-this" not in result and b"progress" not in result, result
             assert api.calls.count("/api/deploy/create") == 2
             assert run("logout")["logged_out"]
         finally:
