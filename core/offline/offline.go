@@ -2,7 +2,7 @@
 // file only, makes any real request to Kool.dev's production host panic
 // before anything is sent.
 //
-// It hooks http.DefaultTransport, which every HTTP client in this repository
+// It hooks http.DefaultTransport, which every client that calls Kool.dev
 // uses, rather than the API's base URL: tests set that to the production
 // address on purpose, and may, as long as no request leaves.
 //
