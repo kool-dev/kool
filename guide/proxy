@@ -1,0 +1,8 @@
+Check local hostnames, listeners and route conflicts.
+
+Inspect proxy.domain and proxy.routes in kool.yml. `kool proxy aliases`
+shows service aliases. After `kool start`, check the listener on each mapped
+port and resolve the project hostname to loopback in local DNS. Workspace
+hosts use NAME.workspace.DOMAIN. Test HTTPS with the local CA at
+~/.kool/edge/ca.crt. Ask before installing trust. This development proxy
+supports HTTP/1.1, WebSocket upgrades and TLS 1.3.

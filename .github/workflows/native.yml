@@ -1,0 +1,46 @@
+name: Native CLI integration
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  integration:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.26.x
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: oven-sh/setup-bun@v2
+      - name: Build CLI and Linux listener
+        run: |
+          CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o integration/listener ./services/proxy/listener
+          gzip -nc integration/listener > services/proxy/listener.gz
+          go build -o "integration/kool$(go env GOEXE)" .
+      - run: go test ./core/workspace ./services/proxy/listener
+      - run: python integration/test_workspaces.py
+      - run: python integration/test_mcp.py
+      - run: python integration/test_cloud.py
+        if: runner.os == 'Linux'
+      - run: python integration/test_kubernetes.py
+        if: matrix.os == 'ubuntu-latest'
+      - name: OpenCode
+        working-directory: plugins/opencode
+        run: |
+          bun install --frozen-lockfile
+          bunx tsc --noEmit
+          bun test
+      - name: HTTP, TLS, WebSockets and Compose isolation
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          docker pull kooldev/node:24
+          python integration/test_edge.py

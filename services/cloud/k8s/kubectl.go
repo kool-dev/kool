@@ -1,13 +1,13 @@
 package k8s
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"kool-dev/kool/core/builder"
 	"kool-dev/kool/core/shell"
 	"kool-dev/kool/services/cloud/api"
 	"os"
-	"path/filepath"
 )
 
 type K8S interface {
@@ -19,9 +19,8 @@ type K8S interface {
 type DefaultK8S struct {
 	deployExec api.DeployExec
 	resp       *api.DeployExecResponse
+	configPath string
 }
-
-var authTempPath = "/tmp"
 
 // NewDefaultK8S returns a new pointer for DefaultK8S with dependencies
 func NewDefaultK8S() *DefaultK8S {
@@ -46,45 +45,58 @@ func (k *DefaultK8S) Authenticate(domain, service, cluster string) (cloudService
 
 	cloudService = k.resp.Path
 
-	err = os.WriteFile(k.getTempCAPath(), []byte(k.resp.CA), os.ModePerm)
+	// Keep credentials out of argv, isolate simultaneous sessions and ignore
+	// any unrelated kubeconfig that happens to be on this machine.
+	file, err := os.CreateTemp("", "kool-kube-*")
+	if err != nil {
+		return "", err
+	}
+	type obj = map[string]any
+	config := obj{
+		"apiVersion": "v1", "kind": "Config", "current-context": "kool",
+		"clusters": []obj{{"name": "kool", "cluster": obj{"server": k.resp.Server, "certificate-authority-data": []byte(k.resp.CA)}}},
+		"users":    []obj{{"name": "kool", "user": obj{"token": k.resp.Token}}},
+		"contexts": []obj{{"name": "kool", "context": obj{"cluster": "kool", "user": "kool", "namespace": k.resp.Namespace}}},
+	}
+	if err = errors.Join(json.NewEncoder(file).Encode(config), file.Close()); err != nil {
+		_ = os.Remove(file.Name())
+		return "", err
+	}
+	k.configPath = file.Name()
 	return
 }
 
 func (k *DefaultK8S) Kubectl(looker shell.PathChecker) (kube builder.Command, err error) {
-	if k.resp == nil {
+	if k.configPath == "" {
 		err = errors.New("calling kubectl but did not authenticate")
 		return
 	}
 
 	kube = builder.NewCommand("kubectl")
 
-	kube.AppendArgs("--server", k.resp.Server)
-	kube.AppendArgs("--token", k.resp.Token)
-	kube.AppendArgs("--namespace", k.resp.Namespace)
-	kube.AppendArgs("--certificate-authority", k.getTempCAPath())
-
 	if looker.LookPath(kube) != nil {
 		// we do not have 'kubectl' on current path... let's use a container!
 		kool := builder.NewCommand("kool")
 		kool.AppendArgs(
 			"docker", "--",
-			"-v", fmt.Sprintf("%s:%s", k.getTempCAPath(), k.getTempCAPath()),
+			"-v", k.configPath+":/tmp/kool-config:ro",
 			"kooldev/toolkit:full",
-			kube.Cmd(),
+			kube.Cmd(), "--kubeconfig", "/tmp/kool-config",
 		)
-		kool.AppendArgs(kube.Args()...)
 		kube = kool
+	} else {
+		kube.AppendArgs("--kubeconfig", k.configPath)
 	}
 
 	return
 }
 
 func (k *DefaultK8S) Cleanup(out shell.OutputWritter) {
-	if err := os.Remove(k.getTempCAPath()); err != nil {
+	if k.configPath == "" {
+		return
+	}
+	if err := os.Remove(k.configPath); err != nil {
 		out.Warning("failed to clear up temporary file; error:", err.Error())
 	}
-}
-
-func (k *DefaultK8S) getTempCAPath() string {
-	return filepath.Join(authTempPath, ".kool-cluster-CA")
+	k.configPath = ""
 }

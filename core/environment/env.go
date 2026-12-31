@@ -2,6 +2,7 @@ package environment
 
 import (
 	"kool-dev/kool/core/parser"
+	"kool-dev/kool/core/workspace"
 	"log"
 	"os"
 	"path/filepath"
@@ -45,6 +46,12 @@ func InitEnvironmentVariables(envStorage EnvStorage) {
 		log.Fatal("Could not evaluate working directory - ", err)
 	}
 	envStorage.Set("PWD", workDir)
+	if envStorage.Get("KOOL_WORKSPACE_PROVIDER") == "" && envStorage.Get("KOOL_DIRECTORY_INITIALIZED") == "" {
+		envStorage.Set("KOOL_DIRECTORY_INITIALIZED", "true")
+		for _, key := range []string{"COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "KOOL_GLOBAL_NETWORK", "KOOL_NAME"} {
+			envStorage.Set("KOOL_ORIGINAL_"+key, envStorage.Get(key))
+		}
+	}
 	envDirectory := canonicalDirectory(workDir)
 	loadedEnvKeys[envDirectory] = nil
 
@@ -77,15 +84,26 @@ func InitEnvironmentVariables(envStorage EnvStorage) {
 	}
 
 	config := loadKoolConfig(workDir)
-	if config != nil && len(config.Workspaces) > 0 {
+	source, workspaceErr := workspace.Source(envDirectory)
+	if workspaceErr != nil {
+		envStorage.Set("KOOL_WORKSPACE_ERROR", workspaceErr.Error())
+	}
+	if config != nil && len(config.Workspaces.Services) > 0 {
 		envStorage.Set("KOOL_WORKSPACES_ENABLED", "true")
-		initRift(envStorage, workDir)
-		initGitWorktree(envStorage, workDir)
-		initSourceProject(envStorage, workDir)
+		if source != "" {
+			if envStorage.Get("KOOL_WORKSPACE_PATH") != envDirectory || envStorage.Get("KOOL_WORKSPACE_PROVIDER") != "kool" {
+				name := filepath.Base(envDirectory)
+				initWorkspaceContext(envStorage, workDir, source, envDirectory, "kool", true, name != workspaceHostName(name))
+			}
+		} else {
+			initRift(envStorage, workDir)
+			initGitWorktree(envStorage, workDir)
+		}
+		InitSourceProject(envStorage, workDir)
 	}
 	if config != nil && config.Proxy != nil {
 		envStorage.Set("KOOL_PROXY_ENABLED", "true")
-		initSourceProject(envStorage, workDir)
+		InitSourceProject(envStorage, workDir)
 		initProxy(envStorage, config)
 	}
 
@@ -206,7 +224,8 @@ func loadKoolConfig(workDir string) *parser.KoolYaml {
 	return config
 }
 
-func initSourceProject(envStorage EnvStorage, workDir string) {
+// InitSourceProject resolves Compose's project name for project-scoped operations.
+func InitSourceProject(envStorage EnvStorage, workDir string) {
 	if envStorage.Get("KOOL_WORKSPACE_SOURCE_PROJECT") != "" {
 		return
 	}

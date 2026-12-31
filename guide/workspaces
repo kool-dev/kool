@@ -1,0 +1,17 @@
+Create an isolated copy and verify its Compose target.
+
+From the project root run `kool workspace create NAME --output json`. The
+result is an absolute path. `--copy` allows a full copy when cloning fails.
+Ignored secrets, uncommitted files and Git history come along. Symlinks may
+still refer outside the copy. A copy made from a copy is an independent sibling.
+
+Set `workspaces: [app]` in kool.yml before starting services in a copy.
+Verify the workspace and Compose project first. Run `kool -w PATH start app`.
+Export commits and move sessions out before removing a workspace. Only after
+confirmation run `kool workspace remove NAME --force` in the original project.
+
+To add hooks, expand `workspaces` to `services: [app]` and `hooks:` under
+the same key. Review `workspaces.hooks` before running them. precreate and
+postremove run in the initiating checkout; postcreate and preremove run in
+the copy. Use --no-hooks to skip project commands. A failed postcreate leaves
+the copy registered. Check `kool workspace list` before retrying.

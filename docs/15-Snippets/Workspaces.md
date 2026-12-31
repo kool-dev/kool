@@ -1,6 +1,78 @@
 # Workspaces and local proxy
 
-Kool runs selected services in separate Compose projects for [Git worktrees](https://git-scm.com/docs/git-worktree) and [Rift](https://github.com/anomalyco/rift) workspaces. You choose which services to isolate and which to share.
+Kool runs selected services in separate Compose projects for Kool copies, [Git worktrees](https://git-scm.com/docs/git-worktree) and [Rift](https://github.com/anomalyco/rift) workspaces. You choose which services to isolate and which to share.
+
+## Independent copies
+
+From the root of a checkout, run `kool workspace create task-a`. The command prints
+the new directory. It includes ignored files, secrets, local commits and pending
+edits. Each copy has its own Git index. A copy made from another copy is a sibling.
+Symlinks can still point outside the checkout.
+
+Kool tries writable Btrfs snapshots for subvolume roots without nested subvolumes,
+Linux reflinks, APFS cloning or ReFS block cloning. `--copy` permits full copies
+when cloning fails (for example, NTFS). Pause writes during file-by-file copies.
+Use `kool workspace list --output json` for registered paths, and `kool workspace
+gc` to clear registrations for missing directories.
+
+Configure `workspaces` below before starting services. Export any commits and
+leave the copy before running `kool workspace remove task-a --force` from the
+source. Kool records Compose projects started with `kool start` outside the
+copy so removal can stop them even after `kool.yml` changes. If cleanup fails,
+the copy stays registered. Removal permanently discards the copy.
+
+File-based Unix copies skip socket endpoints and require extended attributes
+on the destination directory for identity checks. Preserve the
+`user.kool.workspace` attribute. A workspace name that needs normalization
+for DNS gets a short hash suffix. Check the hostname with `kool status`.
+
+## Kool workspace hooks
+
+Use `workspaces: [app, node]` for services alone. To add lifecycle commands,
+expand `workspaces` in `kool.yml` or `kool.yaml`:
+
+```yaml
+workspaces:
+  services: [app, node]
+  hooks:
+    precreate: git status --short
+    postcreate:
+      - run: kool start app
+      - kool status
+    preremove: git status --short
+    postremove: echo "Workspace removed"
+```
+
+Omit `services` or use `services: []` for hooks without Compose isolation.
+Each phase accepts a shell command or a list of commands. Steps can be strings
+or `run` entries. `hooks` also accepts a list of phase mappings, such as
+`[{postcreate: kool start}, {postcreate: kool status}]`. Repeated steps for
+one phase run in declaration order. Only `workspaces.hooks` triggers commands.
+
+| Phase | Working directory | Timing |
+| --- | --- | --- |
+| `precreate` | Checkout being copied | Before copying. Changes here are included. |
+| `postcreate` | New copy | After registration, so `kool start` targets the copy. |
+| `preremove` | Copy being removed | After `--force` and identity checks, before the automatic stop. |
+| `postremove` | Original project | After deletion and deregistration. |
+
+Kool reads both phases from the checkout where you initiate the operation.
+For removal this is always the original project. Each step runs separately
+with `/bin/sh -ec` on Unix or `cmd.exe /c` on Windows. Output goes to stderr
+so stdout remains usable for paths and JSON. Hooks receive `KOOL_HOOK_EVENT`,
+`KOOL_HOOK_NAME`, `KOOL_HOOK_SOURCE` (initiating checkout),
+`KOOL_HOOK_WORKSPACE` (absolute copy path), and `KOOL_EXE` (CLI path).
+`kool workspace list` is safe inside hooks. Nested mutations of the same
+registry are rejected. Listing and `gc` never trigger hooks.
+
+A nonzero exit stops the sequence. A failed pre-hook cancels the operation.
+A failed `postcreate` leaves the copy registered for inspection. A failed
+`postremove` reports the error after deletion. Earlier shell effects remain.
+
+Hooks execute with your host permissions. Review them first or pass
+`--no-hooks` to `create` or `remove`. The flag keeps the automatic stop and
+registration checks. MCP requires both `--allow-workspaces` and `--allow-run`
+to execute hooks. OpenCode needs `allowHooks: true` in the plugin options.
 
 For example, each workspace can run its own app and Vite server using shared PostgreSQL and Redis. Independent data requires a workspace-local database with separate connections and storage.
 
@@ -75,7 +147,7 @@ scripts:
   # Existing scripts remain here.
 ```
 
-Both features are opt-in: a non-empty `workspaces` list enables detection; `proxy` enables Caddy management. Without them, existing behavior is unchanged.
+Both features are opt-in: a non-empty service list in `workspaces` or `workspaces.services` enables Compose isolation; `proxy` enables managed routes.
 
 A port uses `listen:target`:
 
@@ -117,10 +189,10 @@ hostnames and Compose service names are unchanged.
 
 Run `kool proxy aliases` in the source project or workspace to see its configured
 project, service, network, and alias mappings. The command does not require Docker
-or Caddy and shows intended configuration, not live container state.
+or the listener and shows intended configuration, not live container state.
 
 When upgrading from project/service-based aliases, recreate all proxied services
-with `kool start` in each project/workspace so Docker and Caddy use the new names
+with `kool start` in each project/workspace so Docker and Kool use the new names
 together.
 
 ### Vite assets and HMR
@@ -150,7 +222,7 @@ export default defineConfig({
 });
 ```
 
-Apps generating HTML must also use `VITE_PUBLIC_ORIGIN` for `/@vite/client` and application modules. Configure framework plugins' equivalent asset URL. Adjust CORS for non-default app ports. Caddy forwards WebSocket upgrades; HTTPS requires `wss` and a trusted local CA.
+Apps generating HTML must also use `VITE_PUBLIC_ORIGIN` for `/@vite/client` and application modules. Configure framework plugins' equivalent asset URL. Adjust CORS for non-default app ports. Kool forwards WebSocket upgrades; HTTPS requires `wss` and a trusted local CA.
 
 ## Compose services
 
@@ -184,7 +256,7 @@ networks:
     name: "${KOOL_GLOBAL_NETWORK:-kool_global}"
 ```
 
-Caddy owns published proxy ports; Kool removes them from proxied services and clears fixed workspace `container_name` values.
+Kool owns published proxy ports, removes them from proxied services and clears fixed workspace `container_name` values.
 
 Workspace starts use `--no-deps`. Start shared infrastructure in the original project first; `depends_on` will not start unselected services or wait for them. Prepare each workspace's dependencies/environment files and retry connections until services are ready.
 
@@ -196,27 +268,17 @@ Add a database to `workspaces` for independent data. Point the app at it over a 
 
 ## Managed proxy
 
-Kool manages a global `kool-proxy` container using `caddy:2.10-alpine`.
+Kool runs one Go listener per port in a read-only Docker container named
+`kool-edge-PORT`. It binds to loopback, joins the configured Docker networks
+and supports streaming and WebSocket upgrades. It has no admin API or Docker
+socket. `kool start` publishes a route table atomically under
+`~/.kool/edge/PORT/`. `kool stop` removes the project's routes and removes
+unused listeners. `kool proxy aliases` shows each service's Docker DNS name.
 
-Caddy:
-
-- Joins the shared Docker network.
-- Publishes each configured listen port.
-- Exposes its Admin API only at `127.0.0.1:2019`.
-- Binds administration only to its dedicated admin-network interface, not application networks.
-- Does not mount the Docker socket.
-- Handles HTTP streaming and WebSocket upgrades, including Vite HMR.
-
-Backend aliases include the project and service:
-
-```text
-example-app
-example-node
-example-workspace-task-a-<path-hash>-app
-example-workspace-task-a-<path-hash>-node
-```
-
-`kool start` registers routes through Caddy's Admin API; stop removes the stopped projects' routes.
+When upgrading, stop projects using the previous proxy with
+`KOOL_PROXY_DRIVER=caddy kool stop` before starting them with the new default.
+The legacy driver remains available via that environment variable. The two
+drivers cannot publish the same port. Reinstall local trust for the new CA.
 
 With `domain: app.localhost`:
 
@@ -232,11 +294,11 @@ task-a.workspace.app.localhost   -> task-a app
 
 One hostname can route to the app on `80:80` and Vite on `3001:3001`.
 
-New listen ports or proxy upgrades may recreate Caddy while preserving other projects' routes. Accepted configuration is saved privately in `~/.kool/proxy/caddy.json` after starts and route removals, then loaded on restart. Startup does not use Caddy's volume autosave.
+All routes on the same port must agree on HTTP or HTTPS.
 
 ## Local HTTPS
 
-Enable Caddy's internal certificate authority with `proxy.https`:
+Enable the local certificate authority with `proxy.https`:
 
 ```yaml
 proxy:
@@ -250,16 +312,18 @@ proxy:
       hosts: ["@"]
 ```
 
-This enables TLS on every configured listener. Caddy issues and renews source/workspace certificates, including wildcards. The `kool_proxy` volume stores autosaved routes in `config/` and CA/certificates in `data/`.
+This enables TLS 1.3 on each listener. Kool issues three-month certificates
+on start. Restart to renew. The CA is `~/.kool/edge/ca.crt`; keep its private
+key on the host and protect the entire directory.
 
-Trust the local CA on macOS or Linux:
+Trust the local CA on macOS, Linux or Windows:
 
 ```bash
 kool start
 kool proxy trust
 ```
 
-Trust installation needs administrator privileges. On WSL it updates Linux only; import the CA into Windows for Windows browsers.
+Trust installation needs administrator privileges on macOS and Linux. Windows uses the current user's store. On WSL it updates Linux only; import the CA into Windows for Windows browsers.
 
 HTTPS does not add HTTP redirects. Configure the TLS ports clients should use.
 

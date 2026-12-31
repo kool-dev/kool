@@ -1,4 +1,14 @@
 /kool
+/integration/kool
+/integration/listener
+/integration/__pycache__/
+/services/proxy/listener.gz
+# Local artifacts left when switching from the Blood branch.
+/blood/.assets/
+/blood/__pycache__/
+/blood/kool
+/blood/kool-go
+/blood/kool-blood-*.tar.gz
 /kool-cli
 /dist/
 /.env

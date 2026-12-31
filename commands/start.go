@@ -122,7 +122,10 @@ func (s *KoolStart) Execute(args []string) (err error) {
 		}
 		return
 	}
-	proxyManager := proxy.NewManager(s.Shell(), s.envStorage)
+	if err = recordCopyRuntime(s.envStorage); err != nil {
+		return err
+	}
+	proxyManager := proxy.Local(s.Shell(), s.envStorage)
 	finishProxy := func(bool) error { return nil }
 	if proxyEnabled(s.envStorage) {
 		var proxyErr error

@@ -364,6 +364,7 @@ func newFakeKoolStatusJSON() *KoolStatus {
 	f := newFakeKoolStatus()
 
 	f.shell.(*shell.FakeShell).MockIsJSONOutput = true
+	f.net.(*network.FakeHandler).MockError = errors.New("read-only status must not provision networks")
 	f.shell.(*shell.FakeShell).MockErrStream = io.Discard
 	f.shell.(*shell.FakeShell).MockOutStream = io.Discard
 

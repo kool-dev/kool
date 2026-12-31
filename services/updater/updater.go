@@ -182,6 +182,9 @@ func parseVersion(tag string) (semver.Version, error) {
 }
 
 func platformAssetName(goos, arch string) string {
+	if goos == "windows" {
+		return fmt.Sprintf("%s-%s-%s.exe", updateCmd, goos, arch)
+	}
 	return fmt.Sprintf("%s-%s-%s", updateCmd, goos, arch)
 }
 

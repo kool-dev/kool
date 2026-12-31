@@ -41,7 +41,8 @@ func TestAuthenticate(t *testing.T) {
 		CA:        "ca",
 	})
 
-	authTempPath = t.TempDir()
+	t.Setenv("TMPDIR", t.TempDir())
+	defer k.Cleanup(&shell.FakeShell{})
 
 	if cloudService, err := k.Authenticate("foo", "bar", ""); err != nil {
 		t.Errorf("unexpected error from Authenticate call: %v", err)
@@ -50,21 +51,11 @@ func TestAuthenticate(t *testing.T) {
 	}
 }
 
-func TestTempCAPath(t *testing.T) {
-	k := NewDefaultK8S()
-
-	authTempPath = "fake-path"
-
-	if !strings.Contains(k.getTempCAPath(), authTempPath) {
-		t.Error("missing authTempPath from temp CA path")
-	}
-}
-
 func TestCleanup(t *testing.T) {
 	k := NewDefaultK8S()
 
-	authTempPath = t.TempDir()
-	if err := os.WriteFile(k.getTempCAPath(), []byte("ca"), os.ModePerm); err != nil {
+	k.configPath = t.TempDir() + "/config"
+	if err := os.WriteFile(k.configPath, []byte("ca"), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -75,7 +66,7 @@ func TestCleanup(t *testing.T) {
 		t.Error("should not have warned on removing the file")
 	}
 
-	authTempPath = t.TempDir() + "test"
+	k.configPath = t.TempDir() + "/missing"
 	fakeShell = &shell.FakeShell{}
 	k.Cleanup(fakeShell)
 
@@ -85,7 +76,7 @@ func TestCleanup(t *testing.T) {
 }
 
 func TestKubectl(t *testing.T) {
-	authTempPath = t.TempDir()
+	t.Setenv("TMPDIR", t.TempDir())
 
 	k := NewDefaultK8S()
 	k.deployExec.Endpoint.(*api.DefaultEndpoint).Fake()
@@ -104,10 +95,15 @@ func TestKubectl(t *testing.T) {
 		t.Error("should get error before authenticating")
 	}
 
-	_, _ = k.Authenticate("foo", "bar", "")
+	if _, err := k.Authenticate("foo", "bar", ""); err != nil {
+		t.Fatal(err)
+	}
+	defer k.Cleanup(fakeShell)
 
 	if cmd, _ := k.Kubectl(fakeShell); cmd.Cmd() != "kubectl" {
 		t.Error("should use kubectl")
+	} else if len(cmd.Args()) != 2 || cmd.Args()[0] != "--kubeconfig" || cmd.Args()[1] != k.configPath {
+		t.Error("expected isolated kubeconfig")
 	}
 
 	fakeShell.MockLookPath = errors.New("err")

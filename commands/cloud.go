@@ -45,6 +45,7 @@ func AddKoolCloud(root *cobra.Command) {
 	// how to reach what it deployed
 	deployCommands := []*cobra.Command{
 		NewSetupCommand(NewKoolCloudSetup()),
+		deploymentStatusCommand(),
 		NewCloudBuildCommand(NewKoolDeploy(cloud)),
 		NewDeployCommand(NewKoolDeploy(cloud)),
 		NewDeployDestroyCommand(NewKoolDeployDestroy()),

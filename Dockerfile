@@ -6,7 +6,9 @@ WORKDIR /app
 
 COPY . /app
 
-RUN go build -a \
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tmp/listener ./services/proxy/listener \
+	&& gzip -nc /tmp/listener > services/proxy/listener.gz \
+	&& go build -a \
 	-tags 'osusergo netgo static_build' \
 	-ldflags '-X kool-dev/kool/commands.version='$BUILD_VERSION' -extldflags "-static"' \
 	-o kool

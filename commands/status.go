@@ -252,6 +252,10 @@ func (s *KoolStatus) getProjects() ([]statusProject, error) {
 }
 
 func (s *KoolStatus) checkDependencies() (err error) {
+	if s.Shell().IsJSONOutput() {
+		// MCP and other machine-readable inspections must not provision a network.
+		return s.check.Check()
+	}
 	chErrDocker, chErrNetwork := s.checkDocker(), s.checkNetwork()
 	errDocker, errNetwork := <-chErrDocker, <-chErrNetwork
 
