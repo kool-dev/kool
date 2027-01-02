@@ -1,0 +1,153 @@
+namespace kool
+
+priv fn bundled_names(exe: str, section: str) -> Plan needs { std.sys.Fs } {
+    let root = std.path.parent(exe) ?? ""
+    let files = std.sys.Fs.list("$root/.assets/$section") ?? { return .Invalid }
+    let names: Vec<str> = []
+    for file in files {
+        if !slug(file.name) { continue }
+        if section == "recipes" {
+            if file.name.ends_with(".yml") { names.push(file.name[0..file.name.len()-4].clone()) }
+        } else { names.push(file.name.clone()) }
+    }
+    names.sort()
+    .Print("{\"$section\":${std.json.encode(names)}}")
+}
+
+priv fn proxy_info(env: std.sys.EnvMap, inspect: bool) -> Plan needs { std.sys.Process, std.sys.Fs } {
+    let entries: Vec<str> = []
+    if get(env, "KOOL_PROXY_ENABLED") == "true" {
+        let .Some(project) = project_name(env) else { return .Invalid }
+        let network = ""
+        let .Some(routes) = parse_routes(env, project, mut network) else { return .Invalid }
+        for route in routes {
+            let fields = route.body.split(" ")
+            let hosts: Vec<str> = []
+            append(mut hosts, fields, 4)
+            let state = ""
+            if inspect {
+                let .Some(value) = captured(["docker", "ps", "-a", "--filter", "name=^/kool-edge-${route.port}$$",
+                    "--format", "{{.State}}"], env) else { return .Error("Cannot inspect Docker listeners") }
+                state = if value.is_empty() { "missing" } else { value }
+            }
+            entries.push("{\"service\":${std.json.encode(route.service)},\"port\":${route.port},\"scheme\":\"${fields[0]}\",\"hosts\":${std.json.encode(hosts)},\"listener\":${std.json.encode(state)}}")
+        }
+    }
+    .Print("{\"routes\":[${std.text.join(entries, ",")}]}")
+}
+
+// MCP owns stdin and stdout for the lifetime of the server. Never exec-replace
+// the server, attach a terminal, or forward child output as protocol frames.
+priv fn tool_steps(steps: Vec<Vec<str>>, env: std.sys.EnvMap) -> Plan needs { std.sys.Process } {
+    let messages: Vec<str> = []
+    let remaining: u64 = 262144
+    for cmd in steps {
+        let process = std.sys.argv_command(cmd)
+        process.env = .Some(environment(env))
+        process.stdout = .Capture
+        process.timeout_ns = 120000000000
+        if remaining == 0 { return .Error("Tool output exceeded 256 KiB") }
+        let result = std.sys.run_bytes(process, remaining) ?? { return .Error("Cannot execute ${cmd[0]}") }
+        if result.timed_out { return .Error("Command timed out; check current state before retrying") }
+        let size = result.stdout.len() + result.stderr.len()
+        if result.truncated || size > remaining { return .Error("Tool output exceeded 256 KiB; narrow the request") }
+        remaining -= size
+        let out = std.text.from_utf8_lossy(result.stdout)
+        let err = std.text.from_utf8_lossy(result.stderr)
+        let code = exit_code(result.status)
+        if code != 0 { return .Error("Step ${messages.len()+1} exited $code\n$out$err") }
+        messages.push("{\"stdout\":${std.json.encode(out)},\"stderr\":${std.json.encode(err)}}")
+    }
+    .Print("{\"steps\":[${std.text.join(messages, ",")}],\"exit_code\":0}")
+}
+
+priv fn tool_action(name: str, args: std.json.Value, exe: str, move env: std.sys.EnvMap, allow_run: bool) -> Plan
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock, FileClone, std.os.Libc } {
+    if !put(mut env, "KOOL_OUTPUT", "json") { return .Invalid }
+    let target = string_field(args, "name")
+    let service = string_field(args, "service")
+    let domain = string_field(args, "domain")
+    let tail = number_field(args, "tail")
+    if tail == 0 { tail = 25 }
+    if name == "guide" {
+        let topic = string_field(args, "topic")
+        if topic.is_empty() { topic = "overview" }
+        return agent_guide(["guide", topic], exe, true)
+    }
+    if name == "preset_list" { return bundled_names(exe, "presets") }
+    if name == "recipe_list" { return bundled_names(exe, "recipes") }
+    if name.starts_with("worktree_") {
+        let cmd: Vec<str> = ["workspace", "list"]
+        if name == "worktree_create" {
+            cmd = ["workspace", "create", target.clone()]
+            if (args.get("allow_copy") ?? .Null) == (.Bool { value: true }) { cmd.push("--copy") }
+        } else if name == "worktree_remove" { cmd = ["workspace", "remove", target.clone(), "--force"] }
+        if !allow_run && name != "worktree_list" { cmd.push("--no-hooks") }
+        let action = manage_workspace(cmd, exe, env)
+        let .Print(text) = action else { return action }
+        if name == "worktree_list" { return .Print("{\"workspaces\":$text}") }
+        if name == "worktree_create" { return .Print("{\"directory\":$text}") }
+        return .Print("{\"removed\":${std.json.encode(target)}}")
+    }
+    if name == "deploy" || name == "deployments" || name == "cloud_logs" {
+        let cmd: Vec<str> = ["cloud", "deployment-status", "${number_field(args, "id")}"]
+        if name == "deploy" { cmd = ["cloud", "deploy", "--domain", domain.clone()] }
+        if name == "cloud_logs" { cmd = ["cloud", "logs", service, "--domain", domain, "--tail", "$tail"] }
+        let action = plan(cmd, exe, env)
+        if action is .Kubernetes(argv, config) {
+            let .Some(path) = kube_temp(env) else { return .Error("Cannot create a private kubeconfig") }
+            defer cleanup(path)
+            if !save_text(path, config) { return .Invalid }
+            let launch = argv.clone()
+            let _ = launch.replace(2, path.clone()) ?? ""
+            env = std.sys.EnvMap.unset(move env, "KOOL_API_TOKEN")
+            return tool_steps([launch], env)
+        }
+        if name == "deployments" && action is .Print(text) {
+            let state = string_field(std.json.decode<std.json.Value>(text) ?? .Null, "status")
+            if state.is_empty() { return .Error("Missing deployment status") }
+            return .Print("{\"deploy_id\":${number_field(args, "id")},\"status\":${std.json.encode(state)}}")
+        }
+        return action
+    }
+    let temporary = ""
+    defer cleanup(temporary)
+    let .Some(project) = project_env(move env, mut temporary) else { return .Error("Cannot load project environment") }
+    let problem = get(project, "KOOL_WORKSPACE_ERROR")
+    if name == "project_info" {
+        let fields: Map<str, str> = Map.new()
+        fields.insert("directory", get(project, "PWD"))
+        fields.insert("config", config_file(".") ?? "")
+        fields.insert("workspace", get(project, "KOOL_WORKSPACE_NAME"))
+        fields.insert("workspace_error", problem.clone())
+        fields.insert("compose_project", project_name(project) ?? "")
+        fields.insert("proxy_host", get(project, "KOOL_PROXY_HOST"))
+        return .Print(std.json.encode(fields))
+    }
+    if !problem.is_empty() { return .Error(problem) }
+    if name == "proxy_list" || name == "proxy_status" { return proxy_info(project, name == "proxy_status") }
+    if name == "script_list" {
+        let .Print(text) = run_script(["run", "--json"], exe, project) else { return .Invalid }
+        let .List { items } = std.json.decode<std.json.Value>(text) ?? .Null else { return .Invalid }
+        let names: Vec<str> = []
+        for i in 0..items.len() { names.push(string_field(items[i], "name")) }
+        return .Print("{\"scripts\":${std.json.encode(names)}}")
+    }
+    let cmd: Vec<str> = [name.clone()]
+    if name == "script_run" { cmd = ["run", "--", target] }
+    if name == "logs" { cmd = ["logs", "--tail", "$tail"] }
+    if !service.is_empty() { cmd.push(service) }
+    let action = plan(cmd, exe, project)
+    match move action {
+        .Commands(steps) => tool_steps(steps, project),
+        .ScriptCommands(steps, vars) => tool_steps(steps, vars),
+        .LogStream(argv) => tool_steps([argv], project),
+        .Proxy(steps, services) => {
+            if proxy_lifecycle(steps, services, move project, true) != 0 { return .Error("Compose or proxy update failed. Check status.") }
+            .Print("{\"exit_code\":0}")
+        },
+        .Print(text) => .Print(text),
+        .Error(message) => .Error(message),
+        _ => .Invalid,
+    }
+}

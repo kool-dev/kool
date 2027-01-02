@@ -1,0 +1,19 @@
+Start one or more specified [SERVICE] containers. If no [SERVICE] is provided,
+all containers are started. If the containers are already running, they are recreated.
+
+USAGE
+  kool start [SERVICE...] [flags]
+
+FLAGS
+  -f, --foreground       Start containers in foreground mode
+      --profile string   Specify a profile to enable
+  -b, --rebuild          Updates and builds service's images
+
+INHERITED FLAGS
+      --output string        Output format: json (machine-readable). For
+                             'kool run', place before the script name.
+      --verbose              Increases output verbosity
+  -w, --working_dir string   Changes the working directory for the command
+
+LEARN MORE
+  Docs: https://kool.dev/docs/commands-reference/kool-start

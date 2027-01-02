@@ -1,0 +1,46 @@
+From development to production, a robust and easy-to-use developer tool
+that makes Docker container adoption quick and easy for building and deploying
+cloud native applications.
+
+USAGE
+  kool <command> [flags]
+
+START A PROJECT
+  create PRESET FOLDER     Create a new project using a preset
+  preset [PRESET]          Add the Kool config files of a preset to this folder
+  recipe [RECIPE]          Add the configuration of a recipe to this folder
+  agents                   Set up coding agents to use Kool
+
+DEVELOP LOCALLY
+  start [SERVICE...]       Start the containers of docker-compose.yml
+  stop [SERVICE...]        Stop and destroy running service containers
+  restart                  Restart running service containers
+  status                   Show the status of all service containers
+  logs [SERVICE...]        Show the logs of running service containers
+  exec SERVICE COMMAND     Run a command in a running service container
+  run SCRIPT               Run a script defined in kool.yml
+  docker IMAGE [COMMAND]   Run a new container (a powered-up 'docker run')
+  share                    Share your local environment on the Internet
+  proxy                    Manage Kool's local proxy
+  workspace                Create and manage copy-on-write workspaces
+  guide                    Read short task guides or list topics
+  skill                    Print or install the bundled Kool agent skill
+  mcp                      Serve project tools over MCP stdio
+
+DEPLOY
+  cloud COMMAND            Deploy and manage apps on Kool.dev Cloud
+
+KOOL CLI
+  info                     Print information about the local environment
+  self-update              Update kool to the latest version
+
+FLAGS
+      --output string        Output format: json (machine-readable). For
+                             'kool run', place before the script name.
+      --verbose              Increases output verbosity
+  -v, --version              version for kool
+  -w, --working_dir string   Changes the working directory for the command
+
+LEARN MORE
+  Use 'kool <command> --help' for more about a command.
+  Docs: https://kool.dev/docs

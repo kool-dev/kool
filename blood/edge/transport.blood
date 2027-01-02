@@ -1,0 +1,286 @@
+namespace edge
+
+priv const LIMIT: u64 = 65536
+priv const CAPACITY: u64 = 512
+
+priv struct Pair {
+    client: std.os.Fd,
+    upstream: Option<std.os.Fd> = .None,
+    security: Security,
+    token: u64,
+    last: u64,
+    wire: std.bytes.Bytes = std.bytes.Bytes.new(),
+    input: std.bytes.Bytes = std.bytes.Bytes.new(),
+    output: std.bytes.Bytes = std.bytes.Bytes.new(),
+    upload: std.bytes.Bytes = std.bytes.Bytes.new(),
+    target: Target = Target {},
+    decoder: http.ChunkedDecoder = http.ChunkedDecoder.new(),
+    scan: u64 = 0,
+    connecting: bool = false,
+    watching_client: bool = true,
+    watching_backend: bool = true,
+    closing: bool = false,
+}
+
+priv fn destroy(move pair: Pair) needs { std.sys.Net } {
+    let Pair { client, upstream, security, .. } = pair
+    release(move security)
+    std.sys.Net.close_quiet(move client)
+    if move upstream is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+}
+
+priv fn respond(mut pair: Pair, data: [u8], done: bool) -> bool {
+    let state = std.mem.replace(mut pair.security, Security.Plain)
+    let .Some(next) = encrypt(move state, data, mut pair.output, done) else { return false }
+    release(std.mem.replace(mut pair.security, move next))
+    pair.closing = done
+    true
+}
+
+priv fn reject(mut pair: Pair, status: u16) -> bool {
+    respond(mut pair, "HTTP/1.1 $status Proxy Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", true)
+}
+
+priv struct Routes {
+    version: Option<std.sys.Stat> = .None,
+    table: str = "",
+    addresses: Map<str, std.sys.SocketAddr> = Map.new(),
+    expires: u64 = 0,
+}
+
+// The host replaces the table atomically. Invalidate cached Docker DNS
+// results on every replacement, and after one second for external restarts.
+priv fn refresh(mut routes: Routes, now: u64) -> bool needs { std.sys.Fs } {
+    let path = "/routes/table"
+    let version = std.sys.Fs.stat(path) ?? { return false }
+    let changed = routes.version != .Some(version)
+    if changed {
+        routes.table = std.sys.Fs.read_text(path) ?? { return false }
+        routes.version = .Some(version)
+    }
+    if changed || now >= routes.expires {
+        routes.addresses = Map.new()
+        routes.expires = now + 1000000000
+    }
+    true
+}
+
+priv fn resolve(mut routes: Routes, target: Target) -> Option<std.sys.SocketAddr> needs { std.sys.Dns } {
+    let cached = routes.addresses.get(target.host) ?? std.sys.SocketAddr.unspecified(0)
+    if cached.port() != 0 { return .Some(cached.with_port(target.port)) }
+    let hosts = std.sys.Dns.resolve(target.host) ?? []
+    let addresses = std.sys.SocketAddr.from_dns(hosts, target.port) ?? []
+    for address in addresses {
+        if !address.is_v4() { continue }
+        routes.addresses.insert(target.host.clone(), address)
+        return .Some(address)
+    }
+    .None
+}
+
+priv fn connect(mut pair: Pair, mut poll: std.sys.Poller, mut routes: Routes) -> bool
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll } {
+    let .Some(address) = resolve(mut routes, pair.target) else { return false }
+    let start = std.sys.Net.connect_start(address) ?? { return false }
+    let fd = match start {
+        .Connected { fd } => fd,
+        .InProgress { fd } => { pair.connecting = true; fd },
+    }
+    std.sys.Poll.register(mut poll, fd.borrow().raw_fd(), std.sys.Token { raw: pair.token + 1 },
+        std.sys.Interest.of(.Writable)) catch { std.sys.IoError { .. } => {
+            std.sys.Net.close_quiet(move fd)
+            return false
+        } }
+    let old = std.mem.replace(mut pair.upstream, Option.Some(move fd))
+    if move old is .Some(previous) { std.sys.Net.close_quiet(move previous) }
+    true
+}
+
+priv fn forward(mut pair: Pair, mut poll: std.sys.Poller, mut routes: Routes) -> bool
+    needs { std.sys.Net, std.sys.Fs, std.sys.Dns, std.sys.Poll } {
+    if pair.upstream is .None {
+        let end = http.scan_head(pair.input, mut pair.scan) ?? 0
+        if end == 0 {
+            if pair.input.len() >= LIMIT { return reject(mut pair, 431) }
+            return true
+        }
+        if !refresh(mut routes, pair.last) { return reject(mut pair, 503) }
+        let status = route(pair.input.view_range(0, end), routes.table, pair.security is .Open(_), mut pair.target)
+        if status != 200 { return reject(mut pair, status) }
+        if !connect(mut pair, mut poll, mut routes) { return reject(mut pair, 502) }
+        pair.input.consume(end)
+        pair.upload.push_str(pair.target.request)
+    }
+    if pair.target.websocket {
+        pair.upload.push_bytes(pair.input)
+    } else if pair.target.chunked {
+        let chunk = std.bytes.Bytes.new()
+        let _ = pair.decoder.feed(pair.input, mut chunk) catch { http.BadReply { .. } => { return false } }
+        http.encode_chunk(mut pair.upload, chunk)
+        if pair.decoder.is_done() {
+            http.encode_final_chunk(mut pair.upload)
+            pair.target.chunked = false
+        }
+    } else {
+        let n = std.num.min(pair.input.len(), pair.target.remaining)
+        pair.upload.push_bytes(pair.input.view_range(0, n))
+        pair.target.remaining -= n
+    }
+    pair.input.clear()
+    true
+}
+
+priv fn flush(fd: std.os.Fd, mut data: std.bytes.Bytes) -> bool needs { std.sys.Net } {
+    if data.len() == 0 { return true }
+    let n = std.sys.Net.send_from(fd, data, 0) catch {
+        std.sys.IoError { kind, .. } => { return kind is .WouldBlock }
+    }
+    data.consume(n)
+    n > 0
+}
+
+priv fn receive(mut pair: Pair, mut poll: std.sys.Poller, mut routes: Routes) -> bool
+    needs { std.sys.Net, std.sys.Fs, std.sys.Dns, std.sys.Poll } {
+    let n = std.sys.Net.recv_upto(pair.client, mut pair.wire, 32768) catch {
+        std.sys.IoError { kind, .. } => { return kind is .WouldBlock }
+    }
+    if n == 0 { return false }
+    let state = std.mem.replace(mut pair.security, Security.Plain)
+    let .Some(next) = decrypt(move state, mut pair.wire, mut pair.input, mut pair.output) else { return false }
+    release(std.mem.replace(mut pair.security, move next))
+    pair.input.len() == 0 || forward(mut pair, mut poll, mut routes)
+}
+
+priv fn backend(mut pair: Pair, readable: bool) -> bool needs { std.sys.Net } {
+    let data = std.bytes.Bytes.new()
+    if pair.upstream is .Some(fd) {
+        if pair.connecting {
+            std.sys.Net.connect_finish(fd) catch { std.sys.IoError { .. } => { return reject(mut pair, 502) } }
+            pair.connecting = false
+        }
+        if !flush(fd, mut pair.upload) { return false }
+        if !readable { return true }
+        let n = std.sys.Net.recv_upto(fd, mut data, 32768) catch {
+            std.sys.IoError { kind, .. } => { return kind is .WouldBlock }
+        }
+        return respond(mut pair, data, n == 0)
+    }
+    false
+}
+
+priv fn watch(mut poll: std.sys.Poller, fd: std.os.Fd, token: u64, interest: std.sys.Interest, mut active: bool) -> bool
+    needs { std.sys.Poll } {
+    let raw = fd.borrow().raw_fd()
+    let tag = std.sys.Token { raw: token }
+    if interest.is_empty() {
+        if active { std.sys.Poll.deregister(mut poll, raw) catch { std.sys.IoError { .. } => { return false } } }
+        active = false
+    } else if active {
+        std.sys.Poll.modify(mut poll, raw, tag, interest) catch { std.sys.IoError { .. } => { return false } }
+    } else {
+        std.sys.Poll.register(mut poll, raw, tag, interest) catch { std.sys.IoError { .. } => { return false } }
+        active = true
+    }
+    true
+}
+
+priv fn advance(mut pair: Pair, event: std.sys.PollEvent, mut poll: std.sys.Poller, mut routes: Routes) -> bool
+    needs { std.sys.Net, std.sys.Fs, std.sys.Dns, std.sys.Poll } {
+    let client = event.token.raw == pair.token
+    if !pair.closing {
+        if client {
+            if event.readable && !receive(mut pair, mut poll, mut routes) { return false }
+        } else if !backend(mut pair, event.readable || event.hangup) { return false }
+    }
+    if !flush(pair.client, mut pair.output) { return false }
+    if pair.closing && pair.output.len() == 0 { return false }
+    let from_client = std.sys.Interest.empty()
+    if !pair.closing && pair.upload.len() < LIMIT && (pair.upstream is .None || pair.target.websocket ||
+        pair.target.chunked || pair.target.remaining != 0) { from_client = from_client.with(.Readable) }
+    if pair.output.len() > 0 { from_client = from_client.with(.Writable) }
+    if !watch(mut poll, pair.client, pair.token, from_client, mut pair.watching_client) { return false }
+    if pair.upstream is .Some(fd) {
+        let interest = std.sys.Interest.empty()
+        if !pair.closing && pair.output.len() < LIMIT { interest = interest.with(.Readable) }
+        if !pair.closing && (pair.connecting || pair.upload.len() > 0) { interest = interest.with(.Writable) }
+        return watch(mut poll, fd, pair.token + 1, interest, mut pair.watching_backend)
+    }
+    true
+}
+
+priv fn accept(listener: std.os.Fd, secure: bool, mut identity: Identity, token: u64, now: u64, mut poll: std.sys.Poller) -> Option<Pair>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Fs } {
+    let client = std.sys.Net.accept_nonblocking(listener) catch { std.sys.IoError { .. } => { return .None } }
+    let security = if secure { negotiate(mut identity) } else { Option.Some(Security.Plain) }
+    let .Some(state) = security else { std.sys.Net.close_quiet(move client); return .None }
+    std.sys.Poll.register(mut poll, client.borrow().raw_fd(), std.sys.Token { raw: token }, std.sys.Interest.of(.Readable)) catch {
+        std.sys.IoError { .. } => { release(move state); std.sys.Net.close_quiet(move client); return .None }
+    }
+    .Some(Pair { client, security: move state, token, last: now })
+}
+
+priv fn dispose(move slot: Option<Pair>, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
+    if move slot is .Some(pair) {
+        std.sys.Poll.deregister(mut poll, pair.client.borrow().raw_fd()) ?? ()
+        if pair.upstream is .Some(fd) {
+            std.sys.Poll.deregister(mut poll, fd.borrow().raw_fd()) ?? ()
+        }
+        destroy(move pair)
+    }
+}
+
+pub fn main() needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Random, std.sys.Env, std.sys.Clock, std.sys.Dns }
+    fails { std.sys.IoError } {
+    let secure = std.sys.Env.var("HTTPS") == .Some("1")
+    let identity = Identity {}
+    defer { retire(move identity.instance) }
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.unspecified(8080), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    std.sys.Poll.register(mut poll, listener.borrow().raw_fd(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    let slots = Vec.new_linear<Option<Pair>>()
+    for _ in 0..CAPACITY { slots.push_linear(.None) }
+    defer { Vec.drain_with(move slots) { move slot => dispose(move slot, mut poll) } }
+    let events: Vec<std.sys.PollEvent> = []
+    let routes = Routes {}
+    let generation: u64 = 1
+    let checked: u64 = 0
+    while true {
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(1000000000))?
+        let now = std.sys.Clock.now()
+        for event in events {
+            if event.token.raw == 0 {
+                let i: u64 = 0
+                while i < CAPACITY && slots[i] is .Some(_) { i += 1 }
+                if i == CAPACITY {
+                    let excess = std.sys.Net.accept_nonblocking(listener) catch { std.sys.IoError { .. } => { continue } }
+                    std.sys.Net.close_quiet(move excess)
+                    continue
+                }
+                // A stale event in this batch must never reach a reused slot.
+                let token = (generation * CAPACITY + i) * 2
+                generation += 1
+                let next = accept(listener, secure, mut identity, token, now, mut poll)
+                dispose(std.mem.replace(mut slots[i], move next), mut poll)
+                continue
+            }
+            let index = (event.token.raw / 2) % CAPACITY
+            let .Some(pair) = std.mem.replace(mut slots[index], .None) else { continue }
+            if event.token.raw / 2 == pair.token / 2 {
+                pair.last = now
+                if !advance(mut pair, event, mut poll, mut routes) { dispose(.Some(move pair), mut poll); continue }
+            }
+            dispose(std.mem.replace(mut slots[index], .Some(move pair)), mut poll)
+        }
+        if now - checked >= 1000000000 {
+            checked = now
+            for i in 0..CAPACITY {
+                if slots[i] is .Some(pair) && now - pair.last >= 300000000000 {
+                    dispose(std.mem.replace(mut slots[i], .None), mut poll)
+                }
+            }
+        }
+    }
+}

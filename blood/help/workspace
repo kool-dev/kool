@@ -1,0 +1,20 @@
+Manage independent copies of this project
+
+USAGE
+  kool workspace create NAME [--copy] [--no-hooks]
+  kool workspace list
+  kool workspace remove NAME --force [--no-hooks]
+  kool workspace gc
+
+Creating from an existing workspace copies its current files into a sibling.
+List and remove copies from the original project. Use --output=json for paths.
+
+Creation tries Btrfs snapshots, Linux reflinks, APFS clones or ReFS block
+cloning. Use --copy to allow a full copy on NTFS or other filesystems.
+Removal discards everything in the workspace, including Git history.
+gc forgets missing directories without deleting any workspace contents.
+
+Use workspaces: [app] for services alone or workspaces.services and
+workspaces.hooks in kool.yml. Review precreate, postcreate, preremove
+and postremove commands before running them. --no-hooks skips project
+commands and keeps automatic service shutdown and safety checks.

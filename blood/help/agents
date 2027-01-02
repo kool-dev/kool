@@ -1,0 +1,23 @@
+Install the Kool skills and rules where your coding agents (Claude Code,
+Cursor, Codex, GitHub Copilot) read them, or print
+a prompt for your coding agent to merge them into the files you already have.
+
+The skills and rules are served by https://kool.dev/skills.json.
+
+USAGE
+  kool agents <command> [flags]
+
+COMMANDS
+  install   Install the Kool skills and rules for your coding agents
+  prompt    Print a prompt for your coding agent to merge the Kool rules and
+            skills into your agent files
+
+INHERITED FLAGS
+      --output string        Output format: json (machine-readable). For
+                             'kool run', place before the script name.
+      --verbose              Increases output verbosity
+  -w, --working_dir string   Changes the working directory for the command
+
+LEARN MORE
+  Use 'kool agents <command> --help' for more about a command.
+  Docs: https://kool.dev/docs/commands-reference/kool-agents

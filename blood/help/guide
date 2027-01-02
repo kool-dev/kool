@@ -1,0 +1,3 @@
+Read task guides from this Kool installation.
+
+  kool guide [TOPIC | list] [--json]

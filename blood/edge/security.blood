@@ -1,0 +1,96 @@
+namespace edge
+
+priv enum Security {
+    Plain,
+    Negotiating(tls.ServerHandshake),
+    Open(tls.Session),
+}
+
+priv fn release(move state: Security) {
+    match state {
+        .Plain => {},
+        .Negotiating(h) => { let _ = h.abort() },
+        .Open(session) => { session.abort() },
+    }
+}
+
+priv fn server(pem: str) -> Option<tls.TlsServer> {
+    let marker = "-----BEGIN PRIVATE KEY-----"
+    let parts = std.text.split_once(pem, marker) catch { NotFound { .. } => { return .None } }
+    let key = "$marker${parts.after}"
+    let identity = tls.ServerIdentity.from_pem(parts.before, key, []) ?? { return .None }
+    let config = tls.ServerConfig { identities: [identity], fallback: .Some(0), alpn: ["http/1.1"] }
+    let instance = tls.TlsServer.from_config(move config) ?? { return .None }
+    .Some(move instance)
+}
+
+priv struct Identity {
+    version: Option<std.sys.Stat> = .None,
+    instance: Option<tls.TlsServer> = .None,
+}
+
+priv fn retire(move instance: Option<tls.TlsServer>) {
+    if move instance is .Some(old) { old.close() }
+}
+
+priv fn negotiate(mut identity: Identity) -> Option<Security> needs { std.sys.Fs, std.sys.Random } {
+    // Each route update replaces the PEM atomically. In-flight handshakes
+    // retain their own reference to the previous server configuration.
+    let path = "/routes/server.pem"
+    let version = std.sys.Fs.stat(path) ?? { return .None }
+    if identity.version != .Some(version) {
+        let .Some(next) = server(std.sys.Fs.read_text(path) ?? "") else { return .None }
+        retire(std.mem.replace(mut identity.instance, .Some(move next)))
+        identity.version = .Some(version)
+    }
+    let bytes = std.sys.Random.bytes(32) catch { std.os.Errno { .. } => { return .None } }
+    let seed: [u8; 32] = [0; 32]
+    for i in 0..32 { seed[i] = bytes[i] }
+    if identity.instance is .Some(instance) { return .Some(.Negotiating(instance.handshake(seed))) }
+    .None
+}
+
+// Handshakes and sessions are linear. Each step either returns a live
+// replacement or releases the old state before the connection is dropped.
+priv fn decrypt(move state: Security, mut wire: std.bytes.Bytes, mut input: std.bytes.Bytes,
+    mut output: std.bytes.Bytes) -> Option<Security> {
+    match state {
+        .Plain => {
+            input.push_bytes(wire)
+            wire.clear()
+            .Some(.Plain)
+        },
+        .Negotiating(h) => {
+            let progress = h.step(mut wire, mut output) ?? { return .None }
+            match progress {
+                .NeedMore { hs } => .Some(.Negotiating(move hs)),
+                .Established { session, .. } => open_records(move session, mut wire, mut input, mut output),
+            }
+        },
+        .Open(session) => open_records(move session, mut wire, mut input, mut output),
+    }
+}
+
+priv fn open_records(move session: tls.Session, mut wire: std.bytes.Bytes, mut input: std.bytes.Bytes,
+    mut output: std.bytes.Bytes) -> Option<Security> {
+    loop {
+        let opened = session.open(mut wire, mut input, mut output) ?? { session.abort(); return .None }
+        if opened is .NeedMore { return .Some(.Open(move session)) }
+        if opened is .PeerClosed { session.abort(); return .None }
+    }
+}
+
+priv fn encrypt(move state: Security, data: [u8], mut output: std.bytes.Bytes, done: bool) -> Option<Security> {
+    match state {
+        .Plain => { output.push_bytes(data); .Some(.Plain) },
+        .Negotiating(h) => { let _ = h.abort(); .None },
+        .Open(session) => {
+            if data.len() > 0 {
+                output.reserve(tls.sealed_len(data.len()))
+                if session.seal(data, mut output) is .Err(_) { session.abort(); return .None }
+            }
+            if done { session.close_notify(mut output); return .Some(.Plain) }
+            .Some(.Open(move session))
+        },
+    }
+}

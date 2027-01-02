@@ -1,0 +1,196 @@
+namespace kool
+
+// Match Kool's expand-then-split semantics. Operators like ';' and pipes
+// are ordinary arguments. Only an explicitly requested shell evaluates them.
+priv fn expand(line: str, env: std.sys.EnvMap) -> Option<str> {
+    let out = ""
+    let i: u64 = 0
+    while i < line.len() {
+        let start = i
+        while i < line.len() && line.byte(i) != '$' { i += 1 }
+        out.push(line[start..i])
+        if i == line.len() { break }
+        i += 1
+        if i == line.len() { out.push("$$"); break }
+        let braced = line.byte(i) == '{'
+        if braced { i += 1 }
+        let key = i
+        while i < line.len() && (std.text.is_ascii_alnum(line.byte(i)) || line.byte(i) == '_') { i += 1 }
+        if key == i { return .None }
+        let value = get(env, line[key..i].clone())
+        if braced {
+            if i + 1 < line.len() && line.byte(i) == ':' && line.byte(i+1) == '-' {
+                i += 2
+                let fallback = i
+                while i < line.len() && line.byte(i) != '}' { i += 1 }
+                if value.is_empty() { value = line[fallback..i].clone() }
+            }
+            if i == line.len() || line.byte(i) != '}' { return .None }
+            i += 1
+        }
+        out.push(value)
+    }
+    .Some(out)
+}
+
+priv fn words(line: str) -> Option<Vec<str>> {
+    let args: Vec<str> = []
+    let word = ""
+    let quote: Option<std.text.Char> = .None
+    let escaped = false
+    let active = false
+    for c in line.chars() {
+        if escaped {
+            std.text.push_char(mut word, c)
+            escaped = false
+        } else if quote is .Some(mark) {
+            if c == mark { quote = .None }
+            else if c == '\\' && mark == '"' { escaped = true }
+            else { std.text.push_char(mut word, c) }
+        } else if c == '\\' {
+            escaped = true
+        } else if c == '"' || c == '\'' {
+            quote = .Some(c)
+        } else if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            if active { args.push(move word); word = ""; active = false }
+            continue
+        } else if c == '#' && !active {
+            break
+        } else {
+            std.text.push_char(mut word, c)
+        }
+        active = true
+    }
+    if quote is .Some(_) { return .None }
+    if escaped { return .None }
+    if active { args.push(move word) }
+    if args.is_empty() || args[0].is_empty() { return .None }
+    .Some(move args)
+}
+
+priv fn script_lines(doc: yaml.Doc, id: yaml.NodeId) -> Option<Vec<str>> {
+    if doc.as_str(id) is .Some(single) { return .Some([single]) }
+    if doc.kind(id) != .Seq { return .None }
+    let lines: Vec<str> = []
+    for i in 0..doc.child_count(id) {
+        let .Some(node) = doc.at(id, i) else { return .None }
+        let .Some(line) = doc.as_str(node) else { return .None }
+        lines.push(line)
+    }
+    .Some(move lines)
+}
+
+@derive(std.Json)
+priv struct Script {
+    name: str,
+    comments: Vec<str>,
+    commands: Vec<str>,
+}
+
+// yaml.Doc exposes values without comments. Recover standalone comments
+// for ordinary block mappings; leave ambiguous inline YAML to the full parser.
+priv fn comments(text: str, name: str) -> Option<Vec<str>> {
+    let lines: Vec<str> = []
+    if !text.contains("#") { return .Some(lines) }
+    let inside = false
+    for source in text.lines() {
+        let line = source.trim()
+        if line == "scripts:" { inside = true; continue }
+        if !inside { continue }
+        if line.starts_with("#") {
+            let comment = line[1..line.len()].trim()
+            if !comment.is_empty() && !lines.contains(comment) { lines.push(comment) }
+            continue
+        }
+        if !line.is_empty() && !source.starts_with(" ") { break }
+        if line == "$name:" || line.starts_with("$name: ") {
+            if line.contains("#") { return .None }
+            return .Some(lines)
+        }
+        lines = []
+    }
+    .None
+}
+
+priv fn run_script(args: Vec<str>, exe: str, env: std.sys.EnvMap) -> Plan needs { std.sys.Fs } {
+    let vars = env.clone()
+    let i: u64 = 1
+    let json = get(env, "KOOL_OUTPUT") == "json"
+    let help = args == ["run", "--help"] || args == ["run", "-h"]
+    if help { i = 2 }
+    while i < args.len() && args[i].starts_with("-") {
+        let flag = args[i].clone()
+        i += 1
+        if flag == "--" { break }
+        if flag == "--json" { json = true; continue }
+        if flag != "-e" && flag != "--env" || i == args.len() { return .Invalid }
+        let pair = std.text.split_once(args[i], "=") catch { NotFound { .. } => { return .Error("Expected NAME=VALUE") } }
+        vars = std.sys.EnvMap.set(move vars, pair.before, pair.after) catch { std.Malformed { .. } => { return .Error("Invalid environment variable") } }
+        i += 1
+    }
+    let listing = i == args.len()
+    let home = get(env, "HOME")
+    let dirs: Vec<str> = ["."]
+    if !home.is_empty() { dirs.push("$home/kool") }
+    let names: Vec<str> = []
+    let entries: Map<str, Script> = Map.new()
+    let found = false
+    let steps: Vec<Vec<str>> = []
+    for dir in dirs {
+        let .Some(path) = config_file(dir) else { continue }
+        let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return .Invalid } }
+        let doc = yaml.Doc.parse(text) catch { yaml.Error { .. } => { return .Invalid } }
+        let .Some(root) = doc.root_id() else { continue }
+        let .Some(scripts) = doc.get(root, "scripts") else { continue }
+        if listing {
+            let cursor = doc.first_child(scripts)
+            while cursor is .Some(key) {
+                let .Some(name) = doc.as_str(key) else { return .Invalid }
+                let .Some(value) = doc.next_child(scripts, key) else { return .Invalid }
+                cursor = doc.next_child(scripts, value)
+                if names.contains(name) { continue }
+                let .Some(lines) = script_lines(doc, value) else { return .Invalid }
+                names.push(name.clone())
+                let notes = if comments(text, name) is .Some(lines) { lines } else { [] }
+                entries.insert(name.clone(), Script { name, comments: notes, commands: lines })
+            }
+            continue
+        }
+        let .Some(id) = doc.get(scripts, args[i]) else { continue }
+        if found { continue }
+        found = true
+        let .Some(lines) = script_lines(doc, id) else { return .Invalid }
+        if lines.len() > 1 && args.len() > i + 1 { return .Invalid }
+        for line in lines {
+            let .Some(expanded) = expand(line, vars) else { return .Invalid }
+            let .Some(argv) = words(expanded) else { return .Invalid }
+            if argv[0] == "kool" { let _ = argv.replace(0, exe.clone()) ?? "" }
+            append(mut argv, args, i + 1)
+            steps.push(move argv)
+        }
+    }
+    if listing {
+        names.sort()
+        if help {
+            let .Some(usage) = asset(exe, "help", "run") else { return .Invalid }
+            if names.is_empty() { return .Print(usage) }
+            let section = std.text.join(names, "\n  ")
+            return .Print(usage.replace("\nLEARN MORE", "\nAVAILABLE SCRIPTS\n  $section\n\nLEARN MORE"))
+        }
+        if !json {
+            return .Error("You must specify a script to run.\n\nAvailable scripts:\n\n\t${std.text.join(names, "\n\t")}")
+        }
+        let result: Vec<Script> = []
+        for name in names {
+            if entries.get_cloned(name) is .Some(item) { result.push(item) }
+        }
+        return .Print(std.json.encode(result))
+    }
+    if steps.is_empty() { return .Error("Script '${args[i]}' not found. See kool run --help.") }
+    .ScriptCommands(move steps, move vars)
+}
+
+test "tokenization preserves empty words and does not interpret operators" {
+    assert words("echo 'one two' \"\" x\\ y ; rm") == .Some(["echo", "one two", "", "x y", ";", "rm"])
+    assert words("echo 'unfinished") == .None
+}

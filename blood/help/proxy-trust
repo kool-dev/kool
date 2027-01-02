@@ -1,0 +1,13 @@
+Trust the local proxy certificate authority
+
+USAGE
+  kool proxy trust [flags]
+
+INHERITED FLAGS
+      --output string        Output format: json (machine-readable). For
+                             'kool run', place before the script name.
+      --verbose              Increases output verbosity
+  -w, --working_dir string   Changes the working directory for the command
+
+LEARN MORE
+  Docs: https://kool.dev/docs/commands-reference/kool-proxy-trust

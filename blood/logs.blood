@@ -1,0 +1,53 @@
+namespace kool
+
+@derive(std.Json, Eq)
+priv struct LogLine {
+    service: str,
+    message: str,
+}
+
+priv fn parse_log(line: str) -> LogLine {
+    let pair = std.text.split_once(line, "|") catch {
+        NotFound { .. } => { return LogLine { service: "", message: line.clone() } }
+    }
+    let name = pair.before.trim()
+    let suffix = std.text.rsplit_once(name, "-") ?? std.text.Pair { before: "", after: "" }
+    if !suffix.before.is_empty() && (std.num.parse_u64(suffix.after) ?? 0) > 0 {
+        name = suffix.before
+    }
+    LogLine { service: name, message: pair.after.trim() }
+}
+
+priv fn emit_log(line: std.bytes.Bytes) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = line.to_str() ?? "�"
+    if !text.is_empty() {
+        std.sys.Stdio.write_out("${std.json.encode(parse_log(text))}\n")?
+    }
+}
+
+// Buffer only the unfinished line. A multi-byte character may straddle reads.
+priv fn stream_logs(argv: Vec<str>, env: std.sys.EnvMap) -> u8
+    needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let pipe = std.sys.spawn_stdout_raw(raw_command(argv, env), inherited())?
+    let chunk = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    loop {
+        chunk.clear()
+        let n = pipe.read_some(mut chunk) catch { err => { pipe.abort(); fail err } }
+        if n == 0 { break }
+        for b in chunk.view_of() {
+            if b == '\n' {
+                emit_log(line) catch { err => { pipe.abort(); fail err } }
+                line.clear()
+            } else if b != '\r' { line.push_byte(b) }
+        }
+    }
+    let code = exit_code(pipe.close()?)
+    emit_log(line)?
+    code
+}
+
+test "compose log replica prefixes and unprefixed messages" {
+    assert parse_log("api-v2-12  | a | b") == LogLine { service: "api-v2", message: "a | b" }
+    assert parse_log("no pipe") == LogLine { service: "", message: "no pipe" }
+}

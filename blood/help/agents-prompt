@@ -1,0 +1,30 @@
+Print a ready-to-paste prompt that has your coding agent fetch the Kool rules
+(AGENTS.kool.md) and skills (skills.json) and merge them into the project's
+existing agent files, without removing anything: the alternative to kool agents
+install when you'd rather your agent fit them in. It writes nothing.
+
+The prompt names the agent files the project already has. --agent names the
+agents whose skill folders it should use. With --output json the result is
+{"prompt", "rules_url", "skills_index", "root", "found"}.
+
+USAGE
+  kool agents prompt [flags]
+
+FLAGS
+      --agent strings   Agents whose skill folders the prompt names,
+                        comma-separated: claude, cursor, codex, copilot,
+                        agents
+
+INHERITED FLAGS
+      --output string        Output format: json (machine-readable). For
+                             'kool run', place before the script name.
+      --verbose              Increases output verbosity
+  -w, --working_dir string   Changes the working directory for the command
+
+EXAMPLES
+  kool agents prompt
+  kool agents prompt --agent claude | pbcopy
+  kool agents prompt --output json
+
+LEARN MORE
+  Docs: https://kool.dev/docs/commands-reference/kool-agents-prompt

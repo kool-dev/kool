@@ -1,0 +1,136 @@
+namespace kool
+
+priv fn save_text(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(text)
+    std.sys.Fs.write(path, bytes.into_vec()) catch { std.sys.IoError { .. } => { return false } }
+    true
+}
+
+priv fn trust_proxy(env: std.sys.EnvMap) -> Plan needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let cert = "${get(env, "HOME")}/.kool/edge/ca.crt"
+    if std.sys.Fs.exists(cert) ?? false {
+        if std.os.macos() {
+            return .Commands([["sudo", "security", "add-trusted-cert", "-d", "-r", "trustRoot",
+                "-k", "/Library/Keychains/System.keychain", cert]])
+        }
+        if std.os.windows() { return .Commands([["certutil.exe", "-user", "-addstore", "Root", cert]]) }
+        if child(["sudo", "cp", cert.clone(), "/usr/local/share/ca-certificates/kool-proxy.crt"], env) != 0 ||
+            child(["sudo", "update-ca-certificates"], env) != 0 { return .Error("Could not install root certificate") }
+        return .Print("Installed the Kool proxy certificate.")
+    }
+    .Error("Start an HTTPS proxy route first.")
+}
+
+priv struct Route {
+    service: str,
+    port: u64,
+    body: str,
+}
+
+priv fn parse_routes(env: std.sys.EnvMap, project: str, mut network: str) -> Option<Vec<Route>> needs { std.sys.Fs } {
+    let .Some(path) = config_file(".") else { return .None }
+    let .Some(doc) = read_doc(path) else { return .None }
+    let .Some(root) = doc.root_id() else { return .None }
+    let .Some(proxy) = doc.get(root, "proxy") else { return .None }
+    let .Some(routes) = doc.get(proxy, "routes") else { return .None }
+    network = expand(field(doc, proxy, "network"), env) ?? ""
+    if network.is_empty() { network = get(env, "KOOL_GLOBAL_NETWORK") }
+    if !slug(network) || network == "kool_proxy_admin" { return .None }
+    let base = get(env, "KOOL_PROXY_HOST")
+    if !slug(base) { return .None }
+    let tls = field(doc, proxy, "https") == "true"
+    let scheme = if tls { "https" } else { "http" }
+    let result: Vec<Route> = []
+    let cursor = doc.first_child(routes)
+    while cursor is .Some(key) {
+        let .Some(service) = doc.as_str(key) else { return .None }
+        let .Some(route) = doc.next_child(routes, key) else { return .None }
+        cursor = doc.next_child(routes, route)
+        if !slug(service) { return .None }
+        let .Some(ports) = doc.get(route, "ports") else { return .None }
+        let hosts: Vec<str> = []
+        if doc.get(route, "hosts") is .Some(list) {
+            for i in 0..doc.child_count(list) {
+                let .Some(id) = doc.at(list, i) else { return .None }
+                let .Some(value) = doc.as_str(id) else { return .None }
+                let .Some(host) = expand(value, env) else { return .None }
+                hosts.push(host)
+            }
+        }
+        if hosts.is_empty() { hosts = ["@", "*"] }
+        for i in 0..doc.child_count(ports) {
+            let .Some(id) = doc.at(ports, i) else { return .None }
+            let .Some(value) = doc.as_str(id) else { return .None }
+            let .Some(mapping) = expand(value, env) else { return .None }
+            let pair = std.text.split_once(mapping, ":") catch { NotFound { .. } => { return .None } }
+            let port = port_number(pair.before)
+            let target = port_number(pair.after)
+            if port == 0 || port == 2019 || target == 0 { return .None }
+            let urls: Vec<str> = []
+            for host in hosts {
+                if host != "@" && host != "*" && !slug(host) { return .None }
+                if host == "@" { urls.push(base.clone()) }
+                else if host.contains(".") { urls.push(host.clone()) }
+                else { urls.push("$host.$base") }
+            }
+            let body = "$scheme ${alias_name(project, service)} $target ${alias_name(project, "")} ${std.text.ascii_lower_str(std.text.join(urls, " "))}"
+            result.push(Route { service: "$service", port, body })
+        }
+    }
+    .Some(result)
+}
+
+priv fn proxy_lifecycle(steps: Vec<Vec<str>>, services: Vec<str>, move env: std.sys.EnvMap, quiet: bool) -> u8
+    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let .Some(project) = project_name(env) else { return 1 }
+    let network = ""
+    let .Some(routes) = parse_routes(env, project, mut network) else { std.sys.Stdio.eprintln("Invalid proxy routes"); return 1 }
+    let .Some(path) = temporary_file(env, "proxy.yml") else { return 1 }
+    defer cleanup(path)
+    let content = "services:\n"
+    let included: Vec<str> = []
+    for route in routes {
+        if included.contains(route.service) { continue }
+        included.push(route.service.clone())
+        content.push("  ${std.json.encode(route.service)}:\n    ports: !reset []\n    networks:\n      kool_global:\n        aliases: [${alias_name(project, route.service)}]\n")
+    }
+    content.push("networks:\n  kool_global:\n    name: ${std.json.encode(network)}\n    external: true\n")
+    let separator = get(env, "COMPOSE_PATH_SEPARATOR")
+    if separator.is_empty() { separator = if std.os.windows() { ";" } else { ":" } }
+    let files = compose_files(env, separator)
+    if files.is_empty() || !save_text(path, content) { return 1 }
+    files.push(path.clone())
+    if !put(mut env, "COMPOSE_FILE", std.text.join(files, separator)) { return 1 }
+    for cmd in steps {
+        let up = cmd.len() > 2 && cmd[1] == "compose" && cmd[2] == "up"
+        let down = cmd.len() > 2 && cmd[1] == "compose" && (cmd[2] == "down" || cmd[2] == "rm")
+        if !up {
+            let code = lifecycle_step(cmd, env, quiet)
+            if code != 0 { return code }
+            if cmd.len() > 4 && cmd[2] == "--project-name" && cmd[4] == "down" &&
+                !update_routes([], [], network, cmd[3], false, env) { return 1 }
+        }
+        if !up && !down { continue }
+        if up && cmd.contains("-d") {
+            let code = lifecycle_step(cmd, env, quiet)
+            if code != 0 { return code }
+        }
+        if !update_routes(routes, services, network, project, up, env) {
+            std.sys.Stdio.eprintln("Cannot configure Kool proxy. Check for conflicting hosts, ports or Docker networks.")
+            return 1
+        }
+        if up && !cmd.contains("-d") {
+            let code = lifecycle_step(cmd, env, quiet)
+            let _ = update_routes(routes, services, network, project, false, env)
+            return code
+        }
+    }
+    0
+}
+
+priv fn lifecycle_step(cmd: Vec<str>, env: std.sys.EnvMap, quiet: bool) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    if !quiet { return child(cmd, env) }
+    if captured(cmd, env) is .Some(_) { return 0 }
+    1
+}

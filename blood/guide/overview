@@ -1,0 +1,9 @@
+Discover a Kool project and choose a workflow.
+
+Start in the directory containing kool.yml and the Compose file. Use
+`kool run --json` to discover scripts and `kool status --output json` for
+container state. Prefer the project's own test and build scripts.
+Use `kool -w PATH ...` to target another directory for one command.
+
+Run `kool guide list` for topics, `kool guide TOPIC --json` for structured
+help, `kool COMMAND --help` for flags, or `kool skill` for agent instructions.

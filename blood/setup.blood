@@ -1,0 +1,167 @@
+namespace kool
+
+priv struct Setup {
+    selected: Vec<str>,
+    ports: Map<str, u64>,
+    public_service: str,
+    dry: bool,
+    json: bool,
+    yes: bool,
+    rules: bool,
+    dockerfile: bool,
+}
+
+priv fn port_number(text: str) -> u64 {
+    let port = std.num.parse_u64(text) ?? 0
+    if port > 65535 { return 0 }
+    port
+}
+
+priv fn setup_options(args: Vec<str>, json: bool) -> Option<Setup> {
+    let opts = Setup { selected: [], ports: Map.new(), public_service: "", dry: false, json, yes: false, rules: true, dockerfile: false }
+    let i: u64 = 2
+    while i < args.len() {
+        let flag = args[i].clone()
+        i += 1
+        if flag == "--yes" || flag == "-y" { opts.yes = true }
+        else if flag == "--dry-run" { opts.dry = true }
+        else if flag == "--create-dockerfile" { opts.dockerfile = true }
+        else if flag == "--no-agents-md" { opts.rules = false }
+        else if flag == "--json" { opts.json = true }
+        else if i >= args.len() { return .None }
+        else {
+            let value = args[i].clone()
+            i += 1
+            if flag == "--service" {
+                for name in value.split(",") { opts.selected.push(name.clone()) }
+            } else if flag == "--public" {
+                opts.public_service = value
+            } else if flag == "--port" {
+                let pair = std.text.split_once(value, "=") catch { NotFound { .. } => { return .None } }
+                let port = port_number(pair.after)
+                if port == 0 { return .None }
+                opts.ports.insert(pair.before, port)
+            } else { return .None }
+        }
+    }
+    .Some(opts)
+}
+
+priv fn service_port(doc: yaml.Doc, service: yaml.NodeId) -> Option<u64> {
+    let .Some(ports) = doc.get(service, "ports") else { return .Some(0) }
+    if doc.kind(ports) != .Seq { return .None }
+    let .Some(id) = doc.at(ports, 0) else { return .Some(0) }
+    let .Some(mapping) = doc.as_str(id) else { return .None }
+    let parts = mapping.split(":")
+    let port = port_number(parts[parts.len() - 1].split("/")[0])
+    if port == 0 { return .None }
+    .Some(port)
+}
+
+// Keep Compose variables as written: generated configs are committed and
+// must never contain an expanded token or other local environment value.
+priv fn setup(args: Vec<str>, env: std.sys.EnvMap) -> Plan needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(opts) = setup_options(args, get(env, "KOOL_OUTPUT") == "json") else { return .Invalid }
+    let interactive = !opts.json && !opts.yes && std.sys.Stdio.is_tty(0)
+    for file in ["kool.cloud.yml", "kool.cloud.yaml", "kool.deploy.yml", "kool.deploy.yaml"] {
+        if std.sys.Fs.exists(file) ?? true { return .Error("Existing configuration: $file") }
+    }
+    let compose = get(env, "COMPOSE_FILE")
+    let .Some(doc) = read_doc(if compose.is_empty() { "docker-compose.yml" } else { compose.clone() }) else { return .Error("Cannot read Compose configuration") }
+    let .Some(root) = doc.root_id() else { return .Invalid }
+    let .Some(services) = doc.get(root, "services") else { return .Invalid }
+    let names: Vec<str> = []
+    let cursor = doc.first_child(services)
+    while cursor is .Some(id) {
+        let .Some(name) = doc.as_str(id) else { return .Invalid }
+        if !slug(name) || names.contains(name) { return .Invalid }
+        names.push(name)
+        let .Some(service) = doc.next_child(services, id) else { return .Invalid }
+        cursor = doc.next_child(services, service)
+    }
+    names.sort()
+    if interactive && opts.selected.is_empty() {
+        for name in names {
+            if answer("Deploy $name? (y/n)", "y") == "y" { opts.selected.push(name.clone()) }
+        }
+        if opts.selected.is_empty() { return .Error("No services selected") }
+    }
+    for name in opts.selected { if !names.contains(name) { return .Invalid } }
+    let rows: Map<str, str> = Map.new()
+    let deployed: Vec<str> = []
+    let omitted: Vec<str> = []
+    let exposed: Vec<str> = []
+    let used: u64 = 0
+    let dockerfile = ""
+    for name in names {
+        let .Some(service) = doc.get(services, name) else { return .Invalid }
+        let image = field(doc, service, "image")
+        let build = doc.get(service, "build")
+        if doc.get(service, "<<") is .Some(_) { return .Invalid }
+        if (image.is_empty() && build is .None) || (!opts.selected.is_empty() && !opts.selected.contains(name)) {
+            if opts.selected.contains(name) { return .Invalid }
+            omitted.push(name.clone())
+            continue
+        }
+        let row = ""
+        if build is .Some(node) {
+            let context = doc.as_str(node) ?? field(doc, node, "context")
+            if context.is_empty() { context = "." }
+            let file = field(doc, node, "dockerfile")
+            if file.is_empty() { file = "Dockerfile" }
+            if !(std.sys.Fs.exists("$context/$file") ?? false) { return .Error("Missing Dockerfile for $name") }
+            row.push("        build:\n            context: ${std.json.encode(context)}\n            dockerfile: ${std.json.encode(file)}\n")
+        } else if !image.contains("$$") {
+            row.push("        image: ${std.json.encode(image)}\n")
+            if opts.dockerfile && dockerfile.is_empty() && (opts.public_service.is_empty() || opts.public_service == name) {
+                if doc.get(service, "volumes") is .Some(volumes) {
+                    for j in 0..doc.child_count(volumes) {
+                        let .Some(volume) = doc.at(volumes, j) else { continue }
+                        let parts = (doc.as_str(volume) ?? "").split(":")
+                        if parts.len() < 2 || !(parts[0] == "." || parts[0].starts_with("./")) || !parts[1].starts_with("/") { continue }
+                        if image.contains("\n") || image.contains("\r") || image.contains(" ") { return .Invalid }
+                        if dockerfile.is_empty() { dockerfile = "FROM $image\n" }
+                        dockerfile.push("\nCOPY [${std.json.encode(parts[0])}, ${std.json.encode(parts[1])}]\n")
+                        row = "        build: .\n"
+                    }
+                }
+            }
+        }
+        let port = if opts.ports.get_cloned(name) is .Some(n) { used += 1; n }
+            else if service_port(doc, service) is .Some(n) { n } else { return .Invalid }
+        if port > 0 {
+            exposed.push(name.clone())
+            row.push("        expose: $port\n")
+        }
+        rows.insert(name.clone(), row)
+        deployed.push(name.clone())
+    }
+    if used != opts.ports.len() || deployed.is_empty() { return .Invalid }
+    if !dockerfile.is_empty() && (std.sys.Fs.exists("Dockerfile") ?? true) { return .Error("Dockerfile already exists") }
+    let public = if !opts.public_service.is_empty() { opts.public_service.clone() }
+        else if exposed.is_empty() { "" }
+        else if exposed.contains("app") { "app" } else { exposed[0].clone() }
+    if interactive && opts.public_service.is_empty() && !public.is_empty() { public = answer("Public service", public) }
+    if !public.is_empty() && !exposed.contains(public) { return .Error("Specify --port $public=<port>") }
+    let config = "version: \"1.0\"\nservices:\n"
+    for name in names {
+        config.push("    ${std.json.encode(name)}:\n")
+        if rows.get_view(name) is .Some(row) {
+            config.push(row)
+            if name == public { config.push("        public: true\n") }
+            config.push("        environment: {}\n")
+        } else { config.push("        deploy: false\n") }
+    }
+    let file = std.sys.Fs.resolve("kool.cloud.yml") catch { std.sys.IoError { .. } => { return .Invalid } }
+    let output = "Created $file. Review the generated settings before deploying."
+    if opts.json {
+        let status = if opts.dry { "dry-run" } else { "created" }
+        output = "{\"status\":\"$status\",\"config_file\":${std.json.encode(file)},\"services\":${std.json.encode(deployed)}"
+        if !omitted.is_empty() { output.push(",\"not_deployed\":${std.json.encode(omitted)}") }
+        output.push(",\"public\":${std.json.encode(public)},\"dry_run\":${opts.dry}")
+        if opts.dry { output.push(",\"config\":${std.json.encode(config)}") }
+        output.push("}")
+    } else if opts.dry { output = "Dry run: nothing was written. $file would be:\n$config" }
+    if opts.dry { return .Print(output) }
+    .CreateConfig(config, output, opts.rules, dockerfile)
+}

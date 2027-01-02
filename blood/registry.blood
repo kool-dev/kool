@@ -1,0 +1,146 @@
+namespace kool
+
+// Only the listener directory is mounted. The CA key stays on the host.
+priv fn certificates(root: str, dir: str, hosts: Vec<str>) -> bool needs { std.sys.Process, std.sys.Fs } {
+    if !(std.sys.Fs.exists("$root/ca.crt") ?? true) {
+        if capture(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+            "-nodes", "-days", "3650", "-subj", "/CN=Kool local development CA",
+            "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0", "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+            "-keyout", "$root/ca.key", "-out", "$root/ca.crt"]) is .None { return false }
+    }
+    let ext = "basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:${std.text.join(hosts, ",DNS:")}\n"
+    if !save_text("$root/extensions", ext) ||
+        capture(["openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+            "-subj", "/CN=Kool local development", "-keyout", "$root/leaf.key", "-out", "$root/leaf.csr"]) is .None ||
+        capture(["openssl", "x509", "-req", "-in", "$root/leaf.csr", "-CA", "$root/ca.crt", "-CAkey", "$root/ca.key",
+            "-CAcreateserial", "-days", "90", "-extfile", "$root/extensions", "-out", "$root/leaf.crt"]) is .None { return false }
+    let key = std.sys.Fs.read_text("$root/leaf.key") ?? ""
+    let crt = std.sys.Fs.read_text("$root/leaf.crt") ?? ""
+    !key.is_empty() && !crt.is_empty() && publish("$dir/server.pem", "$crt$key")
+}
+
+priv fn publish(file: str, data: str) -> bool needs { std.sys.Fs } {
+    if !save_text("$file.new", data) { return false }
+    std.sys.Fs.rename("$file.new", file) catch { std.sys.IoError { .. } => { return false } }
+    true
+}
+
+priv fn listener_image(env: std.sys.EnvMap) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    let exe = host_path(std.sys.Process.self_path() ?? "")
+    let archive = "${std.path.parent(exe) ?? ""}/.assets/edge.tar.gz"
+    let .Some(sum) = checksum(archive) else { return .None }
+    let image = "kool-edge:${sum[0..16]}"
+    if captured(["docker", "image", "inspect", "--format", "{{.Id}}", image.clone()], env) is .None {
+        if captured(["docker", "import", "--change", "ENTRYPOINT [\"/edge\"]", archive, image.clone()], env) is .None { return .None }
+    }
+    .Some(image)
+}
+
+priv fn sync_listener(root: str, port: u64, table: str, network: str, env: std.sys.EnvMap) -> bool
+    needs { std.sys.Fs, std.sys.Process } {
+    let dir = "$root/$port"
+    let name = "kool-edge-$port"
+    let state = captured(["docker", "container", "inspect", "--format",
+        "{{index .Config.Labels \"dev.kool.edge\"}} {{.State.Running}} {{.Config.Image}}", name.clone()], env) ?? ""
+    if !state.is_empty() && !state.starts_with("$dir ") { return false }
+    if table.is_empty() {
+        if !state.is_empty() && captured(["docker", "rm", "-f", name], env) is .None { return false }
+        return publish("$dir/table", "")
+    }
+    let tls = table.starts_with("https ")
+    let hosts: Vec<str> = []
+    for line in table.lines() {
+        let row = line.split(" ")
+        if row.len() < 5 || (row[0] == "https") != tls { return false }
+        for i in 4..row.len() {
+            if hosts.contains(row[i]) { return false }
+            hosts.push(row[i].clone())
+        }
+    }
+    if table.len() >= 65536 { return false }
+    let .Some(image) = listener_image(env) else { return false }
+    let old = std.sys.Fs.read_text("$dir/table") ?? ""
+    if state == "$dir true $image" && old.starts_with("https ") == tls {
+        let networks = captured(["docker", "inspect", "--format", "{{range $$_, $$v := .NetworkSettings.Networks}}{{println $$_}}{{end}}", name.clone()], env) ?? ""
+        if !networks.lines().contains(network) && captured(["docker", "network", "connect", network.clone(), name], env) is .None { return false }
+        if tls && !certificates(root, dir, hosts) { return false }
+        return publish("$dir/table", table)
+    }
+    if tls && !certificates(root, dir, hosts) { return false }
+    if !state.is_empty() && captured(["docker", "rm", "-f", name.clone()], env) is .None { return false }
+    if !publish("$dir/table", table) { return false }
+    let cmd: Vec<str> = ["docker", "run", "-d", "--name", name.clone(), "--label", "dev.kool.edge=$dir",
+        "--restart", "unless-stopped", "--network", network.clone(), "--read-only", "--cap-drop=ALL",
+        "--security-opt=no-new-privileges", "--user", "${std.os.current_euid() ?? 0}", "-e", "LD_LIBRARY_PATH=/lib",
+        "-p", "127.0.0.1:$port:8080", "-v", "$dir:/routes:ro"]
+    if tls { cmd.push("-e"); cmd.push("HTTPS=1") }
+    cmd.push(image)
+    if captured(cmd, env) is .None {
+        let _ = publish("$dir/table", old)
+        return false
+    }
+    true
+}
+
+priv fn update_routes(routes: Vec<Route>, services: Vec<str>, network: str, project: str, start: bool, env: std.sys.EnvMap) -> bool
+    needs { std.sys.Fs, std.sys.Process } {
+    if !project_path(get(env, "HOME")) { return false }
+    let root = "${get(env, "HOME")}/.kool/edge"
+    std.sys.Fs.make_dir_all("${get(env, "HOME")}/.kool") catch { std.sys.IoError { .. } => { return false } }
+    if !(std.sys.Fs.exists(root) ?? true) {
+        std.sys.Fs.create_dir_mode(root, 448) catch { std.sys.IoError { kind, .. } => { if kind != .Exists { return false } } }
+    }
+    if !private_directory(root) { return false }
+    std.sys.Fs.with_lock("$root/lock", .Exclusive, || {
+        let ports: Vec<u64> = []
+        let owner = alias_name(project, "")
+        let entries = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => { return false } }
+        for entry in entries {
+            let port = port_number(entry.name)
+            if port != 0 && "$port" == entry.name { ports.push(port) }
+        }
+        let requested: Vec<u64> = []
+        if start {
+            for route in routes {
+                if !services.is_empty() && !services.contains(route.service) { continue }
+                if !ports.contains(route.port) { ports.push(route.port) }
+                requested.push(route.port)
+            }
+        }
+        let changed: Vec<u64> = []
+        let previous: Vec<str> = []
+        for port in ports {
+            let dir = "$root/$port"
+            if !(std.sys.Fs.exists(dir) ?? true) {
+                std.sys.Fs.create_dir_mode(dir, 448) catch { std.sys.IoError { .. } => { return false } }
+            }
+            let old = std.sys.Fs.read_text("$dir/table") ?? ""
+            if !requested.contains(port) && !old.contains(" $owner ") { continue }
+            let rows: Vec<str> = []
+            for line in old.lines() {
+                let row = line.split(" ")
+                let owned = row.len() >= 5 && row[3] == owner && services.is_empty()
+                for service in services {
+                    if row.len() >= 5 && row[1] == alias_name(project, service) { owned = true }
+                }
+                if !owned && !line.is_empty() { rows.push(line.clone()) }
+            }
+            if start {
+                for route in routes {
+                    if route.port == port && (services.is_empty() || services.contains(route.service)) { rows.push(route.body.clone()) }
+                }
+            }
+            let table = std.text.join(rows, "\n")
+            if table == old && !requested.contains(port) { continue }
+            if !sync_listener(root, port, table, network, env) {
+                for i in 0..changed.len() {
+                    let _ = sync_listener(root, changed[i], previous[i], network, env)
+                }
+                return false
+            }
+            changed.push(port)
+            previous.push(old)
+        }
+        true
+    }) ?? false
+}

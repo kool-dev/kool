@@ -1,0 +1,122 @@
+namespace kool
+
+// Linux _IOW(0x94, 9, int). FICLONE takes a descriptor by value, unlike
+// std.os.Libc.ioctl's pointer argument. Both supported Linux ABIs use this ID.
+priv const FICLONE: u64 = 0x40049409
+
+@repr(C)
+priv struct VolumeArgs { bytes: [u8; 4096] }
+
+@repr(C) @derive(Copy)
+priv struct Extents { source: u64, start: u64, destination: u64, count: u64 }
+
+extern service FileClone {
+    @target(os: "linux")
+    fn clone_fd(destination: i32, request: u64, ...source: i32) -> i32 fails { std.os.Errno } = "ioctl";
+    @target(os: "linux")
+    fn volume(fd: i32, request: u64, ...mut args: VolumeArgs) -> i32 fails { std.os.Errno } = "ioctl";
+    @target(os: "windows")
+    fn duplicate(handle: u64, code: u32, extents: Extents, size: u32, output: u64, length: u32,
+        mut returned: u32, overlapped: u64) -> i32 = "DeviceIoControl";
+}
+
+// ReFS supports 4 KiB and 64 KiB clusters. Pre-size the destination, clone
+// aligned ranges below the 4 GiB limit, then restore the logical length.
+priv fn windows_clone(input: std.os.Fd, mut output: std.os.Fd, length: u64) -> bool
+    needs { std.os.Libc, FileClone } fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        if length == 0 { return true }
+        for alignment in [4096u64, 65536u64] {
+            let padded = ((length + alignment - 1) / alignment) * alignment
+            std.os.ftruncate(mut output, padded)?
+            let ok = std.os.with_win32_handle(input.borrow(), |source: u64| -> bool {
+                std.os.with_win32_handle(output.borrow(), |dest: u64| -> bool {
+                    let offset: u64 = 0
+                    while offset < padded {
+                        let count = std.num.min(padded - offset, 1073741824u64)
+                        let request = Extents { source, start: offset, destination: offset, count }
+                        let returned: u32 = 0
+                        if FileClone.duplicate(dest, 0x98344, request, 32, 0, 0, mut returned, 0) == 0 { return false }
+                        offset += count
+                    }
+                    true
+                }) == .Some(true)
+            })
+            if ok == .Some(true) {
+                std.os.ftruncate(mut output, length)?
+                return true
+            }
+            std.os.ftruncate(mut output, 0)?
+        }
+    }
+    false
+}
+
+priv fn clone_regular(src: str, dst: str, st: std.sys.Stat, fallback: bool)
+    needs { std.sys.Fs, std.os.Libc, FileClone } fails { std.sys.IoError, std.os.Errno } {
+    let input = std.sys.Fs.open(src, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move input)
+    let actual = std.sys.Fs.stat_fd(input)?
+    if actual.kind != .File || actual.file_id() != st.file_id() { fail std.sys.io_of(std.os.EINVAL, src) }
+    if std.os.macos() && std.os.clone_file_fd_to_path(input, dst)? { return }
+    let output = std.sys.Fs.open(dst, .ReadWriteCreateNew)?
+    defer std.sys.Fs.close_quiet(move output)
+    let cloned = false
+    if std.os.target() is .Linux {
+        cloned = (FileClone.clone_fd(output.borrow().raw_fd(), FICLONE, input.borrow().raw_fd()) ?? -1) == 0
+    } else if std.os.windows() { cloned = windows_clone(input, mut output, actual.len)? }
+    if !cloned {
+        if !fallback { fail std.sys.io_of(std.os.ENOTSUP, src) }
+        let block = std.bytes.Bytes.with_capacity(65536)
+        while std.sys.Fs.read_some(input, mut block)? != 0 {
+            std.sys.Fs.write_all(output, block)?
+            block.clear()
+        }
+    }
+    std.sys.Fs.set_times_fd(output, .Omit, .At { value: st.modified })?
+    std.os.fchmod(output.borrow().raw_fd(), st.mode.to_u32() & 511)?
+}
+
+priv fn clone_tree(src: str, dst: str, fallback: bool, mut links: Map<str, str>)
+    needs { std.sys.Fs, std.os.Libc, FileClone } fails { std.sys.IoError, std.os.Errno } {
+    let directory = std.sys.Fs.lstat(src)?
+    if directory.kind != .Dir { fail std.sys.io_of(std.os.ENOTDIR, src) }
+    let listing = std.sys.Fs.list_lossless(src)?
+    if !listing.invalid.is_empty() { fail std.sys.io_of(std.os.EINVAL, src) }
+    for entry in listing.entries {
+        let from_path = "$src/${entry.name}"
+        let to_path = "$dst/${entry.name}"
+        let st = std.sys.Fs.lstat(from_path)?
+        match st.kind {
+            .Dir => {
+                std.sys.Fs.create_dir_mode(to_path, 448)?
+                clone_tree(from_path, to_path, fallback, mut links)?
+            },
+            .File => {
+                if st.nlink > 1 {
+                    let key = "${st.dev}:${st.inode_hi}:${st.inode}"
+                    let first = links.get(key) ?? ""
+                    if !first.is_empty() {
+                        std.os.link(first, to_path)?
+                        continue
+                    }
+                    links.insert(key, to_path.clone())
+                }
+                clone_regular(from_path, to_path, st, fallback)?
+            },
+            .Symlink => {
+                std.sys.Fs.symlink(std.sys.Fs.read_link(from_path)?, to_path)?
+                std.sys.Fs.set_times_nofollow(to_path, .Omit, .At { value: st.modified })?
+            },
+            .Other => fail std.sys.io_of(std.os.EINVAL, from_path),
+        }
+    }
+    if std.os.windows() {
+        std.sys.Fs.set_times(dst, .Omit, .At { value: directory.modified })?
+        return
+    }
+    let fd = std.sys.Fs.open(dst, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.os.fchmod(fd.borrow().raw_fd(), directory.mode.to_u32() & 511)?
+    std.sys.Fs.set_times_fd(fd, .Omit, .At { value: directory.modified })?
+}

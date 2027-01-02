@@ -1,0 +1,185 @@
+namespace kool
+
+priv fn number_field(body: std.json.Value, key: str) -> u64 {
+    std.num.parse_u64(std.json.encode(body.get(key) ?? .Null)) ?? 0
+}
+
+priv fn credentials(dir: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let path = "$dir/credentials.json"
+    if !(std.sys.Fs.exists(dir) ?? true) { return .Some(.Null) }
+    let meta = std.sys.Fs.stat(dir) catch { std.sys.IoError { .. } => { return .None } }
+    if meta.kind != .Dir || (meta.mode & 18) != 0 { return .None }
+    if !(std.sys.Fs.exists(path) ?? true) { return .Some(.Null) }
+    let file = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => { return .None } }
+    if file.kind != .File || (file.mode & 63) != 0 { return .None }
+    let raw = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return .None } }
+    let body = std.json.decode<std.json.Value>(raw) ?? .Null
+    let logins = body.get("logins") ?? .Null
+    if logins is .Object { .. } { return .Some(logins) }
+    .None
+}
+
+priv fn save_credentials(dir: str, api: str, logins: std.json.Value, entry: std.json.Value) -> bool needs { std.sys.Fs } {
+    let path = "$dir/credentials.json"
+    let data: Map<str, std.json.Value> = Map.new()
+    if logins is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != api { data.insert(keys[i].clone(), values[i].clone()) }
+        }
+    }
+    if !(entry is .Null) { data.insert(api.clone(), entry.clone()) }
+    if data.is_empty() {
+        std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => { return false } }
+        return true
+    }
+    if !(std.sys.Fs.exists(dir) ?? true) {
+        std.sys.Fs.create_dir_mode(dir, 448) catch { std.sys.IoError { .. } => { return false } }
+    }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("{\"version\":1,\"logins\":${std.json.encode(data)}}\n")
+    std.sys.Fs.write(path, bytes.into_vec()) catch { std.sys.IoError { .. } => { return false } }
+    true
+}
+
+priv fn device_login(env: std.sys.EnvMap, browser: bool) -> Plan needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let start = request(env, "POST", "auth/device", capture(["uname", "-n"]) ?? "kool")
+    let .Print(raw) = start else { return start }
+    let body = std.json.decode<std.json.Value>(raw) ?? .Null
+    let link = string_field(body, "verification_uri")
+    let code = string_field(body, "user_code")
+    let device = string_field(body, "device_code")
+    let origin = get(env, "KOOL_API_URL").split("/")
+    if origin.len() < 3 || !link.starts_with("${origin[0]}//${origin[2]}/") || !slug(code) || device.is_empty() { return .Error("Invalid device login response") }
+    std.sys.Stdio.eprintln("Open $link in a browser and enter $code to approve this login.")
+    if browser && std.os.macos() { let _ = capture(["open", link]) }
+    else if browser && !get(env, "DISPLAY").is_empty() { let _ = capture(["xdg-open", link]) }
+    let interval = number_field(body, "interval")
+    let lifetime = number_field(body, "expires_in")
+    if interval == 0 { interval = 5 }
+    if lifetime == 0 { lifetime = 600 }
+    while interval < lifetime && interval <= 600 {
+        std.sys.Clock.sleep(std.time.seconds(interval.to_i64()))
+        lifetime -= interval
+        let result = request(env, "POST", "auth/device/token", device)
+        let .Print(text) = result else { return result }
+        let response = std.json.decode<std.json.Value>(text) ?? .Null
+        let error = string_field(response, "error")
+        if error == "slow_down" { interval += 5; continue }
+        if error == "authorization_pending" { continue }
+        return result
+    }
+    .Error("The login code expired. Run kool cloud login again.")
+}
+
+priv fn login(args: Vec<str>, env: std.sys.EnvMap, dir: str, logins: std.json.Value, json: bool) -> Plan
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    if std.os.windows() { return .Error("Saved logins require POSIX permissions. Use KOOL_API_TOKEN or run Kool in WSL.") }
+    let session = std.sys.EnvMap.unset(env.clone(), "KOOL_API_TOKEN")
+    let api = get(env, "KOOL_API_URL")
+    let previous = logins.get(api) ?? .Null
+    let old = string_field(previous, "token")
+    let revoke = !old.is_empty() && string_field(previous, "origin") == "device"
+    if args == ["cloud", "logout"] {
+        let revoked = false
+        if !old.is_empty() {
+            if revoke && put(mut session, "KOOL_API_TOKEN", old) {
+                revoked = request(session, "DELETE", "auth/token", "") is .Print(_)
+                if !revoked { std.sys.Stdio.eprintln("Revoke the login manually on your API tokens page.") }
+            }
+            if !save_credentials(dir, api, logins, .Null) { return .Error("Cannot remove login") }
+        }
+        if json { return .Print("{\"logged_out\":${!old.is_empty()},\"revoked\":$revoked,\"api_url\":${std.json.encode(api)}}") }
+        return .Print(if old.is_empty() { "No saved login." } else { "Logged out." })
+    }
+    let pasted = args == ["cloud", "login", "--with-token"]
+    let token = ""
+    let result = if pasted {
+        if std.sys.Stdio.is_tty(0) { return .Error("Pipe the token to kool cloud login --with-token") }
+        token = (secret_input() ?? "").trim()
+        if !valid_token(token) || !put(mut session, "KOOL_API_TOKEN", token) { return .Error("Invalid API token") }
+        request(session, "GET", "auth/whoami", "")
+    } else if args == ["cloud", "login"] || args == ["cloud", "login", "--no-browser"] {
+        device_login(session, args.len() == 2)
+    } else { return .Invalid }
+    let .Print(raw) = result else { return result }
+    let body = std.json.decode<std.json.Value>(raw) ?? .Null
+    if !pasted { token = string_field(body, "access_token") }
+    if !valid_token(token) { return .Error("No valid token returned") }
+    let user = body.get("user") ?? .Null
+    let name = std.json.encode(string_field(user, "name"))
+    let email = std.json.encode(string_field(user, "email"))
+    let info = if pasted { body.get("token") ?? .Null } else { body.clone() }
+    let kind = if pasted { string_field(info, "kind") } else { "user" }
+    let origin = if pasted { "pasted" } else { "device" }
+    let id = number_field(info, if pasted { "id" } else { "token_id" })
+    let label = string_field(info, if pasted { "name" } else { "token_name" })
+    let expiry = string_field(info, "expires_at")
+    let expires = if expiry.is_empty() { "null" } else { std.json.encode(expiry) }
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    let fields = "\"api_url\":${std.json.encode(api)},\"kind\":${std.json.encode(kind)},\"token_name\":${std.json.encode(label)},\"expires_at\":$expires"
+    let record = "{$fields,\"token\":${std.json.encode(token)},\"token_id\":$id,\"origin\":\"$origin\",\"user_name\":$name,\"user_email\":$email,\"created_at\":\"$now\"}"
+    let entry = std.json.decode<std.json.Value>(record) ?? .Null
+    if entry is .Null || !save_credentials(dir, api, logins, entry) { return .Error("Cannot save login") }
+    if revoke && old != token && put(mut session, "KOOL_API_TOKEN", old) { let _ = request(session, "DELETE", "auth/token", "") }
+    if json { return .Print("{$fields,\"user\":{\"name\":$name,\"email\":$email}}") }
+    .Print("Logged in to Kool.dev Cloud.")
+}
+
+priv fn valid_token(token: str) -> bool {
+    !token.is_empty() && !token.contains("\n") && !token.contains("\r")
+}
+
+priv fn cloud(args: Vec<str>, env: std.sys.EnvMap) -> Plan needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let home = get(env, "HOME")
+    if !project_path(home) { return .Error("Missing home directory") }
+    let url = get(env, "KOOL_API_URL")
+    if url.is_empty() || get(env, "KOOL_ENV_FILE_KEYS").split(",").contains("KOOL_API_URL") { url = API.clone() }
+    while url.ends_with("/") { url = url[0..url.len()-1].clone() }
+    let fields = url.split("/")
+    if fields.len() < 3 || fields[1] != "" || fields[2].is_empty() || url.contains("@") || url.contains("\\") ||
+        url.contains("?") || url.contains("#") || url.contains("\n") || url.contains("\r") { return .Error("Invalid Cloud URL") }
+    let authority = fields[2].split(":")
+    if fields[0] != "https:" && !(fields[0] == "http:" && (authority[0] == "localhost" || authority[0] == "127.0.0.1") &&
+        (authority.len() == 1 || (authority.len() == 2 && port_number(authority[1]) > 0))) { return .Error("Cloud requires HTTPS except on loopback") }
+    let dir = "$home/.kool"
+    let .Some(logins) = if std.os.windows() { Option.Some(std.json.Value.Null) } else { credentials(dir) }
+        else { return .Error("Check ~/.kool/credentials.json format and permissions (0600)") }
+    let saved = logins.get(url) ?? .Null
+    let session = env.clone()
+    if !put(mut session, "KOOL_API_URL", url) { return .Invalid }
+    let token = get(env, "KOOL_API_TOKEN")
+    let source = "env"
+    let expiry = string_field(saved, "expires_at")
+    let valid = expiry.is_empty()
+    if !valid {
+        let end = std.time.parse_rfc3339(expiry) ?? std.time.Timestamp { ns: 0 }
+        valid = end.ns > std.sys.Clock.wall().ns
+    }
+    if valid && !string_field(saved, "token").is_empty() { source = "login"; token = string_field(saved, "token") }
+    let parts: Vec<str> = ["cloud"]
+    let json = get(env, "KOOL_OUTPUT") == "json"
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "--json" { json = true }
+        else if arg == "--token" || arg == "--team" || arg == "--project" || arg == "--domain" {
+            if i == args.len() { return .Invalid }
+            if arg == "--token" { source = "flag"; token = args[i].clone() }
+            else {
+                let key = if arg == "--team" { "KOOL_CLOUD_TEAM" } else if arg == "--domain" { "KOOL_DEPLOY_DOMAIN" } else { "KOOL_CLOUD_PROJECT" }
+                if !put(mut session, key, args[i]) { return .Invalid }
+            }
+            i += 1
+        } else {
+            parts.push(arg)
+            if parts == ["cloud", "exec"] { append(mut parts, args, i); break }
+        }
+    }
+    if parts.len() > 1 && (parts[1] == "login" || parts[1] == "logout") { return login(parts, session, dir, logins, json) }
+    if !valid_token(token) { return .Error("Run kool cloud login or set KOOL_API_TOKEN") }
+    if !put(mut session, "KOOL_API_TOKEN", token) || !put(mut session, "KOOL_AUTH_SOURCE", source) { return .Invalid }
+    if json && !put(mut session, "KOOL_OUTPUT", "json") { return .Invalid }
+    if source == "login" { std.sys.Stdio.eprintln("Using the saved Kool Cloud login.") }
+    cloud_command(parts, session)
+}

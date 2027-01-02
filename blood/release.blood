@@ -1,0 +1,233 @@
+namespace kool
+
+priv fn form(value: str) -> str {
+    let result = ""
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if std.text.is_ascii_alnum(c) || c == '-' || c == '.' || c == '_' { result.push(value[i..i+1]) }
+        else {
+            let byte: Vec<u8> = [c]
+            result.push("%${std.enc.hex_str(byte)}")
+        }
+    }
+    result
+}
+
+priv fn file_json(path: str) -> std.json.Value needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? ""
+    std.json.decode<std.json.Value>(text) ?? .Null
+}
+
+priv fn push_images(env: std.sys.EnvMap, target: std.json.Value, builds: Map<str, Vec<str>>, platform: str,
+    no_cache: bool, mut images: Map<str, std.json.Value>) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let config = target.get("stuff") ?? .Null
+    let registry = string_field(config, "image_prefix")
+    let repo = string_field(config, "image_repository")
+    let tag = string_field(config, "image_tag")
+    let docker = target.get("docker") ?? .Null
+    let user = string_field(docker, "login")
+    let password = string_field(docker, "password")
+    if registry.is_empty() || registry.starts_with("-") || repo.is_empty() || !slug(tag) || password.is_empty() { return false }
+    let clean = std.sys.EnvMap.unset(env.clone(), "KOOL_API_TOKEN")
+    let login = std.sys.argv_command(["docker", "login", "-u", user, "--password-stdin", registry.clone()])
+    login.env = .Some(environment(clean))
+    let pipe = std.sys.spawn_stdin(login) catch { std.sys.IoError { .. } => { return false } }
+    pipe.write_all(password) catch { std.sys.IoError { .. } => { pipe.abort(); return false } }
+    let status = pipe.close_exit() catch { std.sys.IoError { .. } => { return false } }
+    if exit_code(status) != 0 { return false }
+    defer logout_registry(clean, registry)
+    for name in builds.keys() {
+        let .Some(options) = builds.get_view(name) else { return false }
+        let ref = "$registry/$repo:$name-$tag"
+        let .Some(meta) = temporary_file(env, "build.json") else { return false }
+        defer cleanup(meta)
+        let cmd: Vec<str> = ["docker", "buildx", "build",
+            "-t", ref.clone(), "--platform", platform.clone(), "--metadata-file", meta.clone(), "--push"]
+        if no_cache { cmd.push("--no-cache") }
+        cmd.push("--cache-to=type=inline")
+        if !no_cache {
+            let previous = string_field(target.get("cache_from") ?? .Null, name)
+            if previous.starts_with("$registry/$repo:$name-") && !previous.contains(",") { cmd.push("--cache-from=type=registry,ref=$previous") }
+        }
+        append(mut cmd, options, 0)
+        let opts = inherited()
+        opts.stdin = .Null
+        opts.stdout = .Null
+        let status = std.sys.run_raw_inherit(raw_command(cmd, clean), opts) ?? { return false }
+        if exit_code(status) != 0 { return false }
+        let digest = string_field(file_json(meta), "containerimage.digest")
+        let record = "{\"ref\":${std.json.encode(ref)},\"source\":\"built\",\"platform\":${std.json.encode(platform)},\"cache\":\"inline\",\"digest\":${std.json.encode(digest)}}"
+        images.insert(name.clone(), std.json.decode<std.json.Value>(record) ?? .Null)
+    }
+    true
+}
+
+priv fn logout_registry(env: std.sys.EnvMap, registry: str) needs { std.sys.Process } {
+    let _ = captured(["docker", "logout", registry.clone()], env)
+}
+
+priv fn release(args: Vec<str>, env: std.sys.EnvMap) -> Plan needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let build = args[1] == "build"
+    let domain = get(env, "KOOL_DEPLOY_DOMAIN")
+    let json = get(env, "KOOL_OUTPUT") == "json"
+    let reuse = ""
+    let platform = ""
+    let no_cache = false
+    let extras: Vec<str> = []
+    let redirect = get(env, "KOOL_DEPLOY_WWW_REDIRECT")
+    let i: u64 = 2
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "--no-cache" { no_cache = true; continue }
+        if arg == "--www-redirect" && !build { redirect = "true"; continue }
+        let pair = std.text.split_once(arg, "=") ?? std.text.Pair { before: arg.clone(), after: "" }
+        let value = pair.after
+        if !arg.contains("=") {
+            if i == args.len() { return .Invalid }
+            value = args[i].clone()
+            i += 1
+        }
+        if pair.before == "--use-build" && !build { reuse = value }
+        else if pair.before == "--domain-extra" && !build && slug(value) { extras.push(value) }
+        else if pair.before == "--platform" { platform = value }
+        else { return .Invalid }
+    }
+    if !slug(domain) { return .Error("Specify a deploy domain with --domain") }
+    if !reuse.is_empty() && (!platform.is_empty() || (std.num.parse_u64(reuse) ?? 0) == 0) { return .Invalid }
+    let files: Vec<str> = []
+    for file in ["kool.cloud.yml", "kool.cloud.yaml", "kool.deploy.yml", "kool.deploy.yaml"] {
+        if std.sys.Fs.exists(file) ?? false { files.push(file.clone()); break }
+    }
+    if files.is_empty() { return .Error("No kool.cloud.yml found") }
+    let .Some(doc) = read_doc(files[0]) else { return .Error("Invalid Cloud configuration") }
+    let .Some(root) = doc.root_id() else { return .Invalid }
+    let .Some(services) = doc.get(root, "services") else { return .Error("Missing services") }
+    let compose = get(env, "COMPOSE_FILE")
+    if compose.is_empty() {
+        if std.sys.Fs.exists("docker-compose.yml") ?? false { files.push("docker-compose.yml") }
+    } else { for path in compose.split(":") { files.push(path.clone()) } }
+    let builds: Map<str, Vec<str>> = Map.new()
+    let images: Map<str, std.json.Value> = Map.new()
+    let cursor = doc.first_child(services)
+    while cursor is .Some(key) {
+        let .Some(name) = doc.as_str(key) else { return .Invalid }
+        let .Some(service) = doc.next_child(services, key) else { return .Invalid }
+        cursor = doc.next_child(services, service)
+        if !slug(name) { return .Invalid }
+        if field(doc, service, "deploy") == "false" { continue }
+        let file = field(doc, service, "environment")
+        if doc.get(service, "env") is .Some(node) { file = field(doc, node, "source") }
+        if !file.is_empty() && !files.contains(file) { files.push(file) }
+        if doc.get(service, "build") is .Some(node) {
+            let context = doc.as_str(node) ?? field(doc, node, "context")
+            if context.is_empty() { context = "." }
+            let dockerfile = field(doc, node, "dockerfile")
+            if dockerfile.is_empty() { dockerfile = "Dockerfile" }
+            if context.starts_with("-") || !(std.sys.Fs.exists("$context/$dockerfile") ?? false) { return .Error("Missing Dockerfile for $name") }
+            let options: Vec<str> = ["-f", "$context/$dockerfile"]
+            if doc.get(node, "args") is .Some(values) {
+                let next = doc.first_child(values)
+                while next is .Some(k) {
+                    let .Some(v) = doc.next_child(values, k) else { return .Invalid }
+                    let .Some(label) = doc.as_str(k) else { return .Invalid }
+                    let .Some(value) = doc.as_str(v) else { return .Invalid }
+                    options.push("--build-arg")
+                    options.push("$label=$value")
+                    next = doc.next_child(values, v)
+                }
+            }
+            options.push(context)
+            builds.insert(name, move options)
+        } else if !build {
+            let image = field(doc, service, "image")
+            if !image.is_empty() {
+                let record = "{\"ref\":${std.json.encode(image)},\"source\":\"image\"}"
+                images.insert(name, std.json.decode<std.json.Value>(record) ?? .Null)
+            }
+        }
+    }
+    if build && builds.is_empty() { return .Error("No service has a build") }
+    let recorded = std.json.Value.Null
+    if !reuse.is_empty() {
+        let check = request(env, "GET", "build/$reuse", "")
+        let .Print(raw) = check else { return check }
+        let data = std.json.decode<std.json.Value>(raw) ?? .Null
+        if string_field(data, "status") != "ready" { return .Error("Build $reuse is not ready") }
+        recorded = data.get("images") ?? .Null
+    }
+    let created = if build {
+        let payload = "domain=${form(domain)}"
+        if !platform.is_empty() { payload.push("&platform=${form(platform)}") }
+        request(env, "POST", "build/create", payload)
+    } else {
+        let .Some(archive) = temporary_file(env, "deploy.tar.gz") else { return .Error("Cannot create temporary archive") }
+        defer cleanup(archive)
+        let tar: Vec<str> = ["tar", "-czf", archive.clone(), "--"]
+        let cwd = host_path(std.sys.Fs.resolve(".") ?? "")
+        for path in files {
+            let resolved = host_path(std.sys.Fs.resolve(path) ?? "")
+            let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => { return .Error("Cannot read $path") } }
+            if stat.kind != .File || !resolved.starts_with("$cwd/") { return .Error("Expected a regular file in the project") }
+            tar.push(resolved[cwd.len()+1..resolved.len()].clone())
+        }
+        if capture(tar) is .None { return .Error("Cannot package deployment") }
+        let aliases = if extras.is_empty() { get(env, "KOOL_DEPLOY_DOMAIN_EXTRAS") } else { std.text.join(extras, ",") }
+        let extra: Vec<str> = ["--form", "deploy=@$archive;filename=deploy.tgz", "--form-string", "domain=$domain",
+            "--form-string", "cluster=${get(env, "KOOL_CLOUD_CLUSTER")}", "--form-string", "domain_extras=$aliases",
+            "--form-string", "www_redirect=$redirect"]
+        if !reuse.is_empty() { extra.push("--form-string"); extra.push("use_build=$reuse") }
+        if !platform.is_empty() { extra.push("--form-string"); extra.push("platform=$platform") }
+        send(env, "POST", "deploy/create", "", extra)
+    }
+    let .Print(body) = created else { return created }
+    let target = std.json.decode<std.json.Value>(body) ?? .Null
+    let deploy = target.get("deploy") ?? .Null
+    let id = number_field(if build { target.get("build") ?? .Null } else { deploy.clone() }, "id")
+    if id == 0 { return .Error("Missing release ID") }
+    if !reuse.is_empty() {
+        let selected = target.get("build") ?? .Null
+        if number_field(selected, "id") != (std.num.parse_u64(reuse) ?? 0) {
+            return .Error("Cloud did not select build $reuse. Deployment $id was not started.")
+        }
+        let chosen = selected.get("images") ?? .Null
+        if chosen is .Object { keys, .. } && keys.len() > 0 { recorded = chosen }
+        if recorded is .Object { keys, values } {
+            for j in 0..keys.len() { images.insert(keys[j].clone(), values[j].clone()) }
+        }
+        for name in builds.keys() {
+            if !images.contains(name) { return .Error("Build $reuse has no image for $name") }
+        }
+    }
+    if platform.is_empty() { platform = string_field(deploy.get("cluster") ?? .Null, "platform") }
+    if platform.is_empty() { platform = "linux/amd64" }
+    if reuse.is_empty() && !builds.is_empty() && !push_images(env, target, builds, platform, no_cache, mut images) {
+        if build { let _ = request(env, "POST", "build/finish", "id=$id&error=build+failed") }
+        else { let _ = request(env, "POST", "deploy/error", "id=$id&err=build+failed") }
+        return .Error("Image build failed")
+    }
+    let records = std.json.encode(images)
+    let result = request(env, "POST", if build { "build/finish" } else { "deploy/start" }, "id=$id&images=${form(records)}")
+    if !(result is .Print(_)) { return result }
+    if build {
+        if json { return .Print("{\"status\":\"ready\",\"build_id\":\"$id\",\"images\":$records}") }
+        return .Print("Build $id ready. Deploy with kool cloud deploy --use-build=$id")
+    }
+    for _ in 0..300 {
+        let response = request(env, "GET", "deploy/$id/status", "")
+        let .Print(raw) = response else { return response }
+        let state = string_field(std.json.decode<std.json.Value>(raw) ?? .Null, "status")
+        if state == "success" {
+            let url = string_field(deploy, "url")
+            let name = string_field(deploy.get("environment") ?? .Null, "name")
+            if !json { return .Print("Deployed $name: $url") }
+            let output = "{\"status\":\"success\",\"deploy_id\":$id,\"environment\":${std.json.encode(name)},\"url\":${std.json.encode(url)},\"images\":$records"
+            if !reuse.is_empty() { output.push(",\"build_id\":\"$reuse\"") }
+            output.push("}")
+            return .Print(output)
+        }
+        if state == "failed" || state == "cancelled" || state == "timedout" { return .Error("Deployment $id $state") }
+        std.sys.Clock.sleep(std.time.seconds(2))
+    }
+    .Error("Stopped waiting for deployment $id. Check its status on Kool.dev Cloud.")
+}

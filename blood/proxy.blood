@@ -1,0 +1,78 @@
+namespace kool
+
+priv fn alias_name(project: str, service: str) -> str {
+    let input = std.bytes.Bytes.new()
+    input.push_str(project)
+    input.push_byte(0)
+    input.push_str(service)
+    let digest = std.crypto.sha256(input.view_of())
+    "kool-${std.enc.hex_str(digest[0..8])}"
+}
+
+priv fn project_name(env: std.sys.EnvMap) -> Option<str> needs { std.sys.Fs } {
+    if get(env, "KOOL_WORKSPACE") == "true" { return .Some(get(env, "KOOL_WORKSPACE_PROJECT")) }
+    for key in ["KOOL_WORKSPACE_SOURCE_PROJECT", "COMPOSE_PROJECT_NAME"] {
+        let project = get(env, key)
+        if !project.is_empty() { return .Some(project) }
+    }
+    if !get(env, "COMPOSE_FILE").is_empty() { return .None }
+    let name = std.text.rsplit_once(get(env, "PWD"), "/") catch { NotFound { .. } => { return .None } }
+    let raw = name.after
+    for file in ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml",
+        "compose.override.yml", "compose.override.yaml", "docker-compose.override.yml", "docker-compose.override.yaml"] {
+        if !(std.sys.Fs.exists(file) ?? false) { continue }
+        let .Some(doc) = read_doc(file) else { return .None }
+        let .Some(id) = doc.root_id() else { return .None }
+        let value = field(doc, id, "name")
+        if value.contains("$$") { return .None }
+        if !value.is_empty() { raw = value }
+    }
+    .Some(normalize_project(raw))
+}
+
+priv fn normalize_project(raw: str) -> str {
+    let normalized = ""
+    for c in std.text.ascii_lower_str(raw).chars() {
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (!normalized.is_empty() && (c == '-' || c == '_')) {
+            std.text.push_char(mut normalized, c)
+        }
+    }
+    if normalized.is_empty() { "kool" } else { normalized }
+}
+
+priv fn aliases(env: std.sys.EnvMap) -> Plan needs { std.sys.Fs } {
+    let empty = "No proxy aliases configured."
+    let .Some(path) = config_file(".") else { return .Print(empty) }
+    let .Some(doc) = read_doc(path) else { return .Invalid }
+    let .Some(root) = doc.root_id() else { return .Invalid }
+    let .Some(proxy) = doc.get(root, "proxy") else { return .Print(empty) }
+    let domain = get(env, "KOOL_PROXY_DOMAIN")
+    if domain.is_empty() || domain.contains("://") || domain.contains("$$") { return .Invalid }
+    let network = field(doc, proxy, "network")
+    if network.is_empty() { network = get(env, "KOOL_GLOBAL_NETWORK") }
+    if network == "kool_proxy_admin" || network.contains("$$") { return .Invalid }
+    let .Some(routes) = doc.get(proxy, "routes") else { return .Print(empty) }
+    let .Some(project) = project_name(env) else { return .Invalid }
+    let services: Vec<str> = []
+    let cursor = doc.first_child(routes)
+    while cursor is .Some(key) {
+        let .Some(service) = doc.as_str(key) else { return .Invalid }
+        let .Some(route) = doc.next_child(routes, key) else { return .Invalid }
+        let .Some(ports) = doc.get(route, "ports") else { return .Invalid }
+        if doc.child_count(ports) == 0 { return .Invalid }
+        services.push(service)
+        cursor = doc.next_child(routes, route)
+    }
+    if services.is_empty() { return .Print(empty) }
+    services.sort()
+    let text = "Project\tService\tNetwork\tAlias"
+    for service in services {
+        text.push("\n$project\t$service\t$network\t${alias_name(project, service)}")
+    }
+    .Print(text)
+}
+
+test "proxy names match existing Docker DNS aliases" {
+    assert alias_name("demo", "app") == "kool-ace75ef9c56acd40"
+    assert alias_name("ab", "c") != alias_name("a", "bc")
+}

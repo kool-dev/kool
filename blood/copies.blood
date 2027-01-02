@@ -1,0 +1,149 @@
+namespace kool
+
+priv fn copies_dir(source: str) -> str {
+    "${std.path.parent(source) ?? "/"}/.${basename(source)}.kool-workspaces"
+}
+
+priv fn directory_id(path: str) -> str needs { std.sys.Fs, FileClone } {
+    let st = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => { return "" } }
+    if !(st.kind is .Dir) { return "" }
+    if std.os.linux() && st.inode == 256 {
+        let id = subvolume_id(path)
+        if !id.is_empty() { return id }
+    }
+    if st.inode_hi != 0 { return "${st.dev}:${st.inode_hi}:${st.inode}" }
+    "${st.dev}:${st.inode}"
+}
+
+// Keep registration outside the copy so a checkout cannot overwrite it.
+priv fn native_source(path: str) -> Option<str> needs { std.sys.Fs, FileClone } {
+    let dir = std.path.parent(path) ?? "/"
+    if !dir.ends_with(".kool-workspaces") { return .None }
+    let source = std.sys.Fs.read_text("$dir/.source") ?? ""
+    let id = std.sys.Fs.read_text("$dir/.ids/${basename(path)}") ?? ""
+    if source.is_empty() || copies_dir(source) != dir || id.is_empty() || id != directory_id(path) { return .None }
+    .Some(source)
+}
+
+priv fn manage_workspace(args: Vec<str>, exe: str, env: std.sys.EnvMap) -> Plan
+    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, FileClone, std.os.Libc } {
+    let cwd = host_path(std.sys.Fs.resolve(".") ?? "")
+    let source = native_source(cwd) ?? cwd.clone()
+    if !project_path(source) { return .Error("Run workspace commands from a project") }
+    if source != cwd && args.len() > 1 && args[1] == "remove" { return .Error("Remove workspaces from the source project") }
+    let dir = copies_dir(source)
+    if !(std.sys.Fs.exists(dir) ?? true) {
+        if args == ["workspace", "list"] || args == ["workspace", "gc"] {
+            return .Print(if get(env, "KOOL_OUTPUT") == "json" { "[]" } else { "" })
+        }
+        std.sys.Fs.create_dir_mode(dir, 448) catch { std.sys.IoError { .. } => { return .Invalid } }
+        std.sys.Fs.create_dir_mode("$dir/.ids", 448) catch { std.sys.IoError { .. } => { return .Invalid } }
+        if !save_text("$dir/.source", source) { return .Invalid }
+    }
+    if host_path(std.sys.Fs.resolve(dir) ?? "") != dir || !private_directory(dir) ||
+        !private_directory("$dir/.ids") ||
+        (std.sys.Fs.read_text("$dir/.source") ?? "") != source { return .Error("Unsafe or unrelated workspace directory: $dir") }
+    if get(env, "KOOL_HOOK_REGISTRY") == dir {
+        if args == ["workspace", "list"] { return copies_locked(args, exe, env, source, dir, cwd) }
+        return .Error("Cannot modify the same workspace registry from a hook")
+    }
+    std.sys.Fs.with_lock("$dir/.lock", .Exclusive, || {
+        if source != cwd && native_source(cwd) != .Some(source.clone()) { return .Error("Workspace registration changed") }
+        copies_locked(args, exe, env, source, dir, cwd)
+    }) ?? .Error("Could not lock workspaces")
+}
+
+priv fn copies_locked(args: Vec<str>, exe: str, env: std.sys.EnvMap, source: str, dir: str, cwd: str) -> Plan
+    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, FileClone, std.os.Libc } {
+    if args == ["workspace", "list"] || args == ["workspace", "gc"] {
+        let entries = std.sys.Fs.list("$dir/.ids") catch { std.sys.IoError { .. } => { return .Invalid } }
+        let paths: Vec<str> = []
+        for entry in entries {
+            let path = "$dir/${entry.name}"
+            if args[1] == "gc" {
+                if !(std.sys.Fs.exists(path) ?? true) { cleanup("$dir/.ids/${entry.name}") }
+            } else if native_source(path) is .Some(_) { paths.push(path) }
+        }
+        paths.sort()
+        if get(env, "KOOL_OUTPUT") == "json" { return .Print(std.json.encode(paths)) }
+        return .Print(std.text.join(paths, "\n"))
+    }
+    if args.len() < 3 || args.len() > 5 { return .Invalid }
+    let name = ""
+    let skip = false
+    let allow_copy = false
+    let force = false
+    for i in 2..args.len() {
+        if args[i] == "--no-hooks" && !skip { skip = true }
+        else if args[1] == "create" && args[i] == "--copy" && !allow_copy { allow_copy = true }
+        else if args[1] == "remove" && args[i] == "--force" && !force { force = true }
+        else if name.is_empty() && slug(args[i]) { name = args[i].clone() }
+        else { return .Invalid }
+    }
+    if !workspace_name(name) { return .Error("Invalid workspace name for this filesystem") }
+    let path = "$dir/$name"
+    let record = "$dir/.ids/$name"
+    if args[1] == "remove" {
+        if !force { return .Error("Removal discards all changes. Specify --force.") }
+        if native_source(path) != .Some(source.clone()) || host_path(std.sys.Fs.resolve(path) ?? "") != path {
+            return .Error("Not a registered workspace")
+        }
+        let .Some(hooks) = workspace_hooks(skip) else { return .Error("Invalid workspaces.hooks in the source project") }
+        if run_hooks("preremove", hooks, exe, env, cwd, path) is .Some(problem) { return .Error(problem) }
+        if native_source(path) != .Some(source.clone()) { return .Error("Workspace registration changed") }
+        if config_file(path) is .Some(file) {
+            let .Some(doc) = read_doc(file) else { return .Invalid }
+            if doc.root_id() is .Some(root) && doc.get(root, "workspaces") is .Some(node) {
+                let .Some(config) = workspace_config(doc, node) else { return .Error("Invalid workspaces configuration") }
+                if config.services is .Some(list) && doc.child_count(list) > 0 &&
+                    lifecycle_step([exe.clone(), "-w", path.clone(), "stop"], env, get(env, "KOOL_OUTPUT") == "json") != 0 {
+                    return .Error("Could not stop workspace")
+                }
+            }
+        }
+        if native_source(path) != .Some(source.clone()) { return .Error("Workspace registration changed") }
+        if !remove_copy(dir, name) { return .Error("Could not remove workspace") }
+        cleanup(record)
+        if run_hooks("postremove", hooks, exe, env, cwd, path) is .Some(problem) { return .Error("Workspace $name was removed; $problem") }
+        return .Print("Removed $name")
+    }
+    if args[1] != "create" { return .Invalid }
+    if (std.sys.Fs.exists(".git") ?? true) && directory_id(".git").is_empty() {
+        return .Error("Create from the primary checkout, not a linked Git worktree")
+    }
+    if std.sys.Fs.exists(record) ?? true { return .Error("Workspace already registered") }
+    if std.sys.Fs.exists(path) ?? true { return .Error("Workspace already exists") }
+    let .Some(hooks) = workspace_hooks(skip) else { return .Error("Invalid workspaces.hooks in the source project") }
+    if run_hooks("precreate", hooks, exe, env, cwd, path) is .Some(problem) { return .Error(problem) }
+    let copied = true
+    // A copy of a workspace is independent and shares the original registry.
+    if !snapshot(dir, name, cwd, false) {
+        std.sys.Fs.create_dir_mode(path, 448) catch { std.sys.IoError { .. } => { return .Error("Workspace already exists or cannot be created") } }
+        let links: Map<str, str> = Map.new()
+        clone_tree(cwd, path, allow_copy, mut links) catch {
+            std.sys.IoError { path: failed, .. } => { std.sys.Stdio.eprintln("Cannot copy $failed"); copied = false },
+            std.os.Errno { code } => { std.sys.Stdio.eprintln("Filesystem error: $code"); copied = false },
+        }
+    }
+    if copied {
+        let id = directory_id(path)
+        if !id.is_empty() && save_text(record, id) {
+            if run_hooks("postcreate", hooks, exe, env, cwd, path) is .Some(problem) { return .Error("Workspace created at $path; $problem") }
+            if get(env, "KOOL_OUTPUT") == "json" { return .Print(std.json.encode(path)) }
+            return .Print(path)
+        }
+    }
+    if !remove_copy(dir, name) { return .Error("Could not clean up incomplete copy: $path") }
+    .Error("Cannot clone workspace. For filesystems without reflinks, try --copy.")
+}
+
+priv fn remove_copy(dir: str, name: str) -> bool needs { std.sys.Process, std.sys.Fs, FileClone } {
+    let path = "$dir/$name"
+    if snapshot(dir, name, path, true) { return true }
+    // Without user_subvol_rm_allowed Linux permits rmdir of an empty
+    // subvolume. The ordinary removal path empties it first.
+    if std.os.linux() { return capture(["rm", "-rf", "--one-file-system", "--", path]) is .Some(_) }
+    if std.os.macos() { return capture(["rm", "-rfx", path]) is .Some(_) }
+    std.sys.Fs.remove_tree(path) catch { std.sys.IoError { .. } => { return false } }
+    true
+}

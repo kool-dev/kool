@@ -1,0 +1,11 @@
+{
+  "name": "opencode-plugin-kool",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Kool copy-on-write workspaces for OpenCode v2",
+  "exports": { ".": "./src/index.ts" },
+  "files": ["src"],
+  "dependencies": { "@opencode/plugin": "2.6.7" },
+  "devDependencies": { "@types/bun": "^1.3.0", "typescript": "^5.9.3" },
+  "scripts": { "test": "bun test", "typecheck": "tsc --noEmit" }
+}

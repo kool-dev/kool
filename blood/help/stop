@@ -1,0 +1,17 @@
+Stop and destroy the specified [SERVICE] containers, which were started
+using 'kool start'. If no [SERVICE] is provided, all running containers are stopped.
+
+USAGE
+  kool stop [SERVICE...] [flags]
+
+FLAGS
+      --purge   Remove all persistent data from volume mounts on containers
+
+INHERITED FLAGS
+      --output string        Output format: json (machine-readable). For
+                             'kool run', place before the script name.
+      --verbose              Increases output verbosity
+  -w, --working_dir string   Changes the working directory for the command
+
+LEARN MORE
+  Docs: https://kool.dev/docs/commands-reference/kool-stop

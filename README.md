@@ -53,6 +53,8 @@ kool agents install
 
 It downloads the Kool skills and rules from [kool.dev](https://kool.dev/skills.json), places them where each agent reads them, and registers the [Kool MCP server](https://kool.dev/docs/mcp) (`https://kool.dev/mcp`; your agent signs you in, no token is written). An agent runs it with its own ID, for example `kool agents install --agent claude`. See the [Coding Agents guide](docs/01-Getting-Started/6-Coding-Agents.md).
 
+The experimental [Blood build](blood/README.md#local-agent-support) also includes a local stdio MCP server (`kool mcp`), offline task guides (`kool guide`) and a bundled agent skill (`kool skill`).
+
 ## Getting Started
 
 It's really easy to get started with `kool`. Check out our [Getting Started documentation for a generic PHP web app](https://kool.dev/docs/getting-started/starting-new-project).

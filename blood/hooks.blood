@@ -1,0 +1,103 @@
+namespace kool
+
+@derive(Copy)
+priv struct WorkspaceConfig {
+    services: Option<yaml.NodeId>,
+    hooks: Option<yaml.NodeId>,
+}
+
+// The original service list is shorthand for workspaces.services.
+priv fn workspace_config(doc: yaml.Doc, node: yaml.NodeId) -> Option<WorkspaceConfig> {
+    if doc.kind(node) == .Seq { return .Some(WorkspaceConfig { services: .Some(node), hooks: .None }) }
+    if doc.kind(node) != .Map { return .None }
+    let cursor = doc.first_child(node)
+    while cursor is .Some(key) {
+        let .Some(name) = doc.as_str(key) else { return .None }
+        if name != "services" && name != "hooks" { return .None }
+        let .Some(value) = doc.next_child(node, key) else { return .None }
+        cursor = doc.next_child(node, value)
+    }
+    let services = doc.get(node, "services")
+    if services is .Some(list) && doc.kind(list) != .Seq { return .None }
+    .Some(WorkspaceConfig { services, hooks: doc.get(node, "hooks") })
+}
+
+priv struct WorkspaceHook {
+    phase: str,
+    command: str,
+}
+
+priv fn hook_group(doc: yaml.Doc, node: yaml.NodeId, mut hooks: Vec<WorkspaceHook>) -> bool {
+    if doc.kind(node) != .Map { return false }
+    let phases: Vec<str> = ["precreate", "postcreate", "preremove", "postremove"]
+    let cursor = doc.first_child(node)
+    while cursor is .Some(key) {
+        let .Some(phase) = doc.as_str(key) else { return false }
+        if !phases.contains(phase) { return false }
+        let .Some(value) = doc.next_child(node, key) else { return false }
+        cursor = doc.next_child(node, value)
+        let list = doc.kind(value) == .Seq
+        let count = if list { doc.child_count(value) } else { 1 }
+        for i in 0..count {
+            let step = if list { doc.at(value, i) ?? { return false } } else { value }
+            if doc.kind(step) == .Map {
+                if doc.child_count(step) != 2 { return false }
+                step = doc.get(step, "run") ?? { return false }
+            }
+            let .Some(line) = doc.as_str(step) else { return false }
+            if line.trim().is_empty() || doc.is_null(step) || doc.as_bool(step) is .Some(_) ||
+                doc.as_i64(step) is .Some(_) || doc.as_f64(step) is .Some(_) { return false }
+            hooks.push(WorkspaceHook { phase: phase.clone(), command: line })
+        }
+    }
+    true
+}
+
+// Read both phases from the initiating checkout before any commands run.
+priv fn workspace_hooks(skip: bool) -> Option<Vec<WorkspaceHook>> needs { std.sys.Fs } {
+    if skip { return .Some([]) }
+    let .Some(file) = config_file(".") else { return .Some([]) }
+    let .Some(doc) = read_doc(file) else { return .None }
+    let .Some(root) = doc.root_id() else { return .Some([]) }
+    let .Some(node) = doc.get(root, "workspaces") else { return .Some([]) }
+    let .Some(config) = workspace_config(doc, node) else { return .None }
+    let .Some(group) = config.hooks else { return .Some([]) }
+    let hooks: Vec<WorkspaceHook> = []
+    if doc.kind(group) == .Seq {
+        for i in 0..doc.child_count(group) {
+            let .Some(item) = doc.at(group, i) else { return .None }
+            if !hook_group(doc, item, mut hooks) { return .None }
+        }
+    } else if !hook_group(doc, group, mut hooks) { return .None }
+    .Some(move hooks)
+}
+
+priv fn run_hooks(phase: str, hooks: Vec<WorkspaceHook>, exe: str, env: std.sys.EnvMap, source: str, path: str) -> Option<str>
+    needs { std.sys.Process } {
+    let cwd = if phase == "postcreate" || phase == "preremove" { path.clone() } else { source.clone() }
+    let index: u64 = 0
+    for hook in hooks {
+        if hook.phase != phase { continue }
+        index += 1
+        let child_env = env.clone()
+        if !put(mut child_env, "PWD", cwd) || !put(mut child_env, "KOOL_OUTPUT", "text") ||
+            !put(mut child_env, "KOOL_EXE", exe) || !put(mut child_env, "KOOL_HOOK_EVENT", phase) ||
+            !put(mut child_env, "KOOL_HOOK_NAME", basename(path)) || !put(mut child_env, "KOOL_HOOK_SOURCE", source) ||
+            !put(mut child_env, "KOOL_HOOK_WORKSPACE", path) || !put(mut child_env, "KOOL_HOOK_REGISTRY", std.path.parent(path) ?? "") {
+            return .Some("Cannot prepare workspaces.hooks.$phase")
+        }
+        // Keep workspace paths and MCP protocol frames separate from shell output.
+        let cmd = raw_command(["/bin/sh", "-ec", "exec 1>&2\n${hook.command}"], child_env)
+        if std.os.windows() {
+            cmd = raw_command(["cmd.exe"], child_env)
+            cmd.raw_win_args = .Some("/d /s /c \"(${hook.command}) 1>&2\"")
+        }
+        cmd.cwd = cwd.clone()
+        let opts = inherited()
+        opts.stdin = .Null
+        opts.stdout = .Null
+        let code = exit_code(std.sys.run_raw_inherit(cmd, opts) ?? { return .Some("Cannot launch workspaces.hooks.$phase step $index") })
+        if code != 0 { return .Some("workspaces.hooks.$phase step $index exited $code") }
+    }
+    .None
+}

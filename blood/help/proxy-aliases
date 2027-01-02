@@ -1,0 +1,13 @@
+List configured internal Docker DNS aliases for the current project. This does not inspect running containers.
+
+USAGE
+  kool proxy aliases [flags]
+
+INHERITED FLAGS
+      --output string        Output format: json (machine-readable). For
+                             'kool run', place before the script name.
+      --verbose              Increases output verbosity
+  -w, --working_dir string   Changes the working directory for the command
+
+LEARN MORE
+  Docs: https://kool.dev/docs/commands-reference/kool-proxy-aliases

@@ -1,0 +1,47 @@
+namespace kool
+
+@derive(std.Json)
+priv struct GuideTopic { id: str, summary: str }
+
+priv fn agent_guide(args: Vec<str>, exe: str, json: bool) -> Plan needs { std.sys.Fs } {
+    let topic = if args[0] == "skill" { "skill" } else { "overview" }
+    let machine = json
+    let selected = false
+    for i in 1..args.len() {
+        if args[i] == "--json" { machine = true }
+        else if !selected && args[0] == "guide" { topic = args[i].clone(); selected = true }
+        else if args == ["skill", "install"] {
+            let .Some(skill) = asset(exe, "guide", "skill") else { return .Error("Missing bundled skill") }
+            let dir = ".agents/skills/kool-mcp"
+            for part in [".agents", ".agents/skills", dir.clone()] {
+                if !(std.sys.Fs.exists(part) ?? true) {
+                    std.sys.Fs.create_dir_mode(part, 448) catch { std.sys.IoError { .. } => { return .Error("Cannot create $part") } }
+                }
+                let meta = std.sys.Fs.lstat(part) ?? { return .Invalid }
+                if meta.kind != .Dir { return .Error("Expected a directory: $part") }
+            }
+            let path = "$dir/SKILL.md"
+            let fd = std.sys.Fs.open(path, .ReadWriteCreateNew) ?? { return .Error("Cannot create $path. Existing skills are preserved.") }
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, "$skill\n") catch { std.sys.IoError { .. } => { return .Error("Could not write $path") } }
+            return .Print(if machine { "{\"path\":${std.json.encode(path)}}" } else { path })
+        } else { return .Invalid }
+    }
+    let topics: Vec<str> = ["overview", "services", "scripts", "workspaces", "proxy", "cloud", "mcp", "skill"]
+    if topic == "list" {
+        let rows: Vec<GuideTopic> = []
+        let lines: Vec<str> = []
+        for id in topics {
+            let .Some(body) = asset(exe, "guide", id) else { return .Error("Missing guide: $id") }
+            let summary = if id == "skill" { "Bundled agent instructions" } else { body.split("\n")[0].clone() }
+            lines.push("$id\t$summary")
+            rows.push(GuideTopic { id: id.clone(), summary })
+        }
+        if machine { return .Print("{\"topics\":${std.json.encode(rows)}}") }
+        return .Print(std.text.join(lines, "\n"))
+    }
+    if !topics.contains(topic) { return .Error("Unknown topic. Run kool guide list.") }
+    let .Some(body) = asset(exe, "guide", topic) else { return .Error("Missing guide: $topic") }
+    if machine { return .Print("{\"topic\":${std.json.encode(topic)},\"text\":${std.json.encode(body)}}") }
+    .Print(body)
+}
